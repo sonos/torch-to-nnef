@@ -106,3 +106,60 @@ def test_f32_export_ignores_bf16_gate(tmp_path):
         input_names=["x"],
         output_names=["y"],
     )
+
+
+def _export_graph(tmp_path, model, *args):
+    target = tract_target(BF16_MIN_VERSION)
+    target.check_io = False
+    path = tmp_path / "model.nnef.tgz"
+    export_model_to_nnef(
+        model=model.eval(),
+        args=args,
+        file_path_export=path,
+        inference_target=target,
+        input_names=[f"in{i}" for i in range(len(args))],
+        output_names=["out"],
+    )
+    with tarfile.open(path) as tar:
+        return tar.extractfile("graph.nnef").read().decode()
+
+
+class _ScaledBy(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.scale = nn.Parameter(torch.tensor(0.5, dtype=torch.bfloat16))
+
+    def forward(self, x):
+        return x * self.scale
+
+
+class _CumSum(nn.Module):
+    def forward(self, x):
+        return torch.cumsum(x, dim=-1)
+
+
+class _MixedWhere(nn.Module):
+    def forward(self, x):
+        return torch.where(x > 0, x.pow(2) / (x.abs() + 1), -x)
+
+
+def test_bf16_scalar_constant_is_a_typed_variable(tmp_path):
+    graph = _export_graph(
+        tmp_path, _ScaledBy(), torch.randn(3, 4).to(torch.bfloat16)
+    )
+    assert "variable<scalar>(label = 'scale'" in graph
+
+
+def test_bf16_cumsum_accumulates_in_f32(tmp_path):
+    graph = _export_graph(
+        tmp_path, _CumSum(), torch.randn(2, 9).to(torch.bfloat16)
+    )
+    assert "to = 'f32'" in graph
+    assert "to = 'bf16'" in graph
+
+
+def test_bf16_mixed_dtype_inputs_cast_to_bf16(tmp_path):
+    graph = _export_graph(
+        tmp_path, _MixedWhere(), torch.randn(3, 5).to(torch.bfloat16)
+    )
+    assert "to = 'f32'" not in graph

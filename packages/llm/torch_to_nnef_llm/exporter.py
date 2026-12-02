@@ -326,7 +326,7 @@ class LLMExporter:
             LOGGER.info(
                 "request inputs aligned dtype: '%s'", force_module_dtype
             )
-            force_inputs_dtype = DtypeStr.FLOAT16
+            force_inputs_dtype = force_module_dtype
         self.force_inputs_dtype = force_inputs_dtype
 
     @property

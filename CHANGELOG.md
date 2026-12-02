@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- **bf16 inputs for bf16 LLM exports** (llm): `--force-module-dtype bf16` now gives the exported model bf16 inputs; it forced float16 inputs onto the bf16 weights.
 - **Leading dimensions in `expand`** (core): retain each new leading axis instead of flattening their sizes into one repeat, supporting multiple symbolic leading dimensions and scalar inputs. Align ranks with distinct `unsqueeze` axes for static and dynamic export. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
 - **Negative `gather` axes** (core): normalize negative axes before emitting the NNEF gather operation. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
 - **Symbolic tail slices** (core): use a dedicated lowering when the begin bound is provably negative and the stride is one, preserving symbolic lengths while clipping bounds before the start of the input. Bounds whose sign is unknown and strided slices retain the general path. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))

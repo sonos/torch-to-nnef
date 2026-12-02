@@ -39,6 +39,7 @@ LOGGER = logging.getLogger(__name__)
 DTYPES_EXPECTED_IMPLICIT_CAST_ORDER = [
     torch.float64,
     torch.float16,
+    torch.bfloat16,
     torch.float32,
     torch.int64,
     torch.int32,
@@ -282,6 +283,7 @@ def add_tensor_variable_node_as_nnef_tensor(
                         # torch.int64, # avoid for tract that create
                         # confusion with TDim
                         torch.float16,
+                        torch.bfloat16,
                         torch.float64,
                     ]
                 )

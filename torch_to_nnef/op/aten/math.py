@@ -1315,6 +1315,11 @@ def cumsum(node, op_helper, inference_target, **kwargs):
 
     axis = pick_axis(input_node, dim_node.data)
     x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
+    # torch accumulates a bf16 cumsum in f32, rounding only each output: a
+    # bf16 scan state would round every partial sum instead.
+    accumulate_in_f32 = input_node.dtype == torch.bfloat16
+    if accumulate_in_f32:
+        x = op_helper.emit_dtype_cast(node, x, "f32")
 
     # build zero init slice with shape [1, ...]
     first = op_helper.add_single_output_op_from_nnef_tensors(
@@ -1338,15 +1343,25 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         pass_quantization_params=True,
     )
 
-    op_helper.add_single_output_op_from_nnef_tensors(
+    summed = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "tract_cumsum",
         inputs=[x, init],
         attrs={
             "axis": axis,
         },
+        output_tensor_name_suffix="cumsum_f32" if accumulate_in_f32 else "",
         pass_quantization_params=True,
     )
+    if accumulate_in_f32:
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_core_cast",
+            inputs=summed,
+            attrs={"to": "bf16"},
+            maybe_cast_align_tract=False,
+        )
+        return ["cumsum", "tract_core"]
 
     # Ensure final op (possibly the last transpose) maps to node output
     # op_helper already wires node.outputs[0] to the last added op.
