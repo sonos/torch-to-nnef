@@ -27,6 +27,7 @@ import tarfile
 import tempfile
 import typing as T
 
+import ml_dtypes
 import nnef
 import numpy as np
 import torch
@@ -34,10 +35,12 @@ from nnef_tools.io.nnef.helpers import tgz_compress
 from nnef_tools.model import Tensor
 from nnef_tools.utils.types import as_str, from_numpy
 
+from torch_to_nnef.dtypes import torch_to_numpy
 from torch_to_nnef.exceptions import T2NError
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.inference_target.khronos import KhronosNNEF
 from torch_to_nnef.inference_target.tract import TractNNEF
+from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.opaque import OpaqueTensor
 from torch_to_nnef.utils import torch_safe_load
@@ -46,6 +49,7 @@ LOGGER = logging.getLogger(__name__)
 
 _DtypeFromNumpy = {
     np.float16: "scalar",
+    ml_dtypes.bfloat16: "scalar",
     np.float32: "scalar",
     np.float64: "scalar",
     np.int8: "integer",
@@ -71,7 +75,7 @@ _DtypeFromPyType = {
 
 def maybe_torch_to_np(tensor):
     if isinstance(tensor, torch.Tensor):
-        return tensor.detach().numpy()
+        return torch_to_numpy(tensor)
     return tensor
 
 
@@ -221,7 +225,14 @@ def write_nnef_tensor(array, filename, quantized):
         os.makedirs(directory)
 
     with open(filename, "wb") as file:
-        nnef.write_tensor(file=file, tensor=array, quantized=quantized)
+        if array.dtype == ml_dtypes.bfloat16:
+            if quantized:
+                raise T2NError("bfloat16 tensors can not carry quantization")
+            header = DatBinHeader.build_tract_bf16(array.shape)
+            file.write(header.to_bytes())
+            file.write(np.ascontiguousarray(array).tobytes())
+        else:
+            nnef.write_tensor(file=file, tensor=array, quantized=quantized)
 
 
 def write_offloaded_tensor(tensor, filename, quantized):

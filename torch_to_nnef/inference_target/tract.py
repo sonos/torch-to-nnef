@@ -19,6 +19,7 @@ from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
+import ml_dtypes
 import nnef
 import numpy as np
 import torch
@@ -63,6 +64,9 @@ LOGGER = logging.getLogger(__name__)
 # decode step, with CPU/CUDA/Metal kernels) landed on tract main AFTER the
 # v0.23.4 tag, so the first release exposing it is 0.23.5.
 NATIVE_GDN_RECURRENT_MIN_VERSION = "0.23.5"
+
+# First tract release with a bf16 datum type (and its .dat item type).
+BF16_MIN_VERSION = "0.23.12"
 
 
 class TractFeatureFlag(str, enum.Enum):
@@ -347,7 +351,15 @@ class TractNNEF(InferenceTarget):
         )
 
     def post_trace(self, nnef_graph, active_custom_extensions):
-        """Add dynamic axes in the NNEF graph."""
+        """Check tract supports the graph dtypes, add dynamic axes."""
+        if self.version < BF16_MIN_VERSION and any(
+            tensor.dtype == ml_dtypes.bfloat16 for tensor in nnef_graph.tensors
+        ):
+            raise T2NErrorNotImplemented(
+                f"bfloat16 tensors need tract >= {BF16_MIN_VERSION} "
+                f"(targeting {self.version}): target a newer tract, or cast "
+                "the model to float16/float32 before export"
+            )
         if self.dynamic_axes is not None:
             custom_extensions = apply_dynamic_shape_in_nnef(
                 self.dynamic_axes, nnef_graph, self.version
