@@ -17,6 +17,7 @@ from enum import Enum
 import torch
 
 from torch_to_nnef.dtypes import (
+    SCALAR_TYPE_TO_PYTORCH_TYPE,
     is_quantized_dtype,
     str_to_torch_dtype,
 )
@@ -232,6 +233,15 @@ class InputsAlignBetweenAtenAndTorch:
 
     @staticmethod
     def aten_zero(args, kwargs):
+        """Align `aten::{zeros,empty}` / `aten::zeros_like` with torch.
+
+        The aten signatures are `(size | self, dtype, layout, device, ...)`.
+        Only the first argument is passed on positionally; the scalar-type
+        code in `dtype`, when set, becomes the `dtype` keyword so the traced
+        placeholder carries the requested dtype instead of the default float.
+        """
+        if len(args) > 1 and isinstance(args[1], int):
+            kwargs["dtype"] = SCALAR_TYPE_TO_PYTORCH_TYPE[args[1]]
         args = args[:1]
         return args, kwargs
 
