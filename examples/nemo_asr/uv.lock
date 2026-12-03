@@ -4016,6 +4016,7 @@ version = "0.25.2"
 source = { editable = "../../" }
 dependencies = [
     { name = "mako" },
+    { name = "ml-dtypes" },
     { name = "nnef" },
     { name = "nnef-tools" },
     { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
@@ -4034,6 +4035,7 @@ nemo-tract = [
 [package.metadata]
 requires-dist = [
     { name = "mako", specifier = ">=1.0.0,<2.0" },
+    { name = "ml-dtypes", specifier = ">=0.3.0" },
     { name = "nnef", specifier = ">=1.0.7,<2" },
     { name = "nnef-tools", specifier = ">=1.0.7,<2" },
     { name = "numpy", specifier = ">=1.26.0,<3" },
@@ -4081,7 +4083,7 @@ test = [
 
 [[package]]
 name = "torch-to-nnef-nemo-asr"
-version = "0.25.0"
+version = "0.25.2"
 source = { editable = "../../packages/nemo-asr" }
 dependencies = [
     { name = "nemo-toolkit", extra = ["asr"] },
