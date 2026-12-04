@@ -16,6 +16,9 @@ from torch_to_nnef.op.helper import (
     get_or_add_tensor_variable_in_nnef,
     weight_bias_and_output_tensor,
 )
+from torch_to_nnef.tensor import OpaqueTensorRef
+from torch_to_nnef.tensor.offload import OffloadedTensor
+from torch_to_nnef.tensor.quant.qtract import QTensorTractDat
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
 from torch_to_nnef.utils import LOGGER
 
@@ -525,6 +528,19 @@ def conv_tbc(
     )
 
 
+def _check_matmul_weight_support(weight_data, inference_target):
+    """Reject tract formats whose matmul kernels the target predates."""
+    if not isinstance(inference_target, TractNNEF):
+        return
+    if isinstance(weight_data, OpaqueTensorRef):
+        weight_data = weight_data.opaque_tensor
+    weight_type = type(weight_data)
+    if isinstance(weight_data, OffloadedTensor):
+        weight_type = weight_data.offloaded_tensor_type
+    if issubclass(weight_type, QTensorTractDat):
+        weight_type.check_matmul_weight_support(inference_target)
+
+
 @OP_REGISTRY.register()
 def linear(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     """Map PyTorch: 'aten:linear' to NNEF."""
@@ -533,6 +549,8 @@ def linear(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
         weight_node,
         bias_node,
     ) = node.inputs
+
+    _check_matmul_weight_support(weight_node.data, inference_target)
 
     weight_ref, bias_ref, output_tensor = weight_bias_and_output_tensor(
         g,

@@ -5,6 +5,8 @@
 
 ### Added
 
+- **ggml block formats on `nn.Linear` weights** (quant): `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K` and `IQ2_S` can now quantize `nn.Linear` weights, through `to_quantize_module_classes` or the new `min_max_q8_0`, `ggml_q4_k`, `ggml_q5_k`, `ggml_q6_k`, `ggml_iq2_s` registry entries (Linear only) and their `_with_embeddings` variants (Linear and Embedding, tied weights included). tract runs these formats in matmul from 0.23.12: exporting such a Linear weight for an older target raises with an upgrade hint, embeddings keep working from 0.23.10. Convolution weights are still rejected.
+
 - **Inkling 2 Mini text export** (llm): export `inkling2_loop` and `inkling2_loop_text` models through the standard LLM CLI, with independent KV and convolution state for each loop visit. Supports unpadded batch-one prefill and decoding, including Q4_0 expert tables through `min_max_q4_0_with_embeddings_and_experts`, while keeping routers in floating point. Requires Transformers with Inkling support; float32 and Q4_0 streaming execution are tested on small random models with tract 0.23.10. Full-checkpoint export, image inputs, and speculative draft export are not validated. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
 
 - **Selected gated experts** (core): add a reusable `SelectedGatedExperts` adapter for dynamic expert selection while preserving model-specific gate/up activations. The `min_max_q4_0_with_embeddings_and_experts` registry quantizes its flattened expert tables, respects `modules_to_skip`, and keeps associated routers in floating point. Selected weights are gathered and dequantized before floating-point matmuls; this is not a fused quantized MoE kernel. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))

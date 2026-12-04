@@ -40,11 +40,11 @@ per-tensor metadata.
 | --- | --- | --- |
 | [Q4_0 / Q40](#q4_0-block-layout): 4.5 bpw, 32 weights per f16 scale | Weight-only quantization for matmul, convolution and embeddings/gather; outputs are floating point. | GGML's `block_q4_0`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Tract's NNEF layout has version-dependent nibble order. |
 | [Q8_1](#q8_1-for-embeddings): 9 bpw, 32 int8 weights plus f16 scale and sum | Weight-only, **embeddings/gather only**, tract >= 0.23.0. No matmul or convolution support. | GGML's `block_q8_1`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h), with tract-specific NNEF item types. |
-| [Q8_0](#q8_0-for-embeddings): 8.5 bpw, 32 int8 weights plus f16 scale | Weight-only, **embeddings/gather only**, tract >= 0.23.10. No matmul or convolution support. | GGML's `block_q8_0`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
-| [Q4_K](#q4_k-for-embeddings): 4.5 bpw, 256 weights per super-block (f16 `d`/`dmin`, 6-bit sub-block scales and mins) | Weight-only, **embeddings/gather only**, tract >= 0.23.10. No matmul or convolution support. | GGML's `block_q4_K`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
-| [Q5_K](#q5_k-for-embeddings): 5.5 bpw, 256 weights per super-block (Q4_K header, 5-bit levels) | Weight-only, **embeddings/gather only**, tract >= 0.23.10. No matmul or convolution support. | GGML's `block_q5_K`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
-| [Q6_K](#q6_k-for-embeddings): 6.5625 bpw, 256 weights per super-block (f16 `d`, 16 signed 8-bit sub-block scales, symmetric 6-bit levels) | Weight-only, **embeddings/gather only**, tract >= 0.23.10. No matmul or convolution support. | GGML's `block_q6_K`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
-| [IQ2_S](#iq2_s-for-embeddings): 2.5625 bpw, 256 weights per super-block (f16 `d`, 4-bit group scales, 1024 point grid indices and sign bits per 8 weights) | Weight-only, **embeddings/gather only**, tract >= 0.23.10. No matmul or convolution support. | GGML's `block_iq2_s`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizer and grid](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
+| [Q8_0](#q8_0-for-embeddings): 8.5 bpw, 32 int8 weights plus f16 scale | Weight-only, embeddings/gather with tract >= 0.23.10, matmul with **tract >= 0.23.12**. No convolution support. | GGML's `block_q8_0`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
+| [Q4_K](#q4_k-for-embeddings): 4.5 bpw, 256 weights per super-block (f16 `d`/`dmin`, 6-bit sub-block scales and mins) | Weight-only, embeddings/gather with tract >= 0.23.10, matmul with **tract >= 0.23.12**. No convolution support. | GGML's `block_q4_K`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
+| [Q5_K](#q5_k-for-embeddings): 5.5 bpw, 256 weights per super-block (Q4_K header, 5-bit levels) | Weight-only, embeddings/gather with tract >= 0.23.10, matmul with **tract >= 0.23.12**. No convolution support. | GGML's `block_q5_K`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
+| [Q6_K](#q6_k-for-embeddings): 6.5625 bpw, 256 weights per super-block (f16 `d`, 16 signed 8-bit sub-block scales, symmetric 6-bit levels) | Weight-only, embeddings/gather with tract >= 0.23.10, matmul with **tract >= 0.23.12**. No convolution support. | GGML's `block_q6_K`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizers](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
+| [IQ2_S](#iq2_s-for-embeddings): 2.5625 bpw, 256 weights per super-block (f16 `d`, 4-bit group scales, 1024 point grid indices and sign bits per 8 weights) | Weight-only, embeddings/gather with tract >= 0.23.10, matmul with **tract >= 0.23.12**. No convolution support. | GGML's `block_iq2_s`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizer and grid](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
 | [Q2_0_T](#q2_0_t-for-ternary-weights): 2.5 bpw, 32 ternary weights per f16 scale | Already-ternary weights, including Linear layers; **tract >= 0.23.11**. Does not insert activation quantization. | Related schemes include [BitNet b1.58](https://arxiv.org/abs/2402.17764) and [PrismML Ternary Bonsai](https://prismml.com/news/ternary-bonsai). Two-bit packing is related to GGML's [TQ2_0 family](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h); [tract defines the exact layout](https://github.com/sonos/tract/blob/main/linalg/src/frame/block_quant/q20t.rs). |
 | [Per-tensor affine int8](#per-tensor-8-bit-affine-layout): 8 bits per value, with separate scale/zero point | Weights and activations; supports integer arithmetic in quantized operators. | PyTorch's [per-tensor affine quantization API](https://docs.pytorch.org/docs/stable/generated/torch.quantize_per_tensor.html), exported as integer data plus NNEF `graph.quant` metadata. |
 
@@ -326,11 +326,13 @@ or sum, and the int8 code `-128` is never emitted.
 The NNEF item type is `0x3080`, the item type older tract assigns to Q8_1:
 `DatBinHeader.TractCustomTypes.Q80` and `Q81_LEGACY` are the same header value.
 
-!!! warning
+!!! warning "Linear weights require tract 0.23.12 or newer"
 
-    tract has no matmul or convolution kernel for `Q8_0` weights yet: a `nn.Linear`
-    or `nn.Conv*` with `Q8_0` weights will fail at tract model optimization.
-    Only use it for embeddings (gather operator).
+    tract >= 0.23.12 runs `Q8_0` weights in matmul: the `min_max_q8_0` registry entry
+    quantizes `nn.Linear` weights, `min_max_q8_0_with_embeddings` both `nn.Linear`
+    and `nn.Embedding` weights (tied ones included). Exporting a `Q8_0`
+    `nn.Linear` weight for older tract is rejected. There is no convolution
+    kernel for `Q8_0`.
 
 The `min_max_q8_0_embeddings` registry entry quantizes only `nn.Embedding` weights
 (weights tied with other modules like an LLM `lm_head` are left in float, so pick
@@ -438,11 +440,13 @@ occupies 144 bytes: `(16 + 16 + 16 * 6 + 256 * 4) / 256 = 4.5 bpw`, the same
 payload as Q4_0 but with 6-bit sub-block scales and mins instead of one f16
 scale per 32 weights. The NNEF item type is `0x3140`.
 
-!!! warning
+!!! warning "Linear weights require tract 0.23.12 or newer"
 
-    tract has no matmul or convolution kernel for `Q4_K` weights yet: a `nn.Linear`
-    with `Q4_K` weights fails at tract model optimization (no suitable kernel).
-    Only use it for embeddings (gather operator).
+    tract >= 0.23.12 runs `Q4_K` weights in matmul: the `ggml_q4_k` registry entry
+    quantizes `nn.Linear` weights, `ggml_q4_k_with_embeddings` both `nn.Linear`
+    and `nn.Embedding` weights (tied ones included). Exporting a `Q4_K`
+    `nn.Linear` weight for older tract is rejected. There is no convolution
+    kernel for `Q4_K`.
 
 The `ggml_q4_k_embeddings` registry entry quantizes only `nn.Embedding` weights
 (weights tied with other modules like an LLM `lm_head` are left in float, so pick
@@ -549,11 +553,13 @@ For example, `q0 = 18` (`0b10010`) and `q32 = 9` (`0b01001`) produce byte
 occupies 176 bytes: `(16 + 16 + 16 * 6 + 256 * 5) / 256 = 5.5 bpw`, one more
 bit per weight than Q4_K. The NNEF item type is `0x3150`.
 
-!!! warning
+!!! warning "Linear weights require tract 0.23.12 or newer"
 
-    tract has no matmul or convolution kernel for `Q5_K` weights yet: a `nn.Linear`
-    with `Q5_K` weights fails at tract model optimization (no suitable kernel).
-    Only use it for embeddings (gather operator).
+    tract >= 0.23.12 runs `Q5_K` weights in matmul: the `ggml_q5_k` registry entry
+    quantizes `nn.Linear` weights, `ggml_q5_k_with_embeddings` both `nn.Linear`
+    and `nn.Embedding` weights (tied ones included). Exporting a `Q5_K`
+    `nn.Linear` weight for older tract is rejected. There is no convolution
+    kernel for `Q5_K`.
 
 The `ggml_q5_k_embeddings` registry entry quantizes only `nn.Embedding` weights
 (weights tied with other modules like an LLM `lm_head` are left in float, so pick
@@ -654,11 +660,13 @@ For example, `q0 = 37` (`0b100101`) and `q64 = 12` (`0b001100`) produce byte 0 =
 super-block occupies 210 bytes: `(256 * 6 + 16 * 8 + 16) / 256 = 6.5625 bpw`,
 with finer sub-blocks (16 weights) than Q4_K. The NNEF item type is `0x3160`.
 
-!!! warning
+!!! warning "Linear weights require tract 0.23.12 or newer"
 
-    tract has no matmul or convolution kernel for `Q6_K` weights yet: a `nn.Linear`
-    with `Q6_K` weights fails at tract model optimization (no suitable kernel).
-    Only use it for embeddings (gather operator).
+    tract >= 0.23.12 runs `Q6_K` weights in matmul: the `ggml_q6_k` registry entry
+    quantizes `nn.Linear` weights, `ggml_q6_k_with_embeddings` both `nn.Linear`
+    and `nn.Embedding` weights (tied ones included). Exporting a `Q6_K`
+    `nn.Linear` weight for older tract is rejected. There is no convolution
+    kernel for `Q6_K`.
 
 The `ggml_q6_k_embeddings` registry entry quantizes only `nn.Embedding` weights
 (weights tied with other modules like an LLM `lm_head` are left in float, so pick
@@ -774,11 +782,13 @@ entry. The super-block occupies 82 bytes:
     dequantizes to small nonzero values (not exact zeros). An all-zero
     super-block is stored as zeros and dequantizes to zeros.
 
-!!! warning
+!!! warning "Linear weights require tract 0.23.12 or newer"
 
-    tract has no matmul or convolution kernel for `IQ2_S` weights yet: a `nn.Linear`
-    with `IQ2_S` weights fails at tract model optimization (no suitable kernel).
-    Only use it for embeddings (gather operator).
+    tract >= 0.23.12 runs `IQ2_S` weights in matmul: the `ggml_iq2_s` registry entry
+    quantizes `nn.Linear` weights, `ggml_iq2_s_with_embeddings` both `nn.Linear`
+    and `nn.Embedding` weights (tied ones included). Exporting a `IQ2_S`
+    `nn.Linear` weight for older tract is rejected. There is no convolution
+    kernel for `IQ2_S`.
 
 The `ggml_iq2_s_embeddings` registry entry quantizes only `nn.Embedding` weights
 (weights tied with other modules like an LLM `lm_head` are left in float, so pick

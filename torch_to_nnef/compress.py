@@ -211,15 +211,25 @@ def quantize_weights_min_max_Q4_0_with_experts(  # noqa: N802
     return model
 
 
-def _quantize_embeddings(
-    model: nn.Module, q_fn, suffix_name: str, format_name: str, **kwargs
+def _quantize_restricted(
+    model: nn.Module,
+    q_fn,
+    suffix_name: str,
+    format_name: str,
+    supported_module_classes: T.Tuple[T.Type[nn.Module], ...],
+    **kwargs,
 ):
+    """Quantize `nn.Embedding` by default, any supported class on request."""
     to_quantize_module_classes = kwargs.get(
         "to_quantize_module_classes", (nn.Embedding,)
     )
-    if not all(issubclass(c, nn.Embedding) for c in to_quantize_module_classes):
+    if not all(
+        issubclass(c, supported_module_classes)
+        for c in to_quantize_module_classes
+    ):
+        supported = ", ".join(c.__name__ for c in supported_module_classes)
         raise T2NErrorMisuse(
-            f"tract only supports {format_name} on embeddings, "
+            f"tract only supports {format_name} on {supported}, "
             f"but requested: {to_quantize_module_classes}"
         )
     return _quantize_weights_min_max(
@@ -233,11 +243,12 @@ def quantize_weights_min_max_Q8_1(model: nn.Module, **kwargs):  # noqa: N802
     tract only supports Q8_1 weights for embedding/gathering operations
     so only `nn.Embedding` (or subclasses) can be quantized.
     """
-    return _quantize_embeddings(
+    return _quantize_restricted(
         model,
         fp_to_tract_q8_1_with_min_max_calibration,
         "q81_min_max",
         "Q8_1",
+        (nn.Embedding,),
         **kwargs,
     )
 
@@ -245,28 +256,36 @@ def quantize_weights_min_max_Q8_1(model: nn.Module, **kwargs):  # noqa: N802
 def quantize_weights_min_max_Q8_0(model: nn.Module, **kwargs):  # noqa: N802
     """Example of quantization function for a model to Q8_0.
 
-    tract only supports Q8_0 weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
-    Requires tract >= 0.23.10.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings(
+    return _quantize_restricted(
         model,
         fp_to_tract_q8_0_with_min_max_calibration,
         "q80_min_max",
         "Q8_0",
+        (nn.Linear, nn.Embedding),
         **kwargs,
     )
 
 
-def _quantize_embeddings_ggml(
+def _quantize_ggml(
     model: nn.Module, q_fn, suffix_name: str, format_name: str, **kwargs
 ):
-    """Quantize embeddings with a ggml reference quantizer (no calibration)."""
+    """Quantize with a ggml reference quantizer (no calibration)."""
     if "percentile" in kwargs:
         raise T2NErrorMisuse(
             f"the ggml {format_name} quantizer has no percentile calibration"
         )
-    return _quantize_embeddings(model, q_fn, suffix_name, format_name, **kwargs)
+    return _quantize_restricted(
+        model,
+        q_fn,
+        suffix_name,
+        format_name,
+        (nn.Linear, nn.Embedding),
+        **kwargs,
+    )
 
 
 def quantize_weights_ggml_Q4_K(model: nn.Module, **kwargs):  # noqa: N802
@@ -274,12 +293,11 @@ def quantize_weights_ggml_Q4_K(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (`make_qkx2_quants` search per
     sub-block, no importance matrix).
-    tract only supports Q4_K weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
-        model, fp_to_tract_q4_k, "q4k_ggml", "Q4_K", **kwargs
-    )
+    return _quantize_ggml(model, fp_to_tract_q4_k, "q4k_ggml", "Q4_K", **kwargs)
 
 
 def quantize_weights_ggml_Q5_K(model: nn.Module, **kwargs):  # noqa: N802
@@ -287,12 +305,11 @@ def quantize_weights_ggml_Q5_K(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (`make_qkx2_quants` search per
     sub-block, no importance matrix).
-    tract only supports Q5_K weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
-        model, fp_to_tract_q5_k, "q5k_ggml", "Q5_K", **kwargs
-    )
+    return _quantize_ggml(model, fp_to_tract_q5_k, "q5k_ggml", "Q5_K", **kwargs)
 
 
 def quantize_weights_ggml_Q6_K(model: nn.Module, **kwargs):  # noqa: N802
@@ -300,12 +317,11 @@ def quantize_weights_ggml_Q6_K(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (`make_qx_quants` search per
     sub-block, no importance matrix).
-    tract only supports Q6_K weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
-        model, fp_to_tract_q6_k, "q6k_ggml", "Q6_K", **kwargs
-    )
+    return _quantize_ggml(model, fp_to_tract_q6_k, "q6k_ggml", "Q6_K", **kwargs)
 
 
 def quantize_weights_ggml_IQ2_S(model: nn.Module, **kwargs):  # noqa: N802
@@ -313,10 +329,11 @@ def quantize_weights_ggml_IQ2_S(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (grid nearest neighbour search with
     a weighted scale fit, no importance matrix).
-    tract only supports IQ2_S weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
+    return _quantize_ggml(
         model, fp_to_tract_iq2_s, "iq2s_ggml", "IQ2_S", **kwargs
     )
 
@@ -380,3 +397,16 @@ DEFAULT_COMPRESSION = {
     "ggml_q6_k_embeddings": quantize_weights_ggml_Q6_K,
     "ggml_iq2_s_embeddings": quantize_weights_ggml_IQ2_S,
 }
+for _name, _fn in {
+    "min_max_q8_0": quantize_weights_min_max_Q8_0,
+    "ggml_q4_k": quantize_weights_ggml_Q4_K,
+    "ggml_q5_k": quantize_weights_ggml_Q5_K,
+    "ggml_q6_k": quantize_weights_ggml_Q6_K,
+    "ggml_iq2_s": quantize_weights_ggml_IQ2_S,
+}.items():
+    DEFAULT_COMPRESSION[_name] = partial(
+        _fn, to_quantize_module_classes=(nn.Linear,)
+    )
+    DEFAULT_COMPRESSION[f"{_name}_with_embeddings"] = partial(
+        _fn, to_quantize_module_classes=(nn.Linear, nn.Embedding)
+    )

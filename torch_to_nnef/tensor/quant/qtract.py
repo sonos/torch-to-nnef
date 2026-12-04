@@ -147,6 +147,9 @@ class QTensorTractDat(QTensorTract, SupportsOffloadState):
     MIN_TRACT_VERSION: T.Optional[str] = None
     # appended to the version gate warning when set
     VERSION_GATE_NOTE: T.Optional[str] = None
+    # formats tract first read for gathering only got their matmul
+    # kernels in a later release
+    MATMUL_MIN_TRACT_VERSION: T.Optional[str] = None
 
     # instance attribute (float tensor shape), set at construction by
     # subclasses and by `from_offload_state`
@@ -220,6 +223,20 @@ class QTensorTractDat(QTensorTract, SupportsOffloadState):
             LOGGER.warning(msg)
             # same upgrade hint for callers that only see the exception
             raise T2NErrorNotImplemented(f"tract {msg}")
+
+    @classmethod
+    def check_matmul_weight_support(cls, inference_target: TractNNEF):
+        """Raise below `MATMUL_MIN_TRACT_VERSION` for a matmul weight."""
+        if (
+            cls.MATMUL_MIN_TRACT_VERSION is not None
+            and inference_target.version < cls.MATMUL_MIN_TRACT_VERSION
+        ):
+            raise T2NErrorNotImplemented(
+                f"{cls.FORMAT_NAME} matmul weights require tract >= "
+                f"{cls.MATMUL_MIN_TRACT_VERSION}; target is "
+                f"{inference_target.version}. Upgrade tract or only "
+                f"quantize embeddings to {cls.FORMAT_NAME}."
+            )
 
     @staticmethod
     def _decompress_u8_blob(u8_blob, u8_compressors):
