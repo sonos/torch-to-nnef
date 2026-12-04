@@ -781,6 +781,12 @@ def matmul(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
                 b_ref = _cast_attention_qk_operand_to_f32(
                     g, b_ref, f"{node.outputs[0].export_name}_b_f32"
                 )
+                # f32 logits on purpose, deliberately left tagged with the
+                # traced half dtype: no implicit cast is emitted downstream,
+                # so tract keeps the scale / mask / softmax that follow in
+                # f32 (it promotes mixed operands), which avoids the half
+                # precision overflow on long contexts. Tagging them f32
+                # would make the next `mul` / `div` round them back.
                 add_single_output_op(
                     g,
                     node,
@@ -789,16 +795,7 @@ def matmul(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
                     inputs=[a_ref, b_ref],
                     ensure_tuple=False,
                     force_consistent_inputs_shapes=False,
-                    # accumulate in f32, round to the traced dtype like
-                    # torch: an f32 output would leak f32 into ops t2n
-                    # still tags as half precision.
-                    attrs={
-                        "expr": expr,
-                        "acc": "f32",
-                        "output": TORCH_DTYPE_TO_TRACT_STR[
-                            node.outputs[0].dtype
-                        ],
-                    },
+                    attrs={"expr": expr, "acc": "f32", "output": "f32"},
                 )
                 return ["tract_core"]
 
