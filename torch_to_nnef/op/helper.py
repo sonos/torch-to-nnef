@@ -1072,44 +1072,11 @@ class OpHelper:
         return out
 
     def _implicits_input_casting(self, node, nnef_op_type, inputs):
-        """Express implicit torch inputs casting with different dtype in NNEF.
+        """Express PyTorch's implicit input promotion as explicit NNEF casts.
 
-        Those known implicit casting rules have been observed in math operators
-        and tested empirically on PyTorch 2.2:
-
-        - if Python constant then should align with
-          the other inputs torch tensors dtype whathever it is
-        - if inputs contains >=1 tensor but all with only 1 element
-          => take first tensor dtype as ref dtype
-        - if inputs contains >= 1 tensor with size > 1
-          => take among tensor of size > 1 following implicit casting order
-            (specific ranked dtype list DTYPES_EXPECTED_IMPLICIT_CAST_ORDER)
-
-
-        For example:
-
-        >>> torch.mul(1, torch.rand(10)).dtype
-        torch.float32
-        >>> torch.mul(torch.arange(10).to(torch.float64), torch.rand(10)).dtype
-        torch.float64
-        >>> torch.mul(torch.arange(10).to(torch.bool), torch.rand(10)).dtype
-        torch.float32
-        >>> torch.mul(torch.arange(10).to(torch.int16), torch.rand(10)).dtype
-        torch.float32
-
-        ...
-
-        We need to express those implicit casting in graph to keep
-        deterministic downstream inference engine
-        (likely, most do not support such implicit casting, or use variations)
-
-        Implementation: Instead of ensuring all the rules are good,
-        we leverage the traced outputs dtype for some selected operators
-
-        NOTE: For operators such as remainder rules implementation will
-        be needed
-        (but we do not yet support implicit dtype cast for such unusual op)
-
+        Arithmetic uses the traced output dtype. Comparisons and min/max
+        use ``torch.result_type`` on lightweight operand stand-ins, preserving
+        dimensional tensors, zero-dimensional tensors, and Python scalars.
         """
         if (nnef_op_type in OPS_IMPLICIT_CAST_BINARY) and len(inputs) == 2:
             dtype_target = np.bool_
@@ -1122,17 +1089,34 @@ class OpHelper:
 
         if (
             nnef_op_type in OPS_IMPLICIT_CAST_CONSISTENT_INPS
-            and len(inputs) > 1
+            and len(inputs) == 2
             and len({_.dtype for _ in inputs}) > 1
         ):
-            lowest_idx = np.inf
-            for _ in inputs:
-                idx = NP_DTYPES_EXPECTED_IMPLICIT_CAST_ORDER.index(_.dtype)
-                lowest_idx = min(lowest_idx, idx)
-            dtype_target = NP_DTYPES_EXPECTED_IMPLICIT_CAST_ORDER[lowest_idx]
+            # Comparisons have bool outputs, so their operand dtype must
+            # come from PyTorch's promotion rules, not the output dtype.
+            # Preserve scalar-vs-dimensional tensor and Python scalar rules.
+            operands = []
             for idx, inp in enumerate(inputs):
+                original = node.inputs[idx] if len(node.inputs) == 2 else None
+                if isinstance(original, PythonConstant) and isinstance(
+                    original.data, (bool, int, float)
+                ):
+                    operands.append(original.data)
+                else:
+                    operands.append(
+                        torch.empty(
+                            () if len(inp.shape) == 0 else (0,),
+                            dtype=NUMPY_TO_TORCH_DTYPE[inp.dtype],
+                        )
+                    )
+            dtype_target = TORCH_TO_NUMPY_DTYPE[torch.result_type(*operands)]
+            inputs = list(inputs)
+            for idx, inp in enumerate(inputs):
+                if inp.dtype == dtype_target:
+                    continue
                 to_str = numpy_dtype_to_tract_str(dtype_target)
                 out = self.emit_dtype_cast(node, inp, to_str)
+                out.dtype = dtype_target
                 inputs[idx] = out
         if nnef_op_type not in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE:
             return inputs

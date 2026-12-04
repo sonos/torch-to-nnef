@@ -6,6 +6,7 @@ import tempfile
 import typing as T
 from pathlib import Path
 
+import ml_dtypes
 import torch
 from nnef_tools.interpreter.pytorch import NNEFModule
 from nnef_tools.model import Graph as NGraph
@@ -13,6 +14,7 @@ from nnef_tools.model import Graph as NGraph
 from torch_to_nnef.exceptions import (
     T2NErrorKhronosInterpreterDiffValue,
     T2NErrorKhronosNNEFModuleLoad,
+    T2NErrorNotImplemented,
 )
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.model_wrapper import UnfoldModelInfo
@@ -45,6 +47,15 @@ class KhronosNNEF(InferenceTarget):
         self, version: T.Union[SemanticVersion, str], check_io: bool = True
     ):
         super().__init__(version, check_io)
+
+    def post_trace(self, nnef_graph, active_custom_extensions):
+        """Reject storage types not defined by the Khronos specification."""
+        if any(t.dtype == ml_dtypes.bfloat16 for t in nnef_graph.tensors):
+            raise T2NErrorNotImplemented(
+                "Khronos NNEF does not support bfloat16 tensors; cast the "
+                "model and inputs to float16/float32, or use TractNNEF "
+                "with tract >= 0.23.12"
+            )
 
     def post_export(
         self,

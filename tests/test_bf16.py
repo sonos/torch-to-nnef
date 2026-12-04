@@ -15,12 +15,14 @@ from tests.utils import (
 )
 from torch_to_nnef import export_model_to_nnef
 from torch_to_nnef.dtypes import (
+    TORCH_DTYPE_TO_TRACT_STR,
     str_to_torch_dtype,
     torch_dtype_to_str,
     torch_to_numpy,
 )
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.export import export_tensors_to_nnef
+from torch_to_nnef.inference_target import KhronosNNEF
 from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 
@@ -191,3 +193,69 @@ def test_export_bf16_tensors_without_model(tmp_path):
         assert (
             fh.read() == tensor.contiguous().view(torch.int16).numpy().tobytes()
         )
+
+
+@pytest.mark.parametrize("check_io", [False, True])
+def test_khronos_rejects_bf16_before_writing(tmp_path, check_io):
+    path = tmp_path / "model.nnef.tgz"
+    with pytest.raises(T2NErrorNotImplemented, match="Khronos.*bfloat16"):
+        export_model_to_nnef(
+            nn.Linear(4, 3).to(torch.bfloat16),
+            (torch.randn(2, 4).to(torch.bfloat16),),
+            path,
+            KhronosNNEF("1.0.5", check_io=check_io),
+        )
+    assert not path.exists()
+
+
+class _Binary(torch.nn.Module):
+    def __init__(self, op):
+        super().__init__()
+        self.op = op
+
+    def forward(self, x, y):
+        return self.op(x, y)
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        torch.eq,
+        torch.ne,
+        torch.lt,
+        torch.le,
+        torch.gt,
+        torch.ge,
+        torch.maximum,
+        torch.minimum,
+    ],
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
+@pytest.mark.parametrize("scalar", [False, True])
+def test_bf16_binary_promotion_matches_torch(tmp_path, op, dtype, scalar):
+    x = torch.tensor([1.0, 2.0], dtype=torch.bfloat16)
+    y = torch.tensor(1.001 if scalar else [1.001, 2.001], dtype=dtype)
+    expected_dtype = torch.result_type(x, y)
+    expected = TORCH_DTYPE_TO_TRACT_STR[expected_dtype]
+    graph = _export_graph(tmp_path, _Binary(op), x, y)
+    casts = [
+        line for line in graph.splitlines() if "= tract_core_cast(" in line
+    ]
+    assert casts
+    assert all(f"to = '{expected}'" in line for line in casts), graph
+    torch.testing.assert_close(
+        op(x.to(expected_dtype), y.to(expected_dtype)), op(x, y)
+    )
+
+
+class _ComparePythonScalar(nn.Module):
+    def forward(self, x):
+        return x == 1.001
+
+
+def test_bf16_comparison_keeps_python_scalar_promotion(tmp_path):
+    x = torch.tensor([1.0, 2.0], dtype=torch.bfloat16)
+    graph = _export_graph(tmp_path, _ComparePythonScalar(), x)
+    assert "to = 'f32'" not in graph
+    assert "to = 'f64'" not in graph
+    assert _ComparePythonScalar()(x).tolist() == [True, False]
