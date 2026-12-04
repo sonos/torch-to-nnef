@@ -6,7 +6,10 @@ from pathlib import Path
 
 import torch
 
-from torch_to_nnef.compress import dynamic_load_registry
+from torch_to_nnef.compress import (
+    compression_min_tract_version,
+    dynamic_load_registry,
+)
 from torch_to_nnef.exceptions import T2NErrorMisuse
 from torch_to_nnef.utils import cd
 
@@ -85,6 +88,9 @@ def test_issue_dup_compress_if_shared_tensor_export():
         "torch_to_nnef.compress.DEFAULT_COMPRESSION"
     )
     for fn in registry.values():
+        min_version = compression_min_tract_version(fn)
+        if min_version and latest_tract_inference.version < min_version:
+            continue  # its matmul kernels need a newer tract
         mod = MyModule()
         mod.lin1.weight = mod.lin2.weight
         # WARNING: if new parameter used it will fail

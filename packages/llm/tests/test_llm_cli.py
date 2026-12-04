@@ -13,7 +13,10 @@ from tests.utils import (
     transformers_tract_export_test_condition,
 )
 
-from torch_to_nnef.compress import DEFAULT_COMPRESSION
+from torch_to_nnef.compress import (
+    DEFAULT_COMPRESSION,
+    compression_min_tract_version,
+)
 from torch_to_nnef.inference_target.tract import TractCheckTolerance, TractNNEF
 from torch_to_nnef.torch_graph.ir_naming import VariableNamingScheme
 from torch_to_nnef.utils import torch_version
@@ -189,6 +192,14 @@ TESTS_SPECS = init_test_spec()
     ],
 )
 def test_export_from_llmexporter(model_slug, cli_kwargs):
+    method = cli_kwargs.get("compression_method")
+    min_version = (
+        compression_min_tract_version(DEFAULT_COMPRESSION[method])
+        if method
+        else None
+    )
+    if min_version and TractNNEF.latest_version() < min_version:
+        pytest.skip(f"{method} needs tract >= {min_version}")
     # tract 0.22.1 on linux x86 has a PackedF16 bug when force_f32_attention
     # is used (tries to pack F32 tensors as F16).
     if (

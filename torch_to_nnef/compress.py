@@ -23,6 +23,11 @@ from torch_to_nnef.op.custom_extractors.moe import (
 )
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.quant import (
+    QTensorTractIQ2_S,
+    QTensorTractQ4_K,
+    QTensorTractQ5_K,
+    QTensorTractQ6_K,
+    QTensorTractQ8_0,
     fp_to_tract_iq2_s,
     fp_to_tract_q4_0_with_min_max_calibration,
     fp_to_tract_q4_k,
@@ -397,16 +402,35 @@ DEFAULT_COMPRESSION = {
     "ggml_q6_k_embeddings": quantize_weights_ggml_Q6_K,
     "ggml_iq2_s_embeddings": quantize_weights_ggml_IQ2_S,
 }
-for _name, _fn in {
-    "min_max_q8_0": quantize_weights_min_max_Q8_0,
-    "ggml_q4_k": quantize_weights_ggml_Q4_K,
-    "ggml_q5_k": quantize_weights_ggml_Q5_K,
-    "ggml_q6_k": quantize_weights_ggml_Q6_K,
-    "ggml_iq2_s": quantize_weights_ggml_IQ2_S,
-}.items():
-    DEFAULT_COMPRESSION[_name] = partial(
-        _fn, to_quantize_module_classes=(nn.Linear,)
-    )
-    DEFAULT_COMPRESSION[f"{_name}_with_embeddings"] = partial(
-        _fn, to_quantize_module_classes=(nn.Linear, nn.Embedding)
-    )
+
+
+def compression_min_tract_version(fn: T.Callable) -> T.Optional[str]:
+    """Oldest tract able to run a `DEFAULT_COMPRESSION` entry, if any."""
+    return getattr(fn, "min_tract_version", None)
+
+
+def _linear_compression_entries() -> T.Dict[str, T.Callable]:
+    """`<format>` (Linear only) and `<format>_with_embeddings` entries.
+
+    Each entry carries `min_tract_version`: the matmul kernels of these
+    formats only exist from that tract release on.
+    """
+    entries: T.Dict[str, T.Callable] = {}
+    for name, (fn, qtensor_cls) in {
+        "min_max_q8_0": (quantize_weights_min_max_Q8_0, QTensorTractQ8_0),
+        "ggml_q4_k": (quantize_weights_ggml_Q4_K, QTensorTractQ4_K),
+        "ggml_q5_k": (quantize_weights_ggml_Q5_K, QTensorTractQ5_K),
+        "ggml_q6_k": (quantize_weights_ggml_Q6_K, QTensorTractQ6_K),
+        "ggml_iq2_s": (quantize_weights_ggml_IQ2_S, QTensorTractIQ2_S),
+    }.items():
+        for entry_name, classes in (
+            (name, (nn.Linear,)),
+            (f"{name}_with_embeddings", (nn.Linear, nn.Embedding)),
+        ):
+            entry = partial(fn, to_quantize_module_classes=classes)
+            entry.min_tract_version = qtensor_cls.MATMUL_MIN_TRACT_VERSION
+            entries[entry_name] = entry
+    return entries
+
+
+DEFAULT_COMPRESSION.update(_linear_compression_entries())
