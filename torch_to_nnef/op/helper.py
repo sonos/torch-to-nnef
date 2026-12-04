@@ -145,10 +145,17 @@ def _promoted_operand_dtype(node, inputs):
         elif inp.name in python_scalars:
             operands.append(python_scalars[inp.name])
         else:
+            np_dtype = None if inp.dtype is None else np.dtype(inp.dtype).type
+            if np_dtype not in NUMPY_TO_TORCH_DTYPE:
+                raise T2NErrorConsistency(
+                    f"can not promote operand {inp.name!r} of "
+                    f"{node.outputs[0].export_name!r}: dtype {inp.dtype} "
+                    "is unset or unknown"
+                )
             operands.append(
                 torch.empty(
                     () if len(inp.shape) == 0 else (0,),
-                    dtype=NUMPY_TO_TORCH_DTYPE[np.dtype(inp.dtype).type],
+                    dtype=NUMPY_TO_TORCH_DTYPE[np_dtype],
                 )
             )
     return TORCH_TO_NUMPY_DTYPE[torch.result_type(*operands)]
@@ -657,7 +664,9 @@ def unary_input_output_op_with_constant(nnef_op_type, **kwargs):
     return unary_output_op_without_attr(nnef_op_type, **kwargs)
 
 
-def _prevent_raw_number_with_e_notation(g, name_to_tensor, value):
+def _prevent_raw_number_with_e_notation(
+    g, name_to_tensor, value, python_number: bool = True
+):
     if (
         not isinstance(value, bool)
         and isinstance(value, (int, float))
@@ -677,7 +686,10 @@ def _prevent_raw_number_with_e_notation(g, name_to_tensor, value):
             ),
             name_to_tensor,
         )
-        return nnef.Identifier(_mark_python_scalar(nnef_tensor, value).name)
+        if python_number:
+            # a value read from a 0-dim tensor keeps tensor promotion rules
+            _mark_python_scalar(nnef_tensor, value)
+        return nnef.Identifier(nnef_tensor.name)
     return value
 
 
@@ -708,7 +720,7 @@ def cast_inputs_and_attrs(inputs, attrs, g, name_to_tensor):
             if nvalue.shape == ():
                 nvalue = nvalue.tolist()
             return _prevent_raw_number_with_e_notation(
-                g, name_to_tensor, nvalue
+                g, name_to_tensor, nvalue, python_number=False
             )
         raise T2NErrorNotImplemented(
             f"Wrong {value} value of type: {type(value)}"
@@ -1113,17 +1125,20 @@ class OpHelper:
         if full_name is None:
             full_name = f"{tensor.name}_as_{to_tract_dtype}"
         target_dtype = TRACT_STR_TO_NUMPY_DTYPE[to_tract_dtype]
-        existing = self.name_to_tensor.get(full_name)
-        if existing is not None:
-            if existing.dtype == target_dtype and tuple(
-                existing.shape
-            ) == tuple(tensor.shape):
+        base_name, idx = full_name, 0
+        while (existing := self.name_to_tensor.get(full_name)) is not None:
+            producer = existing.producer
+            if (
+                producer is not None
+                and producer.type == "tract_core_cast"
+                and producer.inputs
+                and producer.inputs[0] is tensor
+                and existing.dtype == target_dtype
+            ):
                 return existing
-            raise T2NErrorConsistency(
-                f"cast output name collision for {full_name!r}: "
-                f"existing dtype/shape {existing.dtype}/{existing.shape}, "
-                f"requested {target_dtype}/{tensor.shape}"
-            )
+            # another tensor owns that name: never redefine it
+            idx += 1
+            full_name = f"{base_name}_{idx}"
         out = self.add_single_output_op_from_nnef_tensors(
             node=node,
             nnef_op_type="tract_core_cast",

@@ -21,15 +21,21 @@ from torch_to_nnef.dtypes import (
     torch_dtype_to_str,
     torch_to_numpy,
 )
-from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.exceptions import T2NErrorConsistency, T2NErrorNotImplemented
 from torch_to_nnef.export import export_tensors_to_nnef
 from torch_to_nnef.inference_target import KhronosNNEF
 from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.nnef_io.writer import _inline_literal
+from torch_to_nnef.op.aten.matmul import _decomposed_attention_qk_expr
 from torch_to_nnef.op.helper import (
+    PYTHON_SCALAR_ATTR,
     _mark_python_scalar,
+    _prevent_raw_number_with_e_notation,
     _promoted_operand_dtype,
+)
+from torch_to_nnef.tensor.quant.qtract import (
+    fp_to_tract_q4_0_with_min_max_calibration,
 )
 
 
@@ -493,3 +499,76 @@ def test_export_bf16_tensors_accepts_new_tract(tmp_path):
         inference_target=tract_target(BF16_MIN_VERSION),
     )
     assert (tmp_path / "weight.dat").exists()
+
+
+def test_export_bf16_quantized_tensor_accepts_old_tract(tmp_path):
+    q_weight = fp_to_tract_q4_0_with_min_max_calibration(
+        torch.rand(2, 32).to(torch.bfloat16)
+    )
+    assert q_weight.dtype == torch.bfloat16
+    export_tensors_to_nnef(
+        {"weight": q_weight},
+        tmp_path,
+        inference_target=tract_target("0.23.10"),
+    )
+    assert (tmp_path / "weight.dat").exists()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_decomposed_attention_qk_handles_half_precision(dtype):
+    node = SimpleNamespace(
+        outputs=[SimpleNamespace(export_name="l0_selfAttn_matmul0")]
+    )
+    q = SimpleNamespace(dtype=dtype, rank=4)
+    k = SimpleNamespace(dtype=dtype, rank=4)
+    assert _decomposed_attention_qk_expr(node, q, k) == "bcij,bcjk->bcik"
+
+
+def test_promotion_rejects_unset_dtype():
+    node = SimpleNamespace(
+        inputs=[], outputs=[SimpleNamespace(export_name="out")]
+    )
+    inputs = [_operand("a", None), _operand("b", np.float32)]
+    with pytest.raises(T2NErrorConsistency, match="unset or unknown"):
+        _promoted_operand_dtype(node, inputs)
+
+
+def test_number_read_from_tensor_is_not_a_python_scalar():
+    from nnef_tools.model import Graph
+
+    g, name_to_tensor = Graph(), {}
+    _prevent_raw_number_with_e_notation(
+        g, name_to_tensor, 1e-05, python_number=False
+    )
+    assert not hasattr(name_to_tensor["var_1e_05"], PYTHON_SCALAR_ATTR)
+    _prevent_raw_number_with_e_notation(g, name_to_tensor, 2e-05)
+    assert getattr(name_to_tensor["var_2e_05"], PYTHON_SCALAR_ATTR) == 2e-05
+
+
+def test_dtype_cast_never_redefines_a_tensor_name():
+    from nnef_tools.model import Graph
+    from nnef_tools.model import Tensor as NTensor
+
+    from torch_to_nnef.op.helper import OpHelper
+    from torch_to_nnef.torch_graph import TensorVariable
+
+    g, name_to_tensor = Graph(), {}
+    x = NTensor(g, "x", dtype=np.int64, shape=(2,))
+    name_to_tensor["x"] = x
+    # an unrelated tensor already owns the default cast name
+    name_to_tensor["x_as_f32"] = NTensor(
+        g, "x_as_f32", dtype=np.float32, shape=(2,)
+    )
+    node = SimpleNamespace(
+        outputs=[
+            TensorVariable(
+                name="out", data=None, shape=[2], dtype=torch.float32
+            )
+        ]
+    )
+    helper = OpHelper(g, node, name_to_tensor, None, tract_target("0.23.11"))
+    first = helper.emit_dtype_cast(node, x, "f32")
+    assert first.name == "x_as_f32_1"
+    assert first.dtype == np.float32
+    # the same cast is reused rather than emitted again
+    assert helper.emit_dtype_cast(node, x, "f32") is first
