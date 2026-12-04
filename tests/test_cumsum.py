@@ -125,6 +125,9 @@ for inp, model in [
     (_inp.half(), lambda x: torch.cumsum(x, dim=-1)),
     (_inp_p.half(), lambda x: torch.cumprod(x, dim=-1)),
     (_inp_p.half(), lambda x: torch.logcumsumexp(x, dim=-1)),
+    # inf in the first slice: the scan init must stay 0, not inf - inf
+    (torch.tensor([[float("inf"), 1.0, 2.0]]), lambda x: torch.cumsum(x, 1)),
+    (torch.tensor([[float("inf"), 1.0, 2.0]]), lambda x: torch.cumprod(x, 1)),
 ]:
     test_suite.add(
         (inp,),

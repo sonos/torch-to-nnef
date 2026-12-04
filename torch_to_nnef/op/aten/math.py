@@ -9,6 +9,7 @@ from torch_to_nnef.dtypes import (
     TORCH_DTYPE_TO_TRACT_STR,
     TORCH_TO_NUMPY_DTYPE,
     dtype_is_whole_number,
+    numpy_dtype_to_tract_str,
 )
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
@@ -1344,6 +1345,34 @@ def _cumulative_scan_input(node, op_helper, input_node):
     return x, scan_dtype, scan_dtype != output_dtype
 
 
+def _scan_zeros_like(node, op_helper, first, suffix: str):
+    """Zeros with the dtype and shape of `first`, a scan init.
+
+    `first - first` is NaN where `first` is inf or NaN, poisoning every
+    scan output: `x < x` is false for any value, so its cast is always 0.
+    """
+    is_false = op_helper.add_single_output_op_from_nnef_tensors(
+        node,
+        "lt",
+        inputs=[first, first],
+        output_tensor_name_suffix=f"{suffix}_false",
+        maybe_cast_align_tract=False,
+    )
+    is_false.dtype = np.bool_
+    is_false.shape = tuple(first.shape)
+    zeros = op_helper.add_single_output_op_from_nnef_tensors(
+        node,
+        "tract_core_cast",
+        inputs=is_false,
+        attrs={"to": numpy_dtype_to_tract_str(first.dtype)},
+        output_tensor_name_suffix=suffix,
+        maybe_cast_align_tract=False,
+    )
+    zeros.dtype = first.dtype
+    zeros.shape = tuple(first.shape)
+    return zeros
+
+
 @OP_REGISTRY.register()
 def cumsum(node, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:cumsum' to NNEF using a scan fragment (Tract).
@@ -1378,16 +1407,7 @@ def cumsum(node, op_helper, inference_target, **kwargs):
     )
     if scan_dtype is not None:
         first.dtype = x.dtype
-    init = op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "sub",
-        inputs=[first, first],
-        output_tensor_name_suffix="cumsum_init",
-        pass_quantization_params=True,
-        maybe_cast_align_tract=scan_dtype is None,
-    )
-    if scan_dtype is not None:
-        init.dtype = x.dtype
+    init = _scan_zeros_like(node, op_helper, first, "cumsum_init")
 
     summed = op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -1409,12 +1429,7 @@ def cumsum(node, op_helper, inference_target, **kwargs):
             attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
             maybe_cast_align_tract=False,
         )
-    if scan_dtype is not None:
-        return ["cumsum", "tract_core"]
-
-    # Ensure final op (possibly the last transpose) maps to node output
-    # op_helper already wires node.outputs[0] to the last added op.
-    return ["cumsum"]
+    return ["cumsum", "tract_core"]
 
 
 @OP_REGISTRY.register()
@@ -1454,16 +1469,7 @@ def cumprod(node, op_helper, inference_target, **kwargs):
     # init = 1, shape-matched to `first`. Build via `0 * first + 1`
     # where the `1` is a scalar PythonConstant broadcast into `first`'s
     # shape by `add`.
-    zeroed = op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "sub",
-        inputs=[first, first],
-        output_tensor_name_suffix="cumprod_zero",
-        pass_quantization_params=True,
-        maybe_cast_align_tract=scan_dtype is None,
-    )
-    if scan_dtype is not None:
-        zeroed.dtype = x.dtype
+    zeroed = _scan_zeros_like(node, op_helper, first, "cumprod_zero")
     one_const = PythonConstant(
         name=f"{node.outputs[0].export_name}_cumprod_one",
         data=torch.tensor(
@@ -1500,9 +1506,7 @@ def cumprod(node, op_helper, inference_target, **kwargs):
             attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
             maybe_cast_align_tract=False,
         )
-    if scan_dtype is not None:
-        return ["cumprod", "tract_core"]
-    return ["cumprod"]
+    return ["cumprod", "tract_core"]
 
 
 def _emit_cum_minmax(node, op_helper, inference_target, op_label: str):
@@ -1871,16 +1875,7 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
     )
     if scan_dtype is not None:
         first.dtype = x.dtype
-    init_sum = op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "sub",
-        inputs=[first, first],
-        output_tensor_name_suffix="_lcsex_init_sum",
-        pass_quantization_params=True,
-        maybe_cast_align_tract=scan_dtype is None,
-    )
-    if scan_dtype is not None:
-        init_sum.dtype = x.dtype
+    init_sum = _scan_zeros_like(node, op_helper, first, "_lcsex_init_sum")
     neg_inf_const = PythonConstant(
         name=f"{base}_lcsex_neg_inf",
         data=torch.tensor(float(finfo.min), dtype=input_dtype),
@@ -1913,9 +1908,7 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
             attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
             maybe_cast_align_tract=False,
         )
-    if scan_dtype is not None:
-        return ["logcumsumexp", "tract_core"]
-    return ["logcumsumexp"]
+    return ["logcumsumexp", "tract_core"]
 
 
 @OP_REGISTRY.register(torch_op_ids=["i0", "special_i0"])
