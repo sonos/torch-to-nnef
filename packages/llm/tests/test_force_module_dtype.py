@@ -27,3 +27,17 @@ def test_force_module_dtype_keeps_f32_rotary_buffers(tmp_path):
     inv_freq = model.model.rotary_emb.inv_freq
     assert inv_freq.dtype == torch.float32
     assert torch.equal(inv_freq, reference.model.rotary_emb.inv_freq)
+
+
+def test_shared_f32_buffer_is_kept_on_every_owner():
+    shared = torch.arange(4, dtype=torch.float32)
+
+    class Child(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("inv_freq", shared, persistent=False)
+
+    model = torch.nn.Sequential(Child(), Child())
+    model = loader._cast_keeping_f32_buffers(model, torch.float16)
+    assert all(m.inv_freq.dtype == torch.float32 for m in model)
+    assert model[0].inv_freq is model[1].inv_freq

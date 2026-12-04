@@ -895,9 +895,10 @@ def _cast_keeping_f32_buffers(model, dtype: torch.dtype):
     type, shifting rotary angles by a sizeable fraction of a radian a few
     hundred positions in.
     """
+    # every alias of a shared buffer: `.to()` casts each owner's copy
     kept = {
         name: buf
-        for name, buf in model.named_buffers()
+        for name, buf in model.named_buffers(remove_duplicate=False)
         if buf.dtype == torch.float32
     }
     model = model.to(dtype)
