@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import re
 from functools import partial
 
 import pytest
@@ -61,6 +62,7 @@ from .utils import (
     check_rejects_old_tract,
     skipif_limited_offload_support,
     skipif_unsupported_qtensor,
+    skipif_unsupported_tensor_updater,
     tract_target,
     tract_versions_just_at_or_above,
     tract_versions_just_below,
@@ -1615,6 +1617,7 @@ LINEAR_FORMATS = [
 ]
 
 
+@skipif_unsupported_tensor_updater  # tied weights
 @pytest.mark.parametrize(
     "registry_name,fp_to_qtensor,item_type", LINEAR_FORMATS
 )
@@ -1636,16 +1639,30 @@ def test_compress_linear_registry_entries(
     assert tied[1].weight is tied[0].weight
 
 
+def _matmul_min_tract_version(fp_to_qtensor) -> str:
+    """Matmul gate of the QTensor class `fp_to_qtensor` builds."""
+    return type(fp_to_qtensor(torch.zeros(1, 256))).MATMUL_MIN_TRACT_VERSION
+
+
+# each format checked against its own matmul gate
+LINEAR_TRACT_CASES = [
+    pytest.param(target, *case.values, id=f"{target}-{case.id}")
+    for case in LINEAR_FORMATS
+    for target in TRACT_INFERENCES_TO_TESTS_APPROX
+    if target.version >= _matmul_min_tract_version(case.values[1])
+]
+LINEAR_OLD_TRACT_CASES = [
+    pytest.param(*case.values, version, id=f"{case.id}-{version}")
+    for case in LINEAR_FORMATS
+    for version in tract_versions_just_below(
+        _matmul_min_tract_version(case.values[1])
+    )
+]
+
+
 @pytest.mark.parametrize(
-    "inference_target",
-    [
-        i
-        for i in TRACT_INFERENCES_TO_TESTS_APPROX
-        if i.version >= QTensorTractQ4_K.MATMUL_MIN_TRACT_VERSION
-    ],
-)
-@pytest.mark.parametrize(
-    "registry_name,fp_to_qtensor,item_type", LINEAR_FORMATS
+    "inference_target,registry_name,fp_to_qtensor,item_type",
+    LINEAR_TRACT_CASES,
 )
 @pytest.mark.parametrize("tokens", [1, 5])
 def test_quantize_with_tract_linear(
@@ -1668,11 +1685,7 @@ def test_quantize_with_tract_linear(
 
 
 @pytest.mark.parametrize(
-    "registry_name,fp_to_qtensor,item_type", LINEAR_FORMATS
-)
-@pytest.mark.parametrize(
-    "version",
-    tract_versions_just_below(QTensorTractQ4_K.MATMUL_MIN_TRACT_VERSION),
+    "registry_name,fp_to_qtensor,item_type,version", LINEAR_OLD_TRACT_CASES
 )
 def test_linear_weights_reject_old_tract(
     tmp_path, registry_name, fp_to_qtensor, item_type, version
@@ -1685,8 +1698,43 @@ def test_linear_weights_reject_old_tract(
     target.check_io = False
     with pytest.raises(
         T2NErrorNotImplemented,
-        match=r"matmul weights require tract >= 0\.23\.12",
+        match="matmul weights require tract >= "
+        + re.escape(_matmul_min_tract_version(fp_to_qtensor)),
     ):
         export_model_to_nnef(
             model, (torch.randn(2, 256),), tmp_path / "linear.nnef.tgz", target
+        )
+
+
+class _QuantizedRhs(nn.Module):
+    """Multiply by a quantized weight without `aten::linear`."""
+
+    def __init__(self, weight, kind):
+        super().__init__()
+        self.kind = kind
+        self.weight = nn.Parameter(weight, requires_grad=False)
+
+    def forward(self, x):
+        if self.kind == "matmul":
+            return torch.matmul(x, self.weight)
+        return torch.einsum("bi,ij->bj", x, self.weight)
+
+
+@pytest.mark.parametrize("kind", ["matmul", "einsum"])
+@pytest.mark.parametrize(
+    "registry_name,fp_to_qtensor,item_type,version", LINEAR_OLD_TRACT_CASES
+)
+def test_matmul_family_weights_reject_old_tract(
+    tmp_path, registry_name, fp_to_qtensor, item_type, version, kind
+):
+    model = _QuantizedRhs(fp_to_qtensor(torch.randn(8, 256)), kind).eval()
+    target = tract_target(version)
+    target.check_io = False
+    with pytest.raises(
+        T2NErrorNotImplemented,
+        match="matmul weights require tract >= "
+        + re.escape(_matmul_min_tract_version(fp_to_qtensor)),
+    ):
+        export_model_to_nnef(
+            model, (torch.randn(2, 8),), tmp_path / "mm.nnef.tgz", target
         )

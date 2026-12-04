@@ -12,6 +12,7 @@ from torch_to_nnef.dtypes import (
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.aten.complex import tract_complex_support
+from torch_to_nnef.op.aten.matmul import gates_quantized_matmul_weights
 from torch_to_nnef.op.helper import (
     AtenOpRegistry,
     cast_and_add_nnef_operation,
@@ -881,6 +882,7 @@ def _tensordot_einsum_expr(ra, rb, dims_a, dims_b):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def tensordot(node, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:tensordot' to NNEF via `tract_core_einsum`.
 
