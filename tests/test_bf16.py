@@ -1,6 +1,7 @@
 """bfloat16 export: tensors stay bf16 in the graph and in .dat files."""
 
 import tarfile
+from types import SimpleNamespace
 
 import ml_dtypes
 import numpy as np
@@ -26,6 +27,10 @@ from torch_to_nnef.inference_target import KhronosNNEF
 from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.nnef_io.writer import _inline_literal
+from torch_to_nnef.op.helper import (
+    _mark_python_scalar,
+    _promoted_operand_dtype,
+)
 
 
 def _bf16_mlp():
@@ -353,3 +358,33 @@ def test_bf16_logcumsumexp_accumulates_in_f32(tmp_path):
     )
     assert "tract_logcumsumexp(in0_as_f32" in graph, graph
     assert "out = tract_core_cast(out__lcsex_acc, to = 'bf16')" in graph
+
+
+def test_bf16_cumsum_of_f32_rounds_input_to_bf16(tmp_path):
+    graph = _export_graph(
+        tmp_path,
+        _CumSum(torch.bfloat16),
+        torch.randn(2, 9),
+    )
+    assert "in0_as_bf16 = tract_core_cast(in0, to = 'bf16')" in graph, graph
+    assert "tract_cumsum(in0_as_bf16_as_f32" in graph, graph
+
+
+def _operand(name, dtype, shape=(2,)):
+    return SimpleNamespace(name=name, dtype=dtype, shape=shape)
+
+
+def test_promotion_accepts_numpy_dtype_instances():
+    node = SimpleNamespace(inputs=[])
+    inputs = [
+        _operand("a", np.dtype("float32")),
+        _operand("b", np.dtype("float64")),
+    ]
+    assert _promoted_operand_dtype(node, inputs) == np.float64
+
+
+def test_promotion_treats_marked_tensor_as_python_scalar():
+    node = SimpleNamespace(inputs=[])
+    scalar = _mark_python_scalar(_operand("var_1e-05", np.float64, ()), 1e-5)
+    inputs = [_operand("x", np.int64), scalar]
+    assert _promoted_operand_dtype(node, inputs) == np.float32

@@ -114,25 +114,41 @@ OPS_IMPLICIT_CAST_BINARY = [
 ]
 
 
+# NTensor attribute holding the Python number a constant tensor was built
+# from: PyTorch promotes such scalars by kind (bool, int, float), not dtype.
+PYTHON_SCALAR_ATTR = "t2n_python_scalar"
+
+
+def _is_python_scalar(value) -> bool:
+    return isinstance(value, (bool, int, float))
+
+
+def _mark_python_scalar(nnef_tensor: NTensor, value) -> NTensor:
+    if _is_python_scalar(value):
+        setattr(nnef_tensor, PYTHON_SCALAR_ATTR, value)
+    return nnef_tensor
+
+
 def _promoted_operand_dtype(node, inputs):
     """Apply PyTorch promotion, preserving tensor ranks and Python scalars."""
-    # Match operands to Python scalars by NNEF tensor name, not by position:
-    # an emitter may pass intermediates or reorder operands.
+    # Match operands to Python scalars by tensor marker or NNEF name, not by
+    # position: an emitter may pass intermediates or reorder operands.
     python_scalars = {
         _.export_name: _.data
         for _ in node.inputs
-        if isinstance(_, PythonConstant)
-        and isinstance(_.data, (bool, int, float))
+        if isinstance(_, PythonConstant) and _is_python_scalar(_.data)
     }
     operands = []
     for inp in inputs:
-        if inp.name in python_scalars:
+        if hasattr(inp, PYTHON_SCALAR_ATTR):
+            operands.append(getattr(inp, PYTHON_SCALAR_ATTR))
+        elif inp.name in python_scalars:
             operands.append(python_scalars[inp.name])
         else:
             operands.append(
                 torch.empty(
                     () if len(inp.shape) == 0 else (0,),
-                    dtype=NUMPY_TO_TORCH_DTYPE[inp.dtype],
+                    dtype=NUMPY_TO_TORCH_DTYPE[np.dtype(inp.dtype).type],
                 )
             )
     return TORCH_TO_NUMPY_DTYPE[torch.result_type(*operands)]
@@ -499,11 +515,14 @@ def get_or_add_tensor_variable_in_nnef(
         node.name = name
 
     if name not in name_to_tensor:
+        python_value = None
         if isinstance(node, PythonConstant):
+            python_value = node.data
             node = node.into_tensor_variable()
         add_tensor_variable_node_as_nnef_tensor(
             g, node, name_to_tensor, **kwargs
         )
+        _mark_python_scalar(name_to_tensor[name], python_value)
     return name_to_tensor[name]
 
 
@@ -648,18 +667,17 @@ def _prevent_raw_number_with_e_notation(g, name_to_tensor, value):
         # containing exp notation 'e'
         nvalue = torch.from_numpy(np.array(value))
         var_name = f"var_{str(value).replace('.', '_').replace('+', 'p')}"
-        return nnef.Identifier(
-            get_or_add_tensor_variable_in_nnef(
-                g,
-                TensorVariable(
-                    name=var_name,
-                    data=nvalue,
-                    shape=list(nvalue.shape),
-                    dtype=nvalue.dtype,
-                ),
-                name_to_tensor,
-            ).name
+        nnef_tensor = get_or_add_tensor_variable_in_nnef(
+            g,
+            TensorVariable(
+                name=var_name,
+                data=nvalue,
+                shape=list(nvalue.shape),
+                dtype=nvalue.dtype,
+            ),
+            name_to_tensor,
         )
+        return nnef.Identifier(_mark_python_scalar(nnef_tensor, value).name)
     return value
 
 
@@ -1154,6 +1172,7 @@ class OpHelper:
         """
         if (nnef_op_type in OPS_IMPLICIT_CAST_BINARY) and len(inputs) == 2:
             dtype_target = np.bool_
+            inputs = list(inputs)
             for idx, inp in enumerate(inputs):
                 if inp.dtype != dtype_target:
                     to_str = numpy_dtype_to_tract_str(dtype_target)

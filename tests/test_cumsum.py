@@ -120,6 +120,8 @@ for inp, model in [
     (_inp_i.to(torch.bool), lambda x: torch.cumsum(x, dim=-1)),
     (_inp, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float64)),
     (_inp_i, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float32)),
+    # f16 rounds 2049 and up: the input is rounded to f16 before summing
+    (_inp_i * 301, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float16)),
     (_inp.half(), lambda x: torch.cumsum(x, dim=-1)),
     (_inp_p.half(), lambda x: torch.cumprod(x, dim=-1)),
     (_inp_p.half(), lambda x: torch.logcumsumexp(x, dim=-1)),

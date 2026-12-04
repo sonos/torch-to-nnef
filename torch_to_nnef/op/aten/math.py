@@ -1320,6 +1320,30 @@ def _cumulative_scan_dtype(input_node, node):
     return None
 
 
+def _cumulative_scan_input(node, op_helper, input_node):
+    """NNEF input of a cumulative scan, cast to the dtype it runs in.
+
+    Returns ``(x, scan_dtype, final_cast)``: ``scan_dtype`` is None when the
+    scan runs in the input dtype, ``final_cast`` tells whether the scan result
+    must be cast to the output dtype.
+    """
+    x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
+    scan_dtype = _cumulative_scan_dtype(input_node, node)
+    if scan_dtype is None:
+        return x, None, False
+    output_dtype = node.outputs[0].dtype
+    if (
+        output_dtype in (torch.float16, torch.bfloat16)
+        and input_node.dtype != output_dtype
+    ):
+        # torch rounds the input to the requested dtype, then accumulates.
+        x = op_helper.emit_dtype_cast(
+            node, x, TORCH_DTYPE_TO_TRACT_STR[output_dtype]
+        )
+    x = op_helper.emit_dtype_cast(node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype])
+    return x, scan_dtype, scan_dtype != output_dtype
+
+
 @OP_REGISTRY.register()
 def cumsum(node, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:cumsum' to NNEF using a scan fragment (Tract).
@@ -1333,14 +1357,10 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         raise T2NErrorNotImplemented("cumsum need `TractNNEF` inference target")
 
     axis = pick_axis(input_node, dim_node.data)
-    x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
     output_dtype = node.outputs[0].dtype
-    scan_dtype = _cumulative_scan_dtype(input_node, node)
-    if scan_dtype is not None:
-        x = op_helper.emit_dtype_cast(
-            node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
-        )
-    final_cast = scan_dtype is not None and scan_dtype != output_dtype
+    x, scan_dtype, final_cast = _cumulative_scan_input(
+        node, op_helper, input_node
+    )
 
     # build zero init slice with shape [1, ...]
     first = op_helper.add_single_output_op_from_nnef_tensors(
@@ -1411,14 +1431,10 @@ def cumprod(node, op_helper, inference_target, **kwargs):
         )
 
     axis = pick_axis(input_node, dim_node.data)
-    x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
     output_dtype = node.outputs[0].dtype
-    scan_dtype = _cumulative_scan_dtype(input_node, node)
-    if scan_dtype is not None:
-        x = op_helper.emit_dtype_cast(
-            node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
-        )
-    final_cast = scan_dtype is not None and scan_dtype != output_dtype
+    x, scan_dtype, final_cast = _cumulative_scan_input(
+        node, op_helper, input_node
+    )
 
     first = op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -1833,17 +1849,13 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
     input_node, dim_node = node.inputs[:2]
     axis = pick_axis(input_node, dim_node.data)
     output_dtype = node.outputs[0].dtype
-    scan_dtype = _cumulative_scan_dtype(input_node, node)
+    x, scan_dtype, final_cast = _cumulative_scan_input(
+        node, op_helper, input_node
+    )
     input_dtype = scan_dtype or input_node.dtype or torch.float32
     finfo = torch.finfo(input_dtype)
     base = node.outputs[0].export_name
 
-    x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
-    if scan_dtype is not None:
-        x = op_helper.emit_dtype_cast(
-            node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
-        )
-    final_cast = scan_dtype is not None and scan_dtype != output_dtype
     first = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "slice",
@@ -2370,8 +2382,16 @@ def logical_xor(node, op_helper, inference_target, **kwargs):
     assert len(node.outputs) == 1
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented(inference_target)
-    op_helper.unary_output_op_without_attr(
-        nnef_op_type="tract_core_xor", node=node
+    # `tract_core_xor` also serves integer `bitwise_xor`, so it is not in the
+    # bool implicit-cast allowlist: cast non bool operands here.
+    inputs = [
+        inp
+        if inp.dtype == np.bool_
+        else op_helper.emit_dtype_cast(node, inp, "bool")
+        for inp in op_helper.data_nodes_to_nnef_tensors(node.inputs)
+    ]
+    op_helper.add_single_output_op_from_nnef_tensors(
+        node, "tract_core_xor", inputs=inputs
     )
     return ["tract_core"]
 

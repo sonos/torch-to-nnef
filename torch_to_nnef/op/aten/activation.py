@@ -331,7 +331,7 @@ def _match_bound_to_float_input(input_node, bound_node):
 
 
 @OP_REGISTRY.register()
-def clamp_min(g, node, name_to_tensor, **kwargs):
+def clamp_min(g, node, name_to_tensor, op_helper, **kwargs):
     """Map PyTorch: 'aten:clamp_min' to NNEF."""
     input_node = node.inputs[0]
     clamp_value_node = node.inputs[1]
@@ -340,10 +340,8 @@ def clamp_min(g, node, name_to_tensor, **kwargs):
     input_tensor = get_or_add_tensor_variable_in_nnef(
         g, input_node, name_to_tensor
     )
-    add_single_output_op(
-        g,
+    op_helper.add_single_output_op_from_nnef_tensors(
         node,
-        name_to_tensor,
         nnef_op_type="max",
         inputs=[
             input_tensor,
@@ -355,7 +353,7 @@ def clamp_min(g, node, name_to_tensor, **kwargs):
 
 
 @OP_REGISTRY.register()
-def clamp_max(g, node, name_to_tensor, **kwargs):
+def clamp_max(g, node, name_to_tensor, op_helper, **kwargs):
     """Map PyTorch: 'aten:clamp_max' to NNEF."""
     input_node = node.inputs[0]
     clamp_value_node = node.inputs[1]
@@ -364,10 +362,8 @@ def clamp_max(g, node, name_to_tensor, **kwargs):
     input_tensor = get_or_add_tensor_variable_in_nnef(
         g, input_node, name_to_tensor
     )
-    add_single_output_op(
-        g,
+    op_helper.add_single_output_op_from_nnef_tensors(
         node,
-        name_to_tensor,
         nnef_op_type="min",
         inputs=[
             input_tensor,
@@ -379,7 +375,7 @@ def clamp_max(g, node, name_to_tensor, **kwargs):
 
 
 @OP_REGISTRY.register(torch_op_ids=["clamp", "clip"])
-def clamp(g, node, name_to_tensor, **kwargs):
+def clamp(g, node, name_to_tensor, op_helper, **kwargs):
     """Map PyTorch: 'aten:clamp' (and its 'clip' alias) to NNEF.
 
     PyTorch's `clamp(input, min=None, max=None)` skips a bound when it
@@ -399,10 +395,8 @@ def clamp(g, node, name_to_tensor, **kwargs):
     has_min = min_clamp.data is not None
     has_max = max_clamp.data is not None
     if has_min:
-        output = add_single_output_op(
-            g,
+        output = op_helper.add_single_output_op_from_nnef_tensors(
             node,
-            name_to_tensor,
             nnef_op_type="max",
             inputs=[
                 input_tensor,
@@ -415,10 +409,8 @@ def clamp(g, node, name_to_tensor, **kwargs):
         input_tensor = output
 
     if has_max:
-        add_single_output_op(
-            g,
+        op_helper.add_single_output_op_from_nnef_tensors(
             node,
-            name_to_tensor,
             nnef_op_type="min",
             inputs=[
                 input_tensor,
