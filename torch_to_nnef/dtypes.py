@@ -5,6 +5,7 @@ List of libraries being:PyTorch, Numpy, tract
 
 import typing as T
 
+import ml_dtypes
 import numpy as np
 import torch
 
@@ -34,6 +35,7 @@ NUMPY_TO_TORCH_DTYPE = {
     np.uint8: torch.uint8,
     np.double: torch.double,
     np.float16: torch.float16,
+    ml_dtypes.bfloat16: torch.bfloat16,
     np.float32: torch.float32,
     np.float64: torch.float64,
     np.bool_: torch.bool,
@@ -101,6 +103,7 @@ STR_TO_NUMPY_DTYPE = {
     "Bool": np.bool_,
     "bool": np.bool_,
     "Half": np.float16,
+    "BFloat16": ml_dtypes.bfloat16,
     "ComplexFloat": np.complex64,
     "TDim": np.bool_,
     "tdim": np.bool_,
@@ -123,6 +126,7 @@ TORCH_DTYPE_TO_NNEF_STR = {
     torch.float16: "scalar",
     torch.float32: "scalar",
     torch.float64: "scalar",
+    torch.bfloat16: "scalar",
     torch.bool: "logical",
 }
 if torch_version() >= "2.4.0":
@@ -135,6 +139,7 @@ TORCH_DTYPE_TO_TRACT_STR = {
     torch.int64: "i64",
     torch.uint8: "u8",
     torch.float16: "f16",
+    torch.bfloat16: "bf16",
     torch.float32: "f32",
     torch.float64: "f64",
     torch.complex64: "complexf64",
@@ -146,6 +151,10 @@ if torch_version() >= "2.4.0":
     TORCH_DTYPE_TO_TRACT_STR[torch.uint16] = "u16"
     TORCH_DTYPE_TO_TRACT_STR[torch.uint32] = "u32"
     TORCH_DTYPE_TO_TRACT_STR[torch.uint64] = "u64"
+
+
+# dtypes whose ops tract can be asked to compute or accumulate in f32
+HALF_PRECISION_DTYPES = (torch.float16, torch.bfloat16)
 
 
 def str_to_torch_dtype(torch_type_str: str):
@@ -169,6 +178,14 @@ def numpy_dtype_to_tract_str(dtype) -> str:
         return {np.uint16: "u16", np.uint32: "u32", np.uint64: "u64"}[dtype]
     torch_dtype = NUMPY_TO_TORCH_DTYPE[dtype]
     return TORCH_DTYPE_TO_TRACT_STR[torch_dtype]
+
+
+def torch_to_numpy(tensor: torch.Tensor) -> np.ndarray:
+    """``tensor.numpy()`` that also covers bfloat16 (as ``ml_dtypes``)."""
+    tensor = tensor.detach()
+    if tensor.dtype == torch.bfloat16:
+        return tensor.view(torch.int16).numpy().view(ml_dtypes.bfloat16)
+    return tensor.numpy()
 
 
 def is_quantized_dtype(dtype: T.Optional[torch.dtype]):

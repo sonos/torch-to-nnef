@@ -26,6 +26,8 @@ class DatBinHeader:
     TRACT_ITEM_TYPE_VENDOR = struct.pack(
         "h", struct.unpack("B", b"T")[0] << 8 | struct.unpack("B", b"R")[0]
     )  # Vendor code for tract custom types (hex 5254)
+    # bf16 scalars, little endian hex of item type 0x0100: tract >= 0.23.12
+    TRACT_ITEM_TYPE_BF16 = "0001"
 
     class TractCustomTypes(str, Enum):
         """TractCustomTypes.
@@ -147,6 +149,21 @@ class DatBinHeader:
             item_type=item_type,
         )
 
+    @classmethod
+    def build_tract_bf16(cls, shape: T.Tuple[int, ...]) -> "DatBinHeader":
+        """Build a binary header for a plain bfloat16 tensor."""
+        numel = 1
+        for dim in shape:
+            numel *= dim
+        return DatBinHeader(
+            data_size_bytes=numel * 2,
+            bits_per_item=16,
+            rank=len(shape),
+            dims=[int(d) for d in shape],
+            item_type_vendor=cls.TRACT_ITEM_TYPE_VENDOR,
+            item_type=cls.TRACT_ITEM_TYPE_BF16,
+        )
+
     def to_bytes(self):
         """Serialize the binary header into bytes.
 
@@ -201,6 +218,8 @@ class DatBinHeader:
         for tract-specific quantised formats.
         """
         if self.item_type_vendor == self.TRACT_ITEM_TYPE_VENDOR:
+            if self.item_type == self.TRACT_ITEM_TYPE_BF16:
+                return torch.bfloat16
             return self.TractCustomTypes(self.item_type)
         return NUMPY_TO_TORCH_DTYPE[
             _numpy_dtype_make(int(self.item_type, 16), self.bits_per_item)

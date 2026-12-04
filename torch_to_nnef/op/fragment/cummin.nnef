@@ -1,14 +1,15 @@
 extension tract_registry tract_core;
 
 
-# Mirror of cummax with `lt` instead of `gt` for the update test.
+# Mirror of cummax with `lt` / `le` instead of `gt` / `ge`.
 
 fragment scan_body_min_only(
     scan_input: tensor<scalar>,
     acc_input: tensor<scalar>
 ) -> ( new_acc: tensor<scalar> )
 {
-    is_less = lt(scan_input, acc_input);
+    # torch treats NaN as the minimum: it wins, then sticks
+    is_less = or(lt(scan_input, acc_input), ne(scan_input, scan_input));
     new_acc = select(is_less, scan_input, acc_input);
 }
 
@@ -20,7 +21,7 @@ fragment scan_body_argmin(
     acc_idx:    tensor<integer>
 ) -> ( new_val: tensor<scalar>, new_idx: tensor<integer> )
 {
-    is_less = lt(scan_input, acc_val);
+    is_less = or(le(scan_input, acc_val), ne(scan_input, scan_input));
     new_val = select(is_less, scan_input, acc_val);
     new_idx = select(is_less, scan_idx, acc_idx);
 }

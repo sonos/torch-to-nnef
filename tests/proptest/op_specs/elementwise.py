@@ -716,27 +716,52 @@ def _binary_logical_specs() -> T.List[OpSpec]:
         x = draw(tensor_st(shape, torch.bool))
         return OpSample(inputs=(x,), module=UnaryPrimitive(torch.logical_not))
 
+    def _mixed_dtype_sample_st(op) -> st.SearchStrategy[OpSample]:
+        """Each operand draws its own dtype: non bool ones cast to bool."""
+
+        @st.composite
+        def _draw(draw) -> OpSample:
+            sa, sb = draw(binary_broadcast_shapes_st(max_rank=4, max_dim=6))
+            dtypes = [torch.bool, torch.float32, torch.int64]
+            a = draw(tensor_st(sa, draw(st.sampled_from(dtypes))))
+            b = draw(tensor_st(sb, draw(st.sampled_from(dtypes))))
+            return OpSample(inputs=(a, b), module=BinaryPrimitive(op))
+
+        return _draw()
+
     cases: T.List[T.Tuple[str, T.Callable]] = [
         ("logical_and", torch.logical_and),
         ("logical_or", torch.logical_or),
         ("logical_xor", torch.logical_xor),
     ]
-    return [
-        OpSpec(
-            name=name,
-            aten_ops=(name,),
-            sample_st=_binary_broadcast_sample_st(op, dtype=torch.bool),
-            tolerance=TractCheckTolerance.EXACT,
-        )
-        for name, op in cases
-    ] + [
-        OpSpec(
-            name="logical_not",
-            aten_ops=("logical_not",),
-            sample_st=_logical_not_sample_st(),
-            tolerance=TractCheckTolerance.EXACT,
-        )
-    ]
+    return (
+        [
+            OpSpec(
+                name=name,
+                aten_ops=(name,),
+                sample_st=_binary_broadcast_sample_st(op, dtype=torch.bool),
+                tolerance=TractCheckTolerance.EXACT,
+            )
+            for name, op in cases
+        ]
+        + [
+            OpSpec(
+                name=f"{name}-broad",
+                aten_ops=(name,),
+                sample_st=_mixed_dtype_sample_st(op),
+                tolerance=TractCheckTolerance.EXACT,
+            )
+            for name, op in cases
+        ]
+        + [
+            OpSpec(
+                name="logical_not",
+                aten_ops=("logical_not",),
+                sample_st=_logical_not_sample_st(),
+                tolerance=TractCheckTolerance.EXACT,
+            )
+        ]
+    )
 
 
 # Reduction specs (4)
@@ -758,15 +783,23 @@ def _clamp_sample_st() -> st.SearchStrategy[OpSample]:
     Both go away with the explicit `is None` check. This strategy now
     sweeps the full bounded range including zero, equal bounds, and
     sign-crossing intervals.
+
+    Integer inputs with float bounds promote to a float output, so the
+    integer input must be cast before the `max` / `min`.
     """
 
     @st.composite
     def _draw(draw) -> OpSample:
         shape = draw(shape_st(min_rank=1, max_rank=4))
+        dtype = draw(
+            st.sampled_from(
+                [torch.float32, torch.float16, torch.int64, torch.int32]
+            )
+        )
         x = draw(
             tensor_st(
                 shape,
-                torch.float32,
+                dtype,
                 finite=True,
                 domain=Interval(-1e2, 1e2),
             )
@@ -780,6 +813,10 @@ def _clamp_sample_st() -> st.SearchStrategy[OpSample]:
         a = draw(bounded_float)
         b = draw(bounded_float)
         lo_v, hi_v = (a, b) if a <= b else (b, a)
+        if draw(st.booleans()):
+            # 0-dim f32 tensor bounds: promoted as tensors, not scalars
+            lo_v = torch.tensor(lo_v, dtype=torch.float32)
+            hi_v = torch.tensor(hi_v, dtype=torch.float32)
         return OpSample(
             inputs=(x,),
             module=UnaryPrimitive(partial(torch.clamp, min=lo_v, max=hi_v)),

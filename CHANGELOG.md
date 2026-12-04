@@ -8,12 +8,17 @@
 
 ### Added
 
+- **bfloat16 export** (core): bf16 models export as bf16 instead of failing to parse their dtype. Inputs, casts and tensors stay `bf16` in the graph, and bf16 weights are written to `.dat` files with tract's bf16 item type (vendor `TR`, item type `0x0100`, 16 bits), bit for bit. numpy has no bfloat16, so bf16 tensors use `ml_dtypes.bfloat16`, now a dependency. Requires tract >= 0.23.12; older targets reject bf16 graphs with an error naming that version. Inference is not tested yet: no tract release runs bf16 models, and the `.dat` payloads are checked against the torch tensors instead.
+
 - **Inkling 2 Mini text export** (llm): export `inkling2_loop` and `inkling2_loop_text` models through the standard LLM CLI, with independent KV and convolution state for each loop visit. Supports unpadded batch-one prefill and decoding, including Q4_0 expert tables through `min_max_q4_0_with_embeddings_and_experts`, while keeping routers in floating point. Requires Transformers with Inkling support; float32 and Q4_0 streaming execution are tested on small random models with tract 0.23.10. Full-checkpoint export, image inputs, and speculative draft export are not validated. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
 
 - **Selected gated experts** (core): add a reusable `SelectedGatedExperts` adapter for dynamic expert selection while preserving model-specific gate/up activations. The `min_max_q4_0_with_embeddings_and_experts` registry quantizes its flattened expert tables, respects `modules_to_skip`, and keeps associated routers in floating point. Selected weights are gathered and dequantized before floating-point matmuls; this is not a fused quantized MoE kernel. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
 
 ### Fixed
 
+- **bf16 inputs for bf16 LLM exports** (llm): bf16 models, loaded as bf16 or set with `--force-module-dtype bf16`, now get bf16 inputs; float16 inputs were fed to the bf16 weights.
+- **`cummax` / `cummin`** (core): indices break ties on the last occurrence like torch, an inf first value no longer turns the scan into NaN, and integer inputs raise a clear `T2NErrorNotImplemented` instead of crashing.
+- **Cumulative ops dtype** (core): `cumsum`, `cumprod` and `logcumsumexp` scan in their output dtype (bool or integer `cumsum` promoted to int64, or a requested `dtype=`), and accumulate float16 and bfloat16 in float32 like torch, rounding only the outputs.
 - **Leading dimensions in `expand`** (core): retain each new leading axis instead of flattening their sizes into one repeat, supporting multiple symbolic leading dimensions and scalar inputs. Align ranks with distinct `unsqueeze` axes for static and dynamic export. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
 - **Negative `gather` axes** (core): normalize negative axes before emitting the NNEF gather operation. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
 - **Symbolic tail slices** (core): use a dedicated lowering when the begin bound is provably negative and the stride is one, preserving symbolic lengths while clipping bounds before the start of the input. Bounds whose sign is unknown and strided slices retain the general path. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))

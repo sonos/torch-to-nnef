@@ -84,7 +84,7 @@ def parser_cli(  # pylint: disable=too-many-positional-arguments
             choices=[ds.value for ds in DtypeStr],
             help="apply `model = model.to(force_module_dtype)` ."
             " If `force-module-dtype` is float16 or bfloat16 "
-            " flag `input-as-float16` is automatically applied."
+            " inputs are forced to the same dtype."
             " If force-module-dtype is unset no `.to` will be applied "
             "(which may be wished for mixed-precision model)",
         )
