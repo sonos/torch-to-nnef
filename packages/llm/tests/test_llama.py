@@ -162,3 +162,13 @@ def test_bf16_module_dtype_forces_bf16_inputs():
         force_module_dtype=DtypeStr.BFLOAT16,
     )
     assert exporter.force_inputs_dtype == DtypeStr.BFLOAT16
+
+
+@pytest.mark.skipif(
+    torch_version() <= "1.13.0", reason="export needs torch > 1.13.0"
+)
+def test_bf16_weights_give_bf16_inputs_by_default():
+    exporter = LLMExporter(
+        copy.deepcopy(causal_llama).to(torch.bfloat16), tokenizer
+    )
+    assert exporter.inputs_dtype == torch.bfloat16
