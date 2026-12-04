@@ -25,6 +25,7 @@ from torch_to_nnef.export import export_tensors_to_nnef
 from torch_to_nnef.inference_target import KhronosNNEF
 from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
+from torch_to_nnef.nnef_io.writer import _inline_literal
 
 
 def _bf16_mlp():
@@ -259,3 +260,83 @@ def test_bf16_comparison_keeps_python_scalar_promotion(tmp_path):
     assert "to = 'f32'" not in graph
     assert "to = 'f64'" not in graph
     assert _ComparePythonScalar()(x).tolist() == [True, False]
+
+
+@pytest.mark.parametrize(
+    "act", [nn.PReLU(), nn.LeakyReLU(0.1), nn.Threshold(0.1, 0.0)]
+)
+def test_bf16_activation_with_constant_exports(tmp_path, act):
+    model = nn.Sequential(nn.Linear(4, 4), act).to(torch.bfloat16)
+    _export_graph(tmp_path, model, torch.randn(2, 4).to(torch.bfloat16))
+
+
+class _TwoCumSums(nn.Module):
+    def forward(self, x):
+        return x.cumsum(0) + x.cumsum(1)
+
+
+def test_bf16_cumsums_share_one_input_cast(tmp_path):
+    graph = _export_graph(
+        tmp_path, _TwoCumSums(), torch.randn(3, 4).to(torch.bfloat16)
+    )
+    defs = [line for line in graph.splitlines() if "in0_as_f32 =" in line]
+    assert len(defs) == 1, graph
+
+
+class _TwoComparisons(nn.Module):
+    def forward(self, x, y, z):
+        return (x == y) & (x < z)
+
+
+def test_implicit_casts_share_one_operand_cast(tmp_path):
+    graph = _export_graph(
+        tmp_path,
+        _TwoComparisons(),
+        torch.arange(4),
+        torch.rand(4),
+        torch.rand(4),
+    )
+    defs = [line for line in graph.splitlines() if "in0_as_f32 =" in line]
+    assert len(defs) == 1, graph
+
+
+class _CumProd(nn.Module):
+    def forward(self, x):
+        return torch.cumprod(x, dim=-1)
+
+
+def test_bf16_cumprod_accumulates_in_f32(tmp_path):
+    graph = _export_graph(
+        tmp_path, _CumProd(), torch.randn(2, 9).to(torch.bfloat16)
+    )
+    assert "tract_cumprod(in0_as_f32" in graph, graph
+    assert "out = tract_core_cast(out_cumprod_acc, to = 'bf16')" in graph
+
+
+def test_bf16_cumsum_to_f32_has_no_output_cast(tmp_path):
+    graph = _export_graph(
+        tmp_path,
+        _CumSum(torch.float32),
+        torch.randn(2, 9).to(torch.bfloat16),
+    )
+    assert "out = tract_cumsum(in0_as_f32" in graph, graph
+    assert "cumsum_acc" not in graph
+
+
+class _PReLUComputedWeight(nn.Module):
+    def forward(self, x):
+        weight = torch.tensor([0.25, 0.5, 0.1, 0.2], dtype=torch.bfloat16)
+        return nn.functional.prelu(x, weight)
+
+
+def test_bf16_prelu_with_computed_weight_exports(tmp_path):
+    _export_graph(
+        tmp_path,
+        _PReLUComputedWeight(),
+        torch.randn(2, 4).to(torch.bfloat16),
+    )
+
+
+def test_bf16_inline_literal_is_written_as_float():
+    data = torch.tensor([1.5, -2.0], dtype=torch.bfloat16)
+    assert _inline_literal(data) == [1.5, -2.0]

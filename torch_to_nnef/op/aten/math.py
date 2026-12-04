@@ -1301,6 +1301,19 @@ def diff(node, op_helper, **kwargs):
         cur_size -= 1
 
 
+def _bf16_scan_dtype(input_node, node):
+    """Dtype a bf16 cumulative scan accumulates in, or None if not bf16.
+
+    torch accumulates a bf16 cumulative op in f32 (or in the requested output
+    dtype), rounding only each output: a bf16 scan state would round every
+    partial result instead.
+    """
+    if input_node.dtype != torch.bfloat16:
+        return None
+    output_dtype = node.outputs[0].dtype
+    return torch.float32 if output_dtype == torch.bfloat16 else output_dtype
+
+
 @OP_REGISTRY.register()
 def cumsum(node, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:cumsum' to NNEF using a scan fragment (Tract).
@@ -1315,17 +1328,13 @@ def cumsum(node, op_helper, inference_target, **kwargs):
 
     axis = pick_axis(input_node, dim_node.data)
     x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
-    # torch accumulates a bf16 cumsum in f32, rounding only each output: a
-    # bf16 scan state would round every partial sum instead.
-    bf16_input = input_node.dtype == torch.bfloat16
     output_dtype = node.outputs[0].dtype
-    if bf16_input:
-        accumulation_dtype = (
-            torch.float32 if output_dtype == torch.bfloat16 else output_dtype
-        )
+    scan_dtype = _bf16_scan_dtype(input_node, node)
+    if scan_dtype is not None:
         x = op_helper.emit_dtype_cast(
-            node, x, TORCH_DTYPE_TO_TRACT_STR[accumulation_dtype]
+            node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
         )
+    final_cast = scan_dtype is not None and scan_dtype != output_dtype
 
     # build zero init slice with shape [1, ...]
     first = op_helper.add_single_output_op_from_nnef_tensors(
@@ -1341,7 +1350,7 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         output_tensor_name_suffix="cumsum_first",
         pass_quantization_params=True,
     )
-    if bf16_input:
+    if scan_dtype is not None:
         first.dtype = x.dtype
     init = op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -1349,9 +1358,9 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         inputs=[first, first],
         output_tensor_name_suffix="cumsum_init",
         pass_quantization_params=True,
-        maybe_cast_align_tract=not bf16_input,
+        maybe_cast_align_tract=scan_dtype is None,
     )
-    if bf16_input:
+    if scan_dtype is not None:
         init.dtype = x.dtype
 
     summed = op_helper.add_single_output_op_from_nnef_tensors(
@@ -1361,11 +1370,12 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         attrs={
             "axis": axis,
         },
-        output_tensor_name_suffix="cumsum_acc" if bf16_input else "",
+        output_tensor_name_suffix="cumsum_acc" if final_cast else "",
         pass_quantization_params=True,
     )
-    if bf16_input:
+    if scan_dtype is not None:
         summed.dtype = x.dtype
+    if final_cast:
         op_helper.add_single_output_op_from_nnef_tensors(
             node,
             "tract_core_cast",
@@ -1373,6 +1383,7 @@ def cumsum(node, op_helper, inference_target, **kwargs):
             attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
             maybe_cast_align_tract=False,
         )
+    if scan_dtype is not None:
         return ["cumsum", "tract_core"]
 
     # Ensure final op (possibly the last transpose) maps to node output
@@ -1395,6 +1406,13 @@ def cumprod(node, op_helper, inference_target, **kwargs):
 
     axis = pick_axis(input_node, dim_node.data)
     x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
+    output_dtype = node.outputs[0].dtype
+    scan_dtype = _bf16_scan_dtype(input_node, node)
+    if scan_dtype is not None:
+        x = op_helper.emit_dtype_cast(
+            node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
+        )
+    final_cast = scan_dtype is not None and scan_dtype != output_dtype
 
     first = op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -1409,6 +1427,8 @@ def cumprod(node, op_helper, inference_target, **kwargs):
         output_tensor_name_suffix="cumprod_first",
         pass_quantization_params=True,
     )
+    if scan_dtype is not None:
+        first.dtype = x.dtype
     # init = 1, shape-matched to `first`. Build via `0 * first + 1`
     # where the `1` is a scalar PythonConstant broadcast into `first`'s
     # shape by `add`.
@@ -1418,10 +1438,15 @@ def cumprod(node, op_helper, inference_target, **kwargs):
         inputs=[first, first],
         output_tensor_name_suffix="cumprod_zero",
         pass_quantization_params=True,
+        maybe_cast_align_tract=scan_dtype is None,
     )
+    if scan_dtype is not None:
+        zeroed.dtype = x.dtype
     one_const = PythonConstant(
         name=f"{node.outputs[0].export_name}_cumprod_one",
-        data=torch.tensor(1.0, dtype=input_node.dtype or torch.float32),
+        data=torch.tensor(
+            1.0, dtype=scan_dtype or input_node.dtype or torch.float32
+        ),
     )
     one_ref = op_helper.get_or_add_tensor_variable_in_nnef(one_const)
     init = op_helper.add_single_output_op_from_nnef_tensors(
@@ -1430,15 +1455,31 @@ def cumprod(node, op_helper, inference_target, **kwargs):
         inputs=[zeroed, one_ref],
         output_tensor_name_suffix="cumprod_init",
         pass_quantization_params=True,
+        maybe_cast_align_tract=scan_dtype is None,
     )
+    if scan_dtype is not None:
+        init.dtype = x.dtype
 
-    op_helper.add_single_output_op_from_nnef_tensors(
+    prod = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "tract_cumprod",
         inputs=[x, init],
         attrs={"axis": axis},
+        output_tensor_name_suffix="cumprod_acc" if final_cast else "",
         pass_quantization_params=True,
     )
+    if scan_dtype is not None:
+        prod.dtype = x.dtype
+    if final_cast:
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_core_cast",
+            inputs=prod,
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
+            maybe_cast_align_tract=False,
+        )
+    if scan_dtype is not None:
+        return ["cumprod", "tract_core"]
     return ["cumprod"]
 
 

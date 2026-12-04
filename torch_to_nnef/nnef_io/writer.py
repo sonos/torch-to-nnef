@@ -79,6 +79,18 @@ def maybe_torch_to_np(tensor):
     return tensor
 
 
+def _inline_literal(data):
+    """NNEF literal for constant data written inline in the graph.
+
+    ``nnef_tools`` has no bfloat16 entry: like other float literals, a bf16
+    one is written as a plain number.
+    """
+    data = maybe_torch_to_np(data)
+    if isinstance(data, np.ndarray) and data.dtype == ml_dtypes.bfloat16:
+        return from_numpy(data, float)
+    return from_numpy(data)
+
+
 def _nnef_dtype(dtype):
     return (
         _DtypeFromNumpy[dtype.type if isinstance(dtype, np.dtype) else dtype]
@@ -137,7 +149,7 @@ def _print(
         input_items = (
             (
                 (
-                    from_numpy(maybe_torch_to_np(item.data))
+                    _inline_literal(item.data)
                     if item.producer is None
                     else nnef.Identifier(as_str(item.name))
                 )

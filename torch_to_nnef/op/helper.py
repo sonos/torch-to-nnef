@@ -11,9 +11,11 @@ from nnef_tools.model import Tensor as NTensor
 
 from torch_to_nnef.dtypes import (
     NUMPY_TO_TORCH_DTYPE,
+    TORCH_DTYPE_TO_TRACT_STR,
     TORCH_TO_NUMPY_DTYPE,
     numpy_dtype_to_tract_str,
     str_to_torch_dtype,
+    torch_to_numpy,
 )
 from torch_to_nnef.exceptions import (
     T2NErrorConsistency,
@@ -35,7 +37,8 @@ from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)
 
-# unused see `_implicits_input_casting` doc (
+# dtypes crossed by `tests/test_mix_dtypes.py`; operand promotion itself
+# follows `torch.result_type` (see `_implicits_input_casting`).
 DTYPES_EXPECTED_IMPLICIT_CAST_ORDER = [
     torch.float64,
     torch.float16,
@@ -48,10 +51,9 @@ DTYPES_EXPECTED_IMPLICIT_CAST_ORDER = [
     torch.uint8,
     torch.bool,
 ]
-NP_DTYPES_EXPECTED_IMPLICIT_CAST_ORDER = [
-    TORCH_TO_NUMPY_DTYPE[_] for _ in DTYPES_EXPECTED_IMPLICIT_CAST_ORDER
-]
-# )
+TRACT_STR_TO_NUMPY_DTYPE = {
+    v: TORCH_TO_NUMPY_DTYPE[k] for k, v in TORCH_DTYPE_TO_TRACT_STR.items()
+}
 OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE = [
     # Binary arithmetic: PyTorch promotes (int + float -> float) but
     # NNEF requires matching dtypes. Cast every input to the trace's
@@ -114,13 +116,18 @@ OPS_IMPLICIT_CAST_BINARY = [
 
 def _promoted_operand_dtype(node, inputs):
     """Apply PyTorch promotion, preserving tensor ranks and Python scalars."""
+    # Match operands to Python scalars by NNEF tensor name, not by position:
+    # an emitter may pass intermediates or reorder operands.
+    python_scalars = {
+        _.export_name: _.data
+        for _ in node.inputs
+        if isinstance(_, PythonConstant)
+        and isinstance(_.data, (bool, int, float))
+    }
     operands = []
-    for idx, inp in enumerate(inputs):
-        original = node.inputs[idx] if len(node.inputs) == 2 else None
-        if isinstance(original, PythonConstant) and isinstance(
-            original.data, (bool, int, float)
-        ):
-            operands.append(original.data)
+    for inp in inputs:
+        if inp.name in python_scalars:
+            operands.append(python_scalars[inp.name])
         else:
             operands.append(
                 torch.empty(
@@ -614,8 +621,11 @@ def unary_input_output_op_with_constant(nnef_op_type, **kwargs):
     for const in node.inputs[1:]:
         if isinstance(const, PythonConstant):
             data = np.array(const.data)
+        elif const.data is None:
+            # computed in the graph: already an NNEF tensor, no literal.
+            continue
         else:
-            data = const.data.numpy()
+            data = torch_to_numpy(const.data)
         nptype = data.dtype.type
 
         name_to_tensor[const.export_name] = NTensor(
@@ -676,7 +686,7 @@ def cast_inputs_and_attrs(inputs, attrs, g, name_to_tensor):
         if value in list(NUMPY_TO_TORCH_DTYPE):
             return value
         if isinstance(value, torch.Tensor):
-            nvalue = value.numpy()
+            nvalue = torch_to_numpy(value)
             if nvalue.shape == ():
                 nvalue = nvalue.tolist()
             return _prevent_raw_number_with_e_notation(
@@ -1077,9 +1087,25 @@ class OpHelper:
         broadcast unsqueeze and the operand mis-broadcasts under tract's
         left-aligned expansion (torch right-aligns). Restore the operand's own
         shape so every emitted cast is faithful regardless of the parent node.
+
+        The output is tagged with the cast target dtype, and an identical
+        cast already emitted for the same operand is reused rather than
+        redefining its output name.
         """
         if full_name is None:
             full_name = f"{tensor.name}_as_{to_tract_dtype}"
+        target_dtype = TRACT_STR_TO_NUMPY_DTYPE[to_tract_dtype]
+        existing = self.name_to_tensor.get(full_name)
+        if existing is not None:
+            if existing.dtype == target_dtype and tuple(
+                existing.shape
+            ) == tuple(tensor.shape):
+                return existing
+            raise T2NErrorConsistency(
+                f"cast output name collision for {full_name!r}: "
+                f"existing dtype/shape {existing.dtype}/{existing.shape}, "
+                f"requested {target_dtype}/{tensor.shape}"
+            )
         out = self.add_single_output_op_from_nnef_tensors(
             node=node,
             nnef_op_type="tract_core_cast",
@@ -1088,6 +1114,7 @@ class OpHelper:
             force_full_output_tensor_name=full_name,
         )
         out.shape = tuple(tensor.shape)
+        out.dtype = target_dtype
         return out
 
     def _implicits_input_casting(self, node, nnef_op_type, inputs):
@@ -1149,7 +1176,6 @@ class OpHelper:
                     continue
                 to_str = numpy_dtype_to_tract_str(dtype_target)
                 out = self.emit_dtype_cast(node, inp, to_str)
-                out.dtype = dtype_target
                 inputs[idx] = out
         if nnef_op_type not in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE:
             return inputs
