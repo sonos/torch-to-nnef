@@ -340,3 +340,16 @@ def test_bf16_prelu_with_computed_weight_exports(tmp_path):
 def test_bf16_inline_literal_is_written_as_float():
     data = torch.tensor([1.5, -2.0], dtype=torch.bfloat16)
     assert _inline_literal(data) == [1.5, -2.0]
+
+
+class _LogCumSumExp(nn.Module):
+    def forward(self, x):
+        return torch.logcumsumexp(x, dim=-1)
+
+
+def test_bf16_logcumsumexp_accumulates_in_f32(tmp_path):
+    graph = _export_graph(
+        tmp_path, _LogCumSumExp(), torch.randn(2, 9).to(torch.bfloat16)
+    )
+    assert "tract_logcumsumexp(in0_as_f32" in graph, graph
+    assert "out = tract_core_cast(out__lcsex_acc, to = 'bf16')" in graph

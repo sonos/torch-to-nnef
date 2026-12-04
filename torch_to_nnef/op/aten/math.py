@@ -1301,17 +1301,23 @@ def diff(node, op_helper, **kwargs):
         cur_size -= 1
 
 
-def _bf16_scan_dtype(input_node, node):
-    """Dtype a bf16 cumulative scan accumulates in, or None if not bf16.
+def _cumulative_scan_dtype(input_node, node):
+    """Dtype a cumulative scan runs in, or None to scan in the input dtype.
 
-    torch accumulates a bf16 cumulative op in f32 (or in the requested output
-    dtype), rounding only each output: a bf16 scan state would round every
-    partial result instead.
+    torch accumulates a half precision (f16, bf16) cumulative op in f32,
+    rounding only each output: a half precision scan state would round every
+    partial result instead. A requested or promoted output dtype (e.g.
+    ``cumsum(x_i32)`` gives i64) is applied before the scan.
     """
-    if input_node.dtype != torch.bfloat16:
-        return None
+    input_dtype = input_node.dtype
     output_dtype = node.outputs[0].dtype
-    return torch.float32 if output_dtype == torch.bfloat16 else output_dtype
+    if input_dtype is None or output_dtype is None:
+        return None
+    if output_dtype in (torch.float16, torch.bfloat16):
+        return torch.float32
+    if input_dtype != output_dtype:
+        return output_dtype
+    return None
 
 
 @OP_REGISTRY.register()
@@ -1329,7 +1335,7 @@ def cumsum(node, op_helper, inference_target, **kwargs):
     axis = pick_axis(input_node, dim_node.data)
     x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
     output_dtype = node.outputs[0].dtype
-    scan_dtype = _bf16_scan_dtype(input_node, node)
+    scan_dtype = _cumulative_scan_dtype(input_node, node)
     if scan_dtype is not None:
         x = op_helper.emit_dtype_cast(
             node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
@@ -1407,7 +1413,7 @@ def cumprod(node, op_helper, inference_target, **kwargs):
     axis = pick_axis(input_node, dim_node.data)
     x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
     output_dtype = node.outputs[0].dtype
-    scan_dtype = _bf16_scan_dtype(input_node, node)
+    scan_dtype = _cumulative_scan_dtype(input_node, node)
     if scan_dtype is not None:
         x = op_helper.emit_dtype_cast(
             node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
@@ -1826,11 +1832,18 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
         )
     input_node, dim_node = node.inputs[:2]
     axis = pick_axis(input_node, dim_node.data)
-    input_dtype = input_node.dtype or torch.float32
+    output_dtype = node.outputs[0].dtype
+    scan_dtype = _cumulative_scan_dtype(input_node, node)
+    input_dtype = scan_dtype or input_node.dtype or torch.float32
     finfo = torch.finfo(input_dtype)
     base = node.outputs[0].export_name
 
     x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
+    if scan_dtype is not None:
+        x = op_helper.emit_dtype_cast(
+            node, x, TORCH_DTYPE_TO_TRACT_STR[scan_dtype]
+        )
+    final_cast = scan_dtype is not None and scan_dtype != output_dtype
     first = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "slice",
@@ -1844,13 +1857,18 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
         output_tensor_name_suffix="_lcsex_first",
         pass_quantization_params=True,
     )
+    if scan_dtype is not None:
+        first.dtype = x.dtype
     init_sum = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "sub",
         inputs=[first, first],
         output_tensor_name_suffix="_lcsex_init_sum",
         pass_quantization_params=True,
+        maybe_cast_align_tract=scan_dtype is None,
     )
+    if scan_dtype is not None:
+        init_sum.dtype = x.dtype
     neg_inf_const = PythonConstant(
         name=f"{base}_lcsex_neg_inf",
         data=torch.tensor(float(finfo.min), dtype=input_dtype),
@@ -1862,13 +1880,29 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
         inputs=[init_sum, neg_inf_ref],
         output_tensor_name_suffix="_lcsex_init_max",
         pass_quantization_params=True,
+        maybe_cast_align_tract=scan_dtype is None,
     )
-    op_helper.add_single_output_op_from_nnef_tensors(
+    if scan_dtype is not None:
+        init_max.dtype = x.dtype
+    acc = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "tract_logcumsumexp",
         inputs=[x, init_max, init_sum],
         attrs={"axis": axis},
+        output_tensor_name_suffix="_lcsex_acc" if final_cast else "",
     )
+    if scan_dtype is not None:
+        acc.dtype = x.dtype
+    if final_cast:
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_core_cast",
+            inputs=acc,
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
+            maybe_cast_align_tract=False,
+        )
+    if scan_dtype is not None:
+        return ["logcumsumexp", "tract_core"]
     return ["logcumsumexp"]
 
 

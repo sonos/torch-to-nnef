@@ -113,6 +113,24 @@ for axis in [0, 1, 2, -1]:
     )
 
 
+# The scan runs in the output dtype: promoted (int32 -> int64), requested
+# through `dtype=`, or f32 for half precision outputs.
+for inp, model in [
+    (_inp_i.to(torch.int32), lambda x: torch.cumsum(x, dim=-1)),
+    (_inp_i.to(torch.bool), lambda x: torch.cumsum(x, dim=-1)),
+    (_inp, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float64)),
+    (_inp_i, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float32)),
+    (_inp.half(), lambda x: torch.cumsum(x, dim=-1)),
+    (_inp_p.half(), lambda x: torch.cumprod(x, dim=-1)),
+    (_inp_p.half(), lambda x: torch.logcumsumexp(x, dim=-1)),
+]:
+    test_suite.add(
+        (inp,),
+        UnaryPrimitive(model),
+        inference_conditions=_skip_if_not_tract,
+    )
+
+
 @pytest.mark.parametrize(
     "_id,test_input,model,inference_target",
     test_suite.test_samples,
