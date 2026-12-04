@@ -34,6 +34,7 @@ from torch_to_nnef.torch_graph.ir_naming import VariableNamingScheme
 from torch_to_nnef_llm.config import DtypeStr, ExportDirStruct
 from torch_to_nnef_llm.exporter import (
     DEFAULT_HF_DOWNLOAD_N_RETRIES,
+    HALF_TYPES,
     LM_VAR_SCHEME,
     TYPE_OPTIONAL_DEVICE_MAP,
     LLMExporter,
@@ -250,7 +251,7 @@ class MultiModalExporter:
         inference_target: TractNNEF,
         export_dirpath: Path,
         naming_scheme: VariableNamingScheme,
-        is_f16: bool,
+        is_half: bool,
     ) -> EncoderArtifact:
         label = handler.MODALITY
         model_dir = export_dirpath / label
@@ -264,10 +265,10 @@ class MultiModalExporter:
         encoder_module = handler.get_encoder_module(self.hf_model_causal)
         # `export()` already routed fp16 models to SDPA and set the f32
         # accumulation flags on the target; here we only pick the check
-        # tolerance (``is_f16`` is the model-level dtype decided once in
+        # tolerance (``is_half`` is the model-level dtype decided once in
         # `export`) and let a tower opt out of f32 linear accumulation (the
         # audio conformer trips a tract `-O` mis-compile with it on).
-        if is_f16 and not handler.F16_FORCE_LINEAR_ACCUM_IN_F32:
+        if is_half and not handler.F16_FORCE_LINEAR_ACCUM_IN_F32:
             inference_target.force_linear_accumulation_in_f32 = False
         wrapper = BaseEncoder(encoder_module, handler)
         io_spec = handler.build_input_spec(
@@ -283,7 +284,7 @@ class MultiModalExporter:
         # tighten below a tolerance the caller explicitly set.
         if inference_target.check_io:
             required = handler.CHECK_IO_TOLERANCE
-            if is_f16:
+            if is_half:
                 required = TractCheckTolerance.ULTRA
             inference_target.check_io_tolerance = _loosest_tolerance(
                 inference_target.check_io_tolerance, required
@@ -375,18 +376,18 @@ class MultiModalExporter:
                 )
         export_dirpath.mkdir(parents=True, exist_ok=True)
 
-        # fp16 decoder + towers: eager attention overflows in fp16 (its explicit
-        # QK^T/softmax) and `force_attention_inner_in_f32` only covers the SDPA
-        # op, so route the whole model to SDPA and keep normalization, attention
-        # and matmul accumulation in f32. Both the torch reference (CPU SDPA
-        # upcasts internally) and the exported graph then agree, and the deep
-        # fp16 stacks verify against tract at its loosest tolerance -- so fp16
-        # export is checkable end to end (halving RAM vs f32).
-        is_f16 = any(
-            p.dtype == torch.float16 for p in self.hf_model_causal.parameters()
+        # fp16/bf16 decoder + towers: eager attention overflows in fp16 (its
+        # explicit QK^T/softmax) and `force_attention_inner_in_f32` only covers
+        # the SDPA op, so route the whole model to SDPA and keep normalization,
+        # attention and matmul accumulation in f32. Both the torch reference
+        # (CPU SDPA upcasts internally) and the exported graph then agree, and
+        # the deep fp16 stacks verify against tract at its loosest tolerance --
+        # so fp16 export is checkable end to end (halving RAM vs f32).
+        is_half = any(
+            p.dtype in HALF_TYPES for p in self.hf_model_causal.parameters()
         )
         restore_attn: T.Optional[T.Callable[[], None]] = None
-        if is_f16:
+        if is_half:
             restore_attn = _prefer_sdpa_attention(self.hf_model_causal)
             inference_target.force_norm_in_f32 = True
             inference_target.force_attention_inner_in_f32 = True
@@ -400,7 +401,7 @@ class MultiModalExporter:
         n_params = self.decoder_exporter.model_n_params
         if (
             getattr(inference_target, "check_io", False)
-            and not is_f16
+            and not is_half
             and n_params > LARGE_MODEL_CHECK_IO_WARN_PARAMS
         ):
             LOGGER.warning(
@@ -430,7 +431,7 @@ class MultiModalExporter:
                     inference_target,
                     export_dirpath,
                     naming_scheme,
-                    is_f16,
+                    is_half,
                 )
                 for handler in self.encoder_handlers
             ]
