@@ -644,3 +644,42 @@ def test_tensor_read_number_does_not_share_the_scalar_constant():
     )
     assert hasattr(name_to_tensor["var_1e_05"], PYTHON_SCALAR_ATTR)
     assert not hasattr(name_to_tensor["var_1e_05_t"], PYTHON_SCALAR_ATTR)
+
+
+@pytest.mark.parametrize(
+    "array",
+    [np.arange(4, dtype=np.int64), np.array([True, False]), np.ones(3)],
+    ids=["int64", "bool", "f64"],
+)
+def test_debug_bundle_weight_check_reads_standard_dat(tmp_path, array):
+    import nnef
+
+    from torch_to_nnef.inference_target.tract import all_close_map_weights
+
+    for name in ("a.dat", "b.dat"):
+        with (tmp_path / name).open("wb") as fh:
+            nnef.write_tensor(fh, array)
+    all_close_map_weights({tmp_path / "a.dat": tmp_path / "b.dat"})
+
+
+def test_bf16_constant_operand_is_not_an_untyped_literal(tmp_path):
+    graph = _export_graph(
+        tmp_path, nn.PReLU(4).to(torch.bfloat16), torch.randn(2, 4).bfloat16()
+    )
+    prelu = [line for line in graph.splitlines() if "prelu(" in line][0]
+    assert "[" not in prelu.split("prelu(")[1], graph
+
+
+def test_bf16_norm_downcast_is_named_after_its_dtype(tmp_path):
+    class _Norm(nn.Module):
+        def forward(self, x):
+            return torch.norm(x, p=2, dim=1)
+
+    graph = _export_graph_with(
+        tmp_path,
+        _Norm(),
+        (torch.randn(2, 4).to(torch.bfloat16),),
+        force_norm_in_f32=True,
+    )
+    assert "_downcast_bf16" in graph, graph
+    assert "_downcast_f16" not in graph
