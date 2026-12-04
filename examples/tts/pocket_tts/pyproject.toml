@@ -13,7 +13,7 @@ dependencies = [
     "click==8.3.3",
     "einops==0.8.2",
     "fastapi==0.136.1",
-    "filelock==4.2.1",
+    "filelock==4.3.0",
     "fsspec==2026.6.0",
     "future==1.0.0",
     "h11==0.16.0",
