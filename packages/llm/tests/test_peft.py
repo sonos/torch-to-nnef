@@ -124,3 +124,24 @@ def test_export_DoRA():
             "base_model.model.model.layers.0.self_attn.v_proj.lora_B.default.weight",
             "base_model.model.model.layers.0.self_attn.v_proj.lora_magnitude_vector.default.weight",
         ]
+
+
+def test_peft_cli_accepts_tract_version(monkeypatch):
+    import sys
+
+    from torch_to_nnef_llm.peft import cli
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "t2n_export_peft",
+            "-r",
+            "adapter.safetensors",
+            "-o",
+            "out.peft.nnef.tgz",
+            "--tract-version",
+            "0.23.10",
+        ],
+    )
+    assert cli.parser_cli().tract_version == "0.23.10"

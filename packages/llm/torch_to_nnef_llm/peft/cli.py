@@ -17,6 +17,7 @@ from torch_to_nnef.export import (
     export_tensors_from_disk_to_nnef,
     iter_torch_tensors_from_disk,
 )
+from torch_to_nnef.inference_target import InferenceTarget, TractNNEF
 from torch_to_nnef.log import init_log, set_lib_log_level
 from torch_to_nnef.utils import cd
 
@@ -81,6 +82,12 @@ def parser_cli(
         help="should finish by .peft.nnef.tgz",
     )
     parser.add_argument(
+        "--tract-version",
+        default=None,
+        help="tract version the archive targets: checks it can load the "
+        "tensors (bfloat16 needs a recent tract)",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -97,6 +104,7 @@ def export_peft(
     map_name: str = MAP_TENSOR_NAME,
     check_map_name: str = CHECK_MAP_TENSOR_NAME,
     method_name: str = DEFAULT_METHOD_TYPE,
+    inference_target: T.Optional[InferenceTarget] = None,
 ):
     if patterns is None:
         patterns = PATTERN_LORA
@@ -133,6 +141,7 @@ def export_peft(
             output_dir=td,
             filter_key=filter_key,
             fn_check_found_tensors=fn_check_found_tensors,
+            inference_target=inference_target,
         )
         mapping_table = defaultdict(list)
         to_check_tensors = set()
@@ -196,6 +205,9 @@ def main():
         map_name=args.map_name,
         check_map_name=args.check_map_name,
         method_name=args.method,
+        inference_target=(
+            TractNNEF(args.tract_version) if args.tract_version else None
+        ),
     )
 
 

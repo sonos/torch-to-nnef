@@ -51,10 +51,13 @@ class KhronosNNEF(InferenceTarget):
     def post_trace(self, nnef_graph, active_custom_extensions):
         """Reject storage types not defined by the Khronos specification."""
         if any(t.dtype == ml_dtypes.bfloat16 for t in nnef_graph.tensors):
+            # pylint: disable-next=import-outside-toplevel
+            from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION
+
             raise T2NErrorNotImplemented(
                 "Khronos NNEF does not support bfloat16 tensors; cast the "
                 "model and inputs to float16/float32, or use TractNNEF "
-                "with tract >= 0.23.12"
+                f"with tract >= {BF16_MIN_VERSION}"
             )
 
     def post_export(

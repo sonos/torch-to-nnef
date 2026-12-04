@@ -36,6 +36,7 @@ from torch_to_nnef.tensor import (
     apply_name_to_tensor_in_module,
     set_opaque_tensor_in_params_as_ref,
 )
+from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.updater import ModTensorUpdater
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.torch_graph.ir_naming import (
@@ -858,6 +859,13 @@ def export_tensors_from_disk_to_nnef(
     )
 
 
+def _is_quantized_tensor(tensor) -> bool:
+    """Quantized tensors (offloaded or not) are written in their own format."""
+    if isinstance(tensor, OffloadedTensor):
+        return issubclass(tensor.offloaded_tensor_type, QTensor)
+    return isinstance(tensor, (QTensor, OpaqueTensorRef))
+
+
 def _check_bf16_tensors_supported(
     name_to_torch_tensors: T.Dict[str, _Tensor],
     inference_target: T.Optional[InferenceTarget],
@@ -865,11 +873,18 @@ def _check_bf16_tensors_supported(
     """Reject bf16 `.dat` files the targeted engine can not load."""
     # quantized tensors report their dequantized dtype but are written in
     # their own tract format, not as bf16 `.dat` files.
-    if inference_target is None or not any(
+    if not any(
         getattr(_, "dtype", None) == torch.bfloat16
         for _ in name_to_torch_tensors.values()
-        if not isinstance(_, (QTensor, OpaqueTensorRef))
+        if not _is_quantized_tensor(_)
     ):
+        return
+    if inference_target is None:
+        LOGGER.warning(
+            "bfloat16 tensors are written as tract vendor bf16 .dat files: "
+            "they need tract >= %s to load (pass `inference_target` to check)",
+            BF16_MIN_VERSION,
+        )
         return
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented(

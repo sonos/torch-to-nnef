@@ -941,12 +941,13 @@ def debug_dumper_pytorch_to_onnx_to_nnef(
 def _read_dat_tensor(fh) -> np.ndarray:
     """Read a .dat tensor, including tract's vendor bf16 item type."""
     header = DatBinHeader.from_dat_file(fh)
-    if (
-        header.item_type_vendor == DatBinHeader.TRACT_ITEM_TYPE_VENDOR
-        and header.item_type == DatBinHeader.TRACT_ITEM_TYPE_BF16
-    ):
-        payload = np.frombuffer(fh.read(), dtype=ml_dtypes.bfloat16)
-        return payload.reshape(tuple(header.dims)).astype(np.float32)
+    if header.item_type_vendor == DatBinHeader.TRACT_ITEM_TYPE_VENDOR:
+        if header.item_type == DatBinHeader.TRACT_ITEM_TYPE_BF16:
+            payload = np.frombuffer(fh.read(), dtype=ml_dtypes.bfloat16)
+            return payload.reshape(tuple(header.dims)).astype(np.float32)
+        # other tract vendor types (Q4_0, ggml K-quants, ...) have no numpy
+        # decoding: compare their raw payload bytes
+        return np.frombuffer(fh.read(), dtype=np.uint8)
     fh.seek(0)
     return nnef.read_tensor(fh)
 
