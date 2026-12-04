@@ -1,10 +1,10 @@
 """Attention mechanisms."""
 
 import numpy as np
-import torch
 from nnef_tools.model import Operation as NOperation
 from nnef_tools.model import Tensor as NTensor
 
+from torch_to_nnef.dtypes import HALF_PRECISION_DTYPES, TORCH_DTYPE_TO_TRACT_STR
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.inference_target.tract import TractNNEF
@@ -164,8 +164,8 @@ def scaled_dot_product_attention(
         assert attn_mask_node.data is None
 
     dtype_str = "f32"
-    if query_node.dtype == torch.float16:
-        dtype_str = "f16"
+    if query_node.dtype in HALF_PRECISION_DTYPES:
+        dtype_str = TORCH_DTYPE_TO_TRACT_STR[query_node.dtype]
     inner_dtype = (
         "f32" if inference_target.force_attention_inner_in_f32 else dtype_str
     )
@@ -177,7 +177,7 @@ def scaled_dot_product_attention(
         if (
             inference_target.force_attention_inner_in_f32
             and inference_target.upcast_reified_sdpa_inputs_to_f32
-            and query_node.dtype == torch.float16
+            and query_node.dtype in HALF_PRECISION_DTYPES
         ):
             sdpa_inputs[0] = _cast_sdpa_input_to_f32(
                 g, sdpa_inputs[0], "sdpa_q_f32"

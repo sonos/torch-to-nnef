@@ -5,7 +5,11 @@ import torch
 from nnef_tools.model import Operation as NOperation
 from nnef_tools.model import Tensor as NTensor
 
-from torch_to_nnef.dtypes import NUMPY_TO_TORCH_DTYPE, TORCH_DTYPE_TO_TRACT_STR
+from torch_to_nnef.dtypes import (
+    HALF_PRECISION_DTYPES,
+    NUMPY_TO_TORCH_DTYPE,
+    TORCH_DTYPE_TO_TRACT_STR,
+)
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import (
@@ -67,7 +71,7 @@ def _emit_conv_op_with_optional_f32_accumulation(
     )
     upcast_f32 = (
         isinstance(inference_target, TractNNEF)
-        and input_node.dtype == torch.float16
+        and input_node.dtype in HALF_PRECISION_DTYPES
         and inference_target.force_linear_accumulation_in_f32
     )
     if upcast_f32 and inference_target.version < "0.21.11":

@@ -1,9 +1,11 @@
 import math
 
-import torch
 from nnef_tools.model import Tensor as NTensor
 
-from torch_to_nnef.dtypes import TORCH_DTYPE_TO_TRACT_STR
+from torch_to_nnef.dtypes import (
+    HALF_PRECISION_DTYPES,
+    TORCH_DTYPE_TO_TRACT_STR,
+)
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import (
@@ -67,7 +69,7 @@ def batch_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
 
     upcast_f32 = (
         isinstance(inference_target, TractNNEF)
-        and input_node.dtype == torch.float16
+        and input_node.dtype in HALF_PRECISION_DTYPES
         and inference_target.force_norm_in_f32
     )
     if upcast_f32:
@@ -271,7 +273,7 @@ def norm(g, node, name_to_tensor, inference_target, **kwargs):
         p_node.data != 1
         and isinstance(inference_target, TractNNEF)
         and inference_target.force_norm_in_f32
-        and input_node.dtype == torch.float16
+        and input_node.dtype in HALF_PRECISION_DTYPES
     )
     custom_fragments = []
     if upcast_f32:
@@ -319,7 +321,7 @@ def norm(g, node, name_to_tensor, inference_target, **kwargs):
             name_to_tensor,
             "tract_core_cast",
             inputs=out,
-            attrs={"to": "f16"},
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
             output_tensor_name_suffix=""
             if keep_dim_node.data
             else "_downcast_f16",
@@ -382,7 +384,7 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
 
     upcast_f32 = (
         isinstance(inference_target, TractNNEF)
-        and input_tensor_node.dtype == torch.float16
+        and input_tensor_node.dtype in HALF_PRECISION_DTYPES
         and inference_target.force_norm_in_f32
     )
 
@@ -583,7 +585,7 @@ def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
 
     upcast_f32 = (
         isinstance(inference_target, TractNNEF)
-        and input_node.dtype == torch.float16
+        and input_node.dtype in HALF_PRECISION_DTYPES
         and inference_target.force_norm_in_f32
     )
     if upcast_f32:
@@ -711,7 +713,7 @@ def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
             name_to_tensor,
             "tract_core_cast",
             inputs=out_ref,
-            attrs={"to": "f16"},
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
         )
     return custom_fragments
 
@@ -736,7 +738,7 @@ def _weight_norm(g, node, name_to_tensor, inference_target, **kwargs):
 
     upcast_f32 = (
         isinstance(inference_target, TractNNEF)
-        and vin_node.dtype == torch.float16
+        and vin_node.dtype in HALF_PRECISION_DTYPES
         and inference_target.force_norm_in_f32
     )
     custom_fragments = ["weight_norm"]
@@ -777,7 +779,7 @@ def _weight_norm(g, node, name_to_tensor, inference_target, **kwargs):
             name_to_tensor,
             "tract_core_cast",
             inputs=out_ref,
-            attrs={"to": "f16"},
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
         )
     return custom_fragments
 

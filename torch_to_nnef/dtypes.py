@@ -153,6 +153,10 @@ if torch_version() >= "2.4.0":
     TORCH_DTYPE_TO_TRACT_STR[torch.uint64] = "u64"
 
 
+# dtypes whose ops tract can be asked to compute or accumulate in f32
+HALF_PRECISION_DTYPES = (torch.float16, torch.bfloat16)
+
+
 def str_to_torch_dtype(torch_type_str: str):
     return NUMPY_TO_TORCH_DTYPE[STR_TO_NUMPY_DTYPE[torch_type_str]]
 
