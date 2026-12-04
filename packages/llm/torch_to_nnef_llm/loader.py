@@ -880,6 +880,28 @@ def load_model(
 
     if force_module_dtype is not None:
         force_dtype = DtypeStr(force_module_dtype).torch_dtype
-        hf_model_causal = hf_model_causal.to(force_dtype)
+        hf_model_causal = _cast_keeping_f32_buffers(
+            hf_model_causal, force_dtype
+        )
         LOGGER.info("force casted model internals to: '%s'", force_module_dtype)
     return hf_model_causal
+
+
+def _cast_keeping_f32_buffers(model, dtype: torch.dtype):
+    """``model.to(dtype)`` that leaves f32 buffers in f32.
+
+    ``from_pretrained(dtype=...)`` keeps buffers such as the rotary
+    ``inv_freq`` in f32; a plain ``.to()`` would round them to the target
+    type, shifting rotary angles by a sizeable fraction of a radian a few
+    hundred positions in.
+    """
+    kept = {
+        name: buf
+        for name, buf in model.named_buffers()
+        if buf.dtype == torch.float32
+    }
+    model = model.to(dtype)
+    for name, buf in kept.items():
+        module_name, _, buf_name = name.rpartition(".")
+        setattr(model.get_submodule(module_name), buf_name, buf)
+    return model
