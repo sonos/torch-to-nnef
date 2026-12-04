@@ -112,6 +112,25 @@ OPS_IMPLICIT_CAST_BINARY = [
 ]
 
 
+def _promoted_operand_dtype(node, inputs):
+    """Apply PyTorch promotion, preserving tensor ranks and Python scalars."""
+    operands = []
+    for idx, inp in enumerate(inputs):
+        original = node.inputs[idx] if len(node.inputs) == 2 else None
+        if isinstance(original, PythonConstant) and isinstance(
+            original.data, (bool, int, float)
+        ):
+            operands.append(original.data)
+        else:
+            operands.append(
+                torch.empty(
+                    () if len(inp.shape) == 0 else (0,),
+                    dtype=NUMPY_TO_TORCH_DTYPE[inp.dtype],
+                )
+            )
+    return TORCH_TO_NUMPY_DTYPE[torch.result_type(*operands)]
+
+
 class OpRegistry:
     def __init__(self, torch_mod_id: str):
         self.torch_mod_id = torch_mod_id
@@ -1123,21 +1142,7 @@ class OpHelper:
             # Comparisons have bool outputs, so their operand dtype must
             # come from PyTorch's promotion rules, not the output dtype.
             # Preserve scalar-vs-dimensional tensor and Python scalar rules.
-            operands = []
-            for idx, inp in enumerate(inputs):
-                original = node.inputs[idx] if len(node.inputs) == 2 else None
-                if isinstance(original, PythonConstant) and isinstance(
-                    original.data, (bool, int, float)
-                ):
-                    operands.append(original.data)
-                else:
-                    operands.append(
-                        torch.empty(
-                            () if len(inp.shape) == 0 else (0,),
-                            dtype=NUMPY_TO_TORCH_DTYPE[inp.dtype],
-                        )
-                    )
-            dtype_target = TORCH_TO_NUMPY_DTYPE[torch.result_type(*operands)]
+            dtype_target = _promoted_operand_dtype(node, inputs)
             inputs = list(inputs)
             for idx, inp in enumerate(inputs):
                 if inp.dtype == dtype_target:
