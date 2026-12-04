@@ -808,7 +808,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "mako", specifier = ">=1.0.0,<2.0" },
-    { name = "ml-dtypes", specifier = ">=0.4.0" },
+    { name = "ml-dtypes", specifier = ">=0.4.0,<1" },
     { name = "nnef", specifier = ">=1.0.7,<2" },
     { name = "nnef-tools", specifier = ">=1.0.7,<2" },
     { name = "numpy", specifier = ">=1.26.0,<3" },
