@@ -1072,11 +1072,39 @@ class OpHelper:
         return out
 
     def _implicits_input_casting(self, node, nnef_op_type, inputs):
-        """Express PyTorch's implicit input promotion as explicit NNEF casts.
+        """Express PyTorch's implicit input casting explicitly in NNEF.
 
-        Arithmetic uses the traced output dtype. Comparisons and min/max
-        use ``torch.result_type`` on lightweight operand stand-ins, preserving
-        dimensional tensors, zero-dimensional tensors, and Python scalars.
+        PyTorch can combine operands with different dtypes, while downstream
+        inference engines may require matching dtypes or apply different
+        promotion rules. Emit casts to preserve PyTorch's behavior.
+
+        The target dtype depends on the operation:
+
+        - Arithmetic operations use the traced output dtype.
+        - Comparisons and min/max use ``torch.result_type`` to determine the
+          operand dtype. Comparisons return bool, so their output dtype cannot
+          tell us how to promote their operands.
+        - Logical binary operations cast their operands to bool.
+
+        For ``torch.result_type``, preserve the distinction between Python
+        scalars, zero-dimensional tensors, and tensors with dimensions. A
+        one-element vector is still a dimensional tensor; its element count
+        does not make it a scalar.
+
+        For example:
+
+        >>> torch.mul(1, torch.rand(10)).dtype
+        torch.float32
+        >>> torch.mul(torch.arange(10).to(torch.float64), torch.rand(10)).dtype
+        torch.float64
+        >>> torch.result_type(
+        ...     torch.ones(2, dtype=torch.bfloat16),
+        ...     torch.ones(2, dtype=torch.float16),
+        ... )
+        torch.float32
+
+        These rules apply only to operations in the implicit-casting
+        allowlists below. Other operations handle casting in their emitters.
         """
         if (nnef_op_type in OPS_IMPLICIT_CAST_BINARY) and len(inputs) == 2:
             dtype_target = np.bool_
