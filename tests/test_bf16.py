@@ -37,6 +37,7 @@ from torch_to_nnef.op.helper import (
 from torch_to_nnef.tensor.quant.qtract import (
     fp_to_tract_q4_0_with_min_max_calibration,
 )
+from torch_to_nnef.utils import torch_version
 
 
 def _bf16_mlp():
@@ -423,6 +424,13 @@ def _qkv():
     return tuple(torch.randn(1, 2, 5, 4).to(torch.bfloat16) for _ in range(3))
 
 
+_skip_without_sdpa = pytest.mark.skipif(
+    torch_version() < "2.0.0",
+    reason="F.scaled_dot_product_attention needs torch >= 2.0",
+)
+
+
+@_skip_without_sdpa
 def test_bf16_reified_sdpa_keeps_bf16_datum_type(tmp_path):
     graph = _export_graph_with(
         tmp_path, _Sdpa(), _qkv(), reify_sdpa_operator=True
@@ -430,6 +438,7 @@ def test_bf16_reified_sdpa_keeps_bf16_datum_type(tmp_path):
     assert "datum_type = 'bf16'" in graph.split("tract_transformers_sdpa")[1]
 
 
+@_skip_without_sdpa
 def test_bf16_reified_sdpa_upcasts_inputs_to_f32(tmp_path):
     graph = _export_graph_with(
         tmp_path,
