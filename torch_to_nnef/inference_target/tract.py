@@ -54,6 +54,7 @@ from torch_to_nnef.model_wrapper import (
     WrapStructIO,
     unfold_model_io,
 )
+from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.utils import SemanticVersion, cd, dedup_list, torch_version
 
 T2N_CHECK_IO_RAISE_EXCEPTION = "T2N_CHECK_IO_RAISE_EXCEPTION"
@@ -937,11 +938,21 @@ def debug_dumper_pytorch_to_onnx_to_nnef(
     return True
 
 
+def _read_dat_tensor(fh) -> np.ndarray:
+    """Read a .dat tensor, including tract's vendor bf16 item type."""
+    header = DatBinHeader.from_dat_file(fh)
+    if header.torch_dtype_or_custom == torch.bfloat16:
+        payload = np.frombuffer(fh.read(), dtype=ml_dtypes.bfloat16)
+        return payload.reshape(tuple(header.dims)).astype(np.float32)
+    fh.seek(0)
+    return nnef.read_tensor(fh)
+
+
 def all_close_map_weights(weight_map_file_paths: T.Dict[Path, Path]):
     for wpath, owpath in weight_map_file_paths.items():
         with wpath.open("rb") as fh, owpath.open("rb") as fh_o:
-            arr = nnef.read_tensor(fh)
-            oarr = nnef.read_tensor(fh_o)
+            arr = _read_dat_tensor(fh)
+            oarr = _read_dat_tensor(fh_o)
             assert np.allclose(arr, oarr), f"{wpath} vs {owpath}"
 
 

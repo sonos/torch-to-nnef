@@ -154,7 +154,10 @@ def _promoted_operand_dtype(node, inputs):
                 )
             operands.append(
                 torch.empty(
-                    () if len(inp.shape) == 0 else (0,),
+                    # unknown shape: dimensional, the common case
+                    ()
+                    if inp.shape is not None and len(inp.shape) == 0
+                    else (0,),
                     dtype=NUMPY_TO_TORCH_DTYPE[np_dtype],
                 )
             )
@@ -676,6 +679,9 @@ def _prevent_raw_number_with_e_notation(
         # containing exp notation 'e'
         nvalue = torch.from_numpy(np.array(value))
         var_name = f"var_{str(value).replace('.', '_').replace('+', 'p')}"
+        if not python_number:
+            # do not share (and mark) the Python scalar constant
+            var_name += "_t"
         nnef_tensor = get_or_add_tensor_variable_in_nnef(
             g,
             TensorVariable(
@@ -1254,6 +1260,8 @@ class OpHelper:
                         inputs=inp,
                         outputs=retagged,
                     )
+                    # visible to the cast-name collision guard
+                    self.name_to_tensor[retagged.name] = retagged
                     inputs[idx] = retagged
                     continue
                 to_str = numpy_dtype_to_tract_str(final_dtype)

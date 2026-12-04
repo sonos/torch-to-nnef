@@ -227,9 +227,10 @@ class MultiModalExporter:
         """Load like :meth:`LLMExporter.load`, returning a joint exporter.
 
         Defaults ``force_module_dtype`` to f32. bfloat16 (the native dtype of
-        most multimodal checkpoints) cannot round-trip through the numpy-based
-        NNEF representation yet (no numpy bf16), and CPU f16 hits layer-norm /
-        attention issues, so f32 is the only dtype that reliably exports today.
+        most multimodal checkpoints) exports, but needs tract >= 0.23.12 to
+        run, so ``check_io`` can not verify it yet; CPU f16 hits layer-norm /
+        attention issues, so f32 is the only dtype that reliably verifies
+        today.
         f32 makes a multi-billion-param model heavy (see the check_io RAM
         warning in ``export``); pass ``no_verify=True`` for large models to skip
         the tract subprocess, or export on a larger-RAM host.

@@ -540,7 +540,7 @@ def test_number_read_from_tensor_is_not_a_python_scalar():
     _prevent_raw_number_with_e_notation(
         g, name_to_tensor, 1e-05, python_number=False
     )
-    assert not hasattr(name_to_tensor["var_1e_05"], PYTHON_SCALAR_ATTR)
+    assert not hasattr(name_to_tensor["var_1e_05_t"], PYTHON_SCALAR_ATTR)
     _prevent_raw_number_with_e_notation(g, name_to_tensor, 2e-05)
     assert getattr(name_to_tensor["var_2e_05"], PYTHON_SCALAR_ATTR) == 2e-05
 
@@ -572,3 +572,75 @@ def test_dtype_cast_never_redefines_a_tensor_name():
     assert first.dtype == np.float32
     # the same cast is reused rather than emitted again
     assert helper.emit_dtype_cast(node, x, "f32") is first
+
+
+class _EagerAttention(nn.Module):
+    def forward(self, q, k):
+        return torch.softmax(torch.matmul(q, k.transpose(-1, -2)), -1)
+
+
+class _WithSelfAttn(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.self_attn = _EagerAttention()
+
+    def forward(self, q, k):
+        return self.self_attn(q, k)
+
+
+@pytest.mark.parametrize(
+    "dtype,to", [(torch.float16, "f16"), (torch.bfloat16, "bf16")]
+)
+def test_eager_attention_qk_outputs_traced_dtype(tmp_path, dtype, to):
+    target = tract_target(BF16_MIN_VERSION)
+    target.check_io = False
+    target.force_attention_inner_in_f32 = True
+    path = tmp_path / "model.nnef.tgz"
+    export_model_to_nnef(
+        model=_WithSelfAttn().eval(),
+        args=tuple(torch.randn(1, 2, 5, 4).to(dtype) for _ in range(2)),
+        file_path_export=path,
+        inference_target=target,
+        input_names=["q", "k"],
+        output_names=["out"],
+        nnef_variable_naming_scheme="natural_verbose_camel",
+    )
+    with tarfile.open(path) as tar:
+        graph = tar.extractfile("graph.nnef").read().decode()
+    assert f"acc = 'f32', output = '{to}'" in graph, graph
+
+
+def test_debug_bundle_weight_check_reads_bf16_dat(tmp_path):
+    from torch_to_nnef.inference_target.tract import all_close_map_weights
+
+    tensor = torch.randn(3, 5).to(torch.bfloat16)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    export_tensors_to_nnef({"w": tensor}, tmp_path / "a")
+    export_tensors_to_nnef({"w": tensor}, tmp_path / "b")
+    all_close_map_weights({tmp_path / "a" / "w.dat": tmp_path / "b" / "w.dat"})
+
+
+def test_promotion_treats_unknown_shape_as_dimensional():
+    node = SimpleNamespace(
+        inputs=[], outputs=[SimpleNamespace(export_name="out")]
+    )
+    inputs = [
+        _operand("a", np.int64, None),
+        _operand("b", np.float32, ()),
+    ]
+    # a 0-dim float tensor does not promote a dimensional int tensor
+    # beyond the default float dtype
+    assert _promoted_operand_dtype(node, inputs) == np.float32
+
+
+def test_tensor_read_number_does_not_share_the_scalar_constant():
+    from nnef_tools.model import Graph
+
+    g, name_to_tensor = Graph(), {}
+    _prevent_raw_number_with_e_notation(g, name_to_tensor, 1e-05)
+    _prevent_raw_number_with_e_notation(
+        g, name_to_tensor, 1e-05, python_number=False
+    )
+    assert hasattr(name_to_tensor["var_1e_05"], PYTHON_SCALAR_ATTR)
+    assert not hasattr(name_to_tensor["var_1e_05_t"], PYTHON_SCALAR_ATTR)
