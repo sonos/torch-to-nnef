@@ -45,12 +45,14 @@ test_suite = TestSuiteInferenceExactnessBuilder(
 BINARY_OPS = ["mul", "div", "add", "sub", "atan2"]
 # NNEF op names that are not torch function names.
 TORCH_FN_FOR_NNEF_OP = {"rcp": "reciprocal", "recip": "reciprocal"}
-# Integer inputs inside the op domain (|x| <= 1, or x >= 1).
-UNIT_DOMAIN_OPS = ["asin", "acos", "atanh"]
-GE_ONE_DOMAIN_OPS = ["acosh"]
+# Integer inputs inside each op domain, away from singular points (0 for
+# log or rsqrt, 1 for atanh).
+UNIT_DOMAIN_OPS = ["asin", "acos"]
+ZERO_DOMAIN_OPS = ["atanh"]
 
 _base_tensor = torch.arange(6).reshape(2, 3)
 _unit_tensor = torch.tensor([[0, 1, 0], [1, 0, 1]])
+_zero_tensor = torch.zeros(2, 3, dtype=torch.int64)
 seen_unary_fns = set()
 for op in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE:
     if op in ["rsub", "pow"]:
@@ -62,10 +64,10 @@ for op in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE:
         seen_unary_fns.add(torch_fn)
         if op in UNIT_DOMAIN_OPS:
             base_tensor = _unit_tensor
-        elif op in GE_ONE_DOMAIN_OPS:
-            base_tensor = _base_tensor + 1
+        elif op in ZERO_DOMAIN_OPS:
+            base_tensor = _zero_tensor
         else:
-            base_tensor = _base_tensor
+            base_tensor = _base_tensor + 1
         for dtype in DTYPES_EXPECTED_IMPLICIT_CAST_ORDER:
             if torch_fn == "sigmoid" and dtype == torch.float64:
                 # tract: "Sigmoid does not support F64"
