@@ -598,7 +598,18 @@ class _WithSelfAttn(nn.Module):
 
 
 @pytest.mark.parametrize(
-    "dtype,to", [(torch.float16, "f16"), (torch.bfloat16, "bf16")]
+    "dtype,to",
+    [
+        pytest.param(
+            torch.float16,
+            "f16",
+            marks=pytest.mark.skipif(
+                torch_version() < "2.2.0",
+                reason="no f16 CPU bmm before torch 2.2",
+            ),
+        ),
+        (torch.bfloat16, "bf16"),
+    ],
 )
 def test_eager_attention_qk_outputs_traced_dtype(tmp_path, dtype, to):
     target = tract_target(BF16_MIN_VERSION)

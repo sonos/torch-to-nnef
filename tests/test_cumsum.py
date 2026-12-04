@@ -7,6 +7,7 @@ from tests.utils import (
     check_model_io_test,
 )
 from tests.wrapper import UnaryPrimitive
+from torch_to_nnef.utils import torch_version
 
 
 def _skip_if_not_tract(inf):
@@ -115,20 +116,24 @@ for axis in [0, 1, 2, -1]:
 
 # The scan runs in the output dtype: promoted (int32 -> int64), requested
 # through `dtype=`, or f32 for half precision outputs.
-for inp, model in [
+_dtype_cases = [
     (_inp_i.to(torch.int32), lambda x: torch.cumsum(x, dim=-1)),
     (_inp_i.to(torch.bool), lambda x: torch.cumsum(x, dim=-1)),
     (_inp, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float64)),
     (_inp_i, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float32)),
-    # f16 rounds 2049 and up: the input is rounded to f16 before summing
-    (_inp_i * 301, lambda x: torch.cumsum(x, dim=-1, dtype=torch.float16)),
-    (_inp.half(), lambda x: torch.cumsum(x, dim=-1)),
-    (_inp_p.half(), lambda x: torch.cumprod(x, dim=-1)),
-    (_inp_p.half(), lambda x: torch.logcumsumexp(x, dim=-1)),
     # inf in the first slice: the scan init must stay 0, not inf - inf
     (torch.tensor([[float("inf"), 1.0, 2.0]]), lambda x: torch.cumsum(x, 1)),
     (torch.tensor([[float("inf"), 1.0, 2.0]]), lambda x: torch.cumprod(x, 1)),
-]:
+]
+if torch_version() >= "2.2.0":  # no f16 CPU cumulative kernels before
+    _dtype_cases += [
+        # f16 rounds 2049 and up: the input is rounded to f16 before summing
+        (_inp_i * 301, lambda x: torch.cumsum(x, -1, dtype=torch.float16)),
+        (_inp.half(), lambda x: torch.cumsum(x, dim=-1)),
+        (_inp_p.half(), lambda x: torch.cumprod(x, dim=-1)),
+        (_inp_p.half(), lambda x: torch.logcumsumexp(x, dim=-1)),
+    ]
+for inp, model in _dtype_cases:
     test_suite.add(
         (inp,),
         UnaryPrimitive(model),
