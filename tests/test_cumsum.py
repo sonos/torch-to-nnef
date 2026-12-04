@@ -141,6 +141,26 @@ for inp, model in _dtype_cases:
     )
 
 
+# inf first slice (init must not be NaN) and ties (torch takes the last)
+for inp in [
+    torch.tensor([[float("inf"), 1.0, 2.0]]),
+    torch.tensor([[float("-inf"), float("-inf"), 2.0]]),
+    torch.tensor([[1.0, 1.0, 3.0, 3.0, 0.5]]),
+    # NaN wins and sticks, like in torch
+    torch.tensor([[1.0, float("nan"), 0.5]]),
+]:
+    test_suite.add(
+        (inp,),
+        _CumMaxModel(dim=1),
+        inference_conditions=_skip_if_not_tract,
+    )
+    test_suite.add(
+        (inp,),
+        _CumMinModel(dim=1),
+        inference_conditions=_skip_if_not_tract,
+    )
+
+
 @pytest.mark.parametrize(
     "_id,test_input,model,inference_target",
     test_suite.test_samples,
@@ -150,3 +170,22 @@ def test_cumsum_export(_id, test_input, model, inference_target):
     check_model_io_test(
         model=model, test_input=test_input, inference_target=inference_target
     )
+
+
+@pytest.mark.parametrize("model", [_CumMaxModel(dim=1), _CumMinModel(dim=1)])
+def test_cum_minmax_rejects_integer_inputs(tmp_path, model):
+    from tests.utils import tract_target
+    from torch_to_nnef import export_model_to_nnef
+    from torch_to_nnef.exceptions import T2NErrorNotImplemented
+
+    target = tract_target("0.23.11")
+    target.check_io = False
+    with pytest.raises(T2NErrorNotImplemented, match="floating point"):
+        export_model_to_nnef(
+            model=model,
+            args=(torch.arange(6).reshape(2, 3),),
+            file_path_export=tmp_path / "model.nnef.tgz",
+            inference_target=target,
+            input_names=["x"],
+            output_names=["values", "indices"],
+        )

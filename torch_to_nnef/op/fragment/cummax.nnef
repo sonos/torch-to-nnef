@@ -6,16 +6,16 @@ extension tract_registry tract_core;
 # * `scan_body_max_only` tracks just the running max value.
 # * `scan_body_argmax` tracks both (running max value, argmax index)
 #   in its state but only emits the index as the scan output. PyTorch
-#   breaks ties by keeping the first occurrence, so we use `gt` (strict
-#   greater-than) for the update test -- equal values fail the test and
-#   leave both `acc_val` / `acc_idx` unchanged.
+#   breaks ties by taking the last occurrence, so the index update uses
+#   `ge`: an equal value moves `acc_idx` to the current position.
 
 fragment scan_body_max_only(
     scan_input: tensor<scalar>,
     acc_input: tensor<scalar>
 ) -> ( new_acc: tensor<scalar> )
 {
-    is_greater = gt(scan_input, acc_input);
+    # torch treats NaN as the maximum: it wins, then sticks
+    is_greater = or(gt(scan_input, acc_input), ne(scan_input, scan_input));
     new_acc = select(is_greater, scan_input, acc_input);
 }
 
@@ -27,7 +27,7 @@ fragment scan_body_argmax(
     acc_idx:    tensor<integer>
 ) -> ( new_val: tensor<scalar>, new_idx: tensor<integer> )
 {
-    is_greater = gt(scan_input, acc_val);
+    is_greater = or(ge(scan_input, acc_val), ne(scan_input, scan_input));
     new_val = select(is_greater, scan_input, acc_val);
     new_idx = select(is_greater, scan_idx, acc_idx);
 }

@@ -68,6 +68,11 @@ def _cumulative_scan_input(node, op_helper, input_node):
     return x, scan_dtype, scan_dtype != output_dtype
 
 
+def _first_slice_shape(x, axis: int):
+    """Shape of `x[..., 0:1, ...]` along `axis`."""
+    return tuple(1 if i == axis else d for i, d in enumerate(x.shape))
+
+
 def _scan_zeros_like(node, op_helper, first, suffix: str):
     """Zeros with the dtype and shape of `first`, a scan init.
 
@@ -130,6 +135,7 @@ def cumsum(node, op_helper, inference_target, **kwargs):
     )
     if scan_dtype is not None:
         first.dtype = x.dtype
+    first.shape = _first_slice_shape(x, axis)
     init = _scan_zeros_like(node, op_helper, first, "cumsum_init")
 
     summed = op_helper.add_single_output_op_from_nnef_tensors(
@@ -189,6 +195,7 @@ def cumprod(node, op_helper, inference_target, **kwargs):
     )
     if scan_dtype is not None:
         first.dtype = x.dtype
+    first.shape = _first_slice_shape(x, axis)
     # init = 1, shape-matched to `first`. Build via `0 * first + 1`
     # where the `1` is a scalar PythonConstant broadcast into `first`'s
     # shape by `add`.
@@ -210,6 +217,7 @@ def cumprod(node, op_helper, inference_target, **kwargs):
     )
     if scan_dtype is not None:
         init.dtype = x.dtype
+    init.shape = tuple(first.shape)
 
     prod = op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -243,8 +251,9 @@ def _emit_cum_minmax(node, op_helper, inference_target, op_label: str):
       pair in its state but emits only the index, so we don't need to
       teach `tract_core_scan` about multi-output deserialisation.
 
-    `gt` / `lt` (strict) preserve the first-occurrence tie-break that
-    PyTorch uses.
+    The index scans use `ge` / `le` so ties take the last occurrence, as
+    PyTorch does. The fragments are typed `scalar`: integer inputs are not
+    supported yet.
     """
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented(
@@ -258,10 +267,14 @@ def _emit_cum_minmax(node, op_helper, inference_target, op_label: str):
         )
     k = input_node.shape[axis]
     input_dtype = input_node.dtype or torch.float32
-    finfo = torch.finfo(input_dtype)
+    if not input_dtype.is_floating_point:
+        raise T2NErrorNotImplemented(
+            f"{op_label} on {input_dtype} inputs: the tract fragment only "
+            "takes floating point tensors"
+        )
     # `init_val` is `-inf` for cummax (so the first step's input always
-    # wins the strict-gt compare) and `+inf` for cummin.
-    sentinel = finfo.min if op_label == "cummax" else finfo.max
+    # wins the compare) and `+inf` for cummin.
+    sentinel = float("-inf") if op_label == "cummax" else float("inf")
     base = node.outputs[0].export_name
 
     g = op_helper.g
@@ -276,9 +289,16 @@ def _emit_cum_minmax(node, op_helper, inference_target, op_label: str):
     slice_shape[axis] = 1
     np_dtype = TORCH_TO_NUMPY_DTYPE[input_dtype]
 
-    def _emit_intermediate(op_type, inputs_, suffix, attrs=None, shape=None):
+    def _emit_intermediate(
+        op_type, inputs_, suffix, attrs=None, shape=None, dtype=None
+    ):
         out_name = f"{base}_{suffix}"
-        out_t = NTensor(g, out_name, dtype=np_dtype, shape=shape or slice_shape)
+        out_t = NTensor(
+            g,
+            out_name,
+            dtype=dtype or np_dtype,
+            shape=shape or slice_shape,
+        )
         name_to_tensor[out_name] = out_t
         cast_and_add_nnef_operation(
             name_to_tensor=name_to_tensor,
@@ -302,10 +322,19 @@ def _emit_cum_minmax(node, op_helper, inference_target, op_label: str):
             "stride": [1],
         },
     )
-    zeroed = _emit_intermediate("sub", [first, first], f"{op_label}_zero")
+    # zeros as `cast(x < x)`: `first - first` is NaN where `first` is inf
+    is_false = _emit_intermediate(
+        "lt", [first, first], f"{op_label}_false", dtype=np.bool_
+    )
+    zeroed = _emit_intermediate(
+        "tract_core_cast",
+        [is_false],
+        f"{op_label}_zero",
+        attrs={"to": numpy_dtype_to_tract_str(np_dtype)},
+    )
     sentinel_const = PythonConstant(
         name=f"{base}_{op_label}_sentinel",
-        data=torch.tensor(float(sentinel), dtype=input_dtype),
+        data=torch.tensor(sentinel, dtype=input_dtype),
     )
     sentinel_ref = op_helper.get_or_add_tensor_variable_in_nnef(sentinel_const)
     init_val = _emit_intermediate(
@@ -363,7 +392,7 @@ def _emit_cum_minmax(node, op_helper, inference_target, op_label: str):
         outputs=(indices_ref,),
         attribs={"axis": axis},
     )
-    return [op_label]
+    return [op_label, "tract_core"]
 
 
 @OP_REGISTRY.register()
@@ -415,6 +444,7 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
     )
     if scan_dtype is not None:
         first.dtype = x.dtype
+    first.shape = _first_slice_shape(x, axis)
     init_sum = _scan_zeros_like(node, op_helper, first, "_lcsex_init_sum")
     neg_inf_const = PythonConstant(
         name=f"{base}_lcsex_neg_inf",
@@ -431,6 +461,7 @@ def logcumsumexp(node, op_helper, inference_target, **kwargs):
     )
     if scan_dtype is not None:
         init_max.dtype = x.dtype
+    init_max.shape = tuple(first.shape)
     acc = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "tract_logcumsumexp",
