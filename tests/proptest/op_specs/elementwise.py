@@ -791,7 +791,11 @@ def _clamp_sample_st() -> st.SearchStrategy[OpSample]:
     @st.composite
     def _draw(draw) -> OpSample:
         shape = draw(shape_st(min_rank=1, max_rank=4))
-        dtype = draw(st.sampled_from([torch.float32, torch.int64, torch.int32]))
+        dtype = draw(
+            st.sampled_from(
+                [torch.float32, torch.float16, torch.int64, torch.int32]
+            )
+        )
         x = draw(
             tensor_st(
                 shape,
@@ -809,6 +813,10 @@ def _clamp_sample_st() -> st.SearchStrategy[OpSample]:
         a = draw(bounded_float)
         b = draw(bounded_float)
         lo_v, hi_v = (a, b) if a <= b else (b, a)
+        if draw(st.booleans()):
+            # 0-dim f32 tensor bounds: promoted as tensors, not scalars
+            lo_v = torch.tensor(lo_v, dtype=torch.float32)
+            hi_v = torch.tensor(hi_v, dtype=torch.float32)
         return OpSample(
             inputs=(x,),
             module=UnaryPrimitive(partial(torch.clamp, min=lo_v, max=hi_v)),

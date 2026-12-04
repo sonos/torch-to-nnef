@@ -651,7 +651,16 @@ def unary_input_output_op_with_constant(nnef_op_type, **kwargs):
         if isinstance(const, PythonConstant):
             data = np.array(const.data)
         elif const.data is None:
+            if const.export_name not in name_to_tensor:
+                raise T2NErrorConsistency(
+                    f"constant {const.export_name!r} of "
+                    f"{node.outputs[0].export_name!r} has no data and is "
+                    "not produced in the graph"
+                )
             # computed in the graph: already an NNEF tensor, no literal.
+            continue
+        elif const.data.dtype == torch.bfloat16:
+            # no typed bf16 literal in NNEF: emitted as a variable instead
             continue
         else:
             data = torch_to_numpy(const.data)
@@ -1209,7 +1218,15 @@ class OpHelper:
             # Comparisons have bool outputs, so their operand dtype must
             # come from PyTorch's promotion rules, not the output dtype.
             # Preserve scalar-vs-dimensional tensor and Python scalar rules.
-            dtype_target = _promoted_operand_dtype(node, inputs)
+            output_dtype = node.outputs[0].dtype
+            if nnef_op_type in ("max", "min") and output_dtype in (
+                TORCH_TO_NUMPY_DTYPE
+            ):
+                # unlike comparisons, max/min results carry the promoted
+                # dtype: the trace already holds torch's answer.
+                dtype_target = TORCH_TO_NUMPY_DTYPE[output_dtype]
+            else:
+                dtype_target = _promoted_operand_dtype(node, inputs)
             inputs = list(inputs)
             for idx, inp in enumerate(inputs):
                 if inp.dtype == dtype_target:

@@ -324,7 +324,7 @@ def norm(g, node, name_to_tensor, inference_target, **kwargs):
             attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
             output_tensor_name_suffix=""
             if keep_dim_node.data
-            else "_downcast_f16",
+            else f"_downcast_{TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]}",
         )
     if not keep_dim_node.data:
         add_single_output_op(
