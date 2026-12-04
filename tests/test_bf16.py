@@ -549,7 +549,7 @@ def test_number_read_from_tensor_is_not_a_python_scalar():
     _prevent_raw_number_with_e_notation(
         g, name_to_tensor, 1e-05, python_number=False
     )
-    assert not hasattr(name_to_tensor["var_1e_05_t"], PYTHON_SCALAR_ATTR)
+    assert not hasattr(name_to_tensor["var_1e_05_t_f64"], PYTHON_SCALAR_ATTR)
     _prevent_raw_number_with_e_notation(g, name_to_tensor, 2e-05)
     assert getattr(name_to_tensor["var_2e_05"], PYTHON_SCALAR_ATTR) == 2e-05
 
@@ -585,7 +585,7 @@ def test_dtype_cast_never_redefines_a_tensor_name():
 
 class _EagerAttention(nn.Module):
     def forward(self, q, k):
-        return torch.softmax(torch.matmul(q, k.transpose(-1, -2)), -1)
+        return torch.softmax(torch.matmul(q, k.transpose(-1, -2)) / 2.0, -1)
 
 
 class _WithSelfAttn(nn.Module):
@@ -611,7 +611,7 @@ class _WithSelfAttn(nn.Module):
         (torch.bfloat16, "bf16"),
     ],
 )
-def test_eager_attention_qk_outputs_traced_dtype(tmp_path, dtype, to):
+def test_eager_attention_qk_keeps_f32_logits(tmp_path, dtype, to):
     target = tract_target(BF16_MIN_VERSION)
     target.check_io = False
     target.force_attention_inner_in_f32 = True
@@ -627,7 +627,11 @@ def test_eager_attention_qk_outputs_traced_dtype(tmp_path, dtype, to):
     )
     with tarfile.open(path) as tar:
         graph = tar.extractfile("graph.nnef").read().decode()
-    assert f"acc = 'f32', output = '{to}'" in graph, graph
+    # f32 logits on purpose: half precision ones overflow before softmax
+    assert "acc = 'f32', output = 'f32'" in graph, graph
+    # left uncast on purpose: tract keeps the scale and softmax in f32
+    assert "tract_core_cast(selfAttn_matmul0" not in graph, graph
+    assert f"datum_type = '{to}'" in graph
 
 
 def test_debug_bundle_weight_check_reads_bf16_dat(tmp_path):
@@ -663,7 +667,7 @@ def test_tensor_read_number_does_not_share_the_scalar_constant():
         g, name_to_tensor, 1e-05, python_number=False
     )
     assert hasattr(name_to_tensor["var_1e_05"], PYTHON_SCALAR_ATTR)
-    assert not hasattr(name_to_tensor["var_1e_05_t"], PYTHON_SCALAR_ATTR)
+    assert not hasattr(name_to_tensor["var_1e_05_t_f64"], PYTHON_SCALAR_ATTR)
 
 
 @pytest.mark.parametrize(
@@ -703,3 +707,193 @@ def test_bf16_norm_downcast_is_named_after_its_dtype(tmp_path):
     )
     assert "_downcast_bf16" in graph, graph
     assert "_downcast_f16" not in graph
+
+
+def test_export_bf16_tensors_without_target_warns(tmp_path, caplog):
+    with caplog.at_level("WARNING"):
+        export_tensors_to_nnef(
+            {"weight": torch.randn(3).to(torch.bfloat16)}, tmp_path
+        )
+    assert "tract >=" in caplog.text
+    # through the library logger, so `set_lib_log_level` controls it
+    assert any(r.name.startswith("torch_to_nnef") for r in caplog.records)
+    assert (tmp_path / "weight.dat").exists()
+
+
+def test_export_offloaded_quantized_bf16_tensor_accepts_old_tract(tmp_path):
+    from torch_to_nnef.tensor.offload import OffloadedTensor
+
+    q_weight = fp_to_tract_q4_0_with_min_max_calibration(
+        torch.rand(2, 32).to(torch.bfloat16)
+    )
+    offloaded = OffloadedTensor.from_original_tensor(
+        q_weight, "weight", offload_dir=tmp_path
+    )
+    assert offloaded.dtype == torch.bfloat16
+    from torch_to_nnef.export import _check_bf16_tensors_supported
+
+    _check_bf16_tensors_supported(
+        {"weight": offloaded}, tract_target("0.23.10")
+    )
+
+
+def test_debug_bundle_weight_check_reads_quantized_dat(tmp_path):
+    from torch_to_nnef.inference_target.tract import all_close_map_weights
+
+    q_weight = fp_to_tract_q4_0_with_min_max_calibration(torch.rand(2, 32))
+    for sub in ("a", "b"):
+        (tmp_path / sub).mkdir()
+        export_tensors_to_nnef({"w": q_weight}, tmp_path / sub)
+    all_close_map_weights({tmp_path / "a" / "w.dat": tmp_path / "b" / "w.dat"})
+
+
+def test_chained_max_guess_follows_torch_promotion():
+    from torch_to_nnef.op.helper import _guess_out_dtype_and_shape_n_elm_math
+    from torch_to_nnef.torch_graph import TensorVariable
+
+    dim = TensorVariable(name="d", data=None, shape=[], dtype=torch.int64)
+    vec = TensorVariable(name="v", data=None, shape=[3], dtype=torch.float32)
+    dtype, shape = _guess_out_dtype_and_shape_n_elm_math([dim, vec], {})
+    assert dtype == torch.float32
+    assert shape == [3]
+
+
+def test_tensor_read_number_keeps_its_dtype():
+    from nnef_tools.model import Graph
+
+    g, name_to_tensor = Graph(), {}
+    _prevent_raw_number_with_e_notation(
+        g,
+        name_to_tensor,
+        1e-05,
+        python_number=False,
+        torch_dtype=torch.float32,
+    )
+    assert name_to_tensor["var_1e_05_t_f32"].dtype == np.float32
+
+
+def test_dtype_cast_passes_unknown_tract_dtype_through():
+    from nnef_tools.model import Graph
+    from nnef_tools.model import Tensor as NTensor
+
+    from torch_to_nnef.op.helper import OpHelper
+    from torch_to_nnef.torch_graph import TensorVariable
+
+    g = Graph()
+    x = NTensor(g, "x", dtype=np.int64, shape=(2,))
+    node = SimpleNamespace(
+        outputs=[
+            TensorVariable(name="out", data=None, shape=[2], dtype=torch.int64)
+        ]
+    )
+    helper = OpHelper(g, node, {"x": x}, None, tract_target("0.23.11"))
+    out = helper.emit_dtype_cast(node, x, "TDim")
+    assert out.producer.attribs["to"] == "TDim"
+
+
+def test_same_value_tensor_constants_keep_their_dtype():
+    from nnef_tools.model import Graph
+
+    g, name_to_tensor = Graph(), {}
+    value = 7.62939453125e-06  # 2**-17: exact in f32, f16 and bf16
+    for dtype in (torch.float32, torch.bfloat16):
+        _prevent_raw_number_with_e_notation(
+            g, name_to_tensor, value, python_number=False, torch_dtype=dtype
+        )
+    assert name_to_tensor["var_7_62939453125e_06_t_f32"].dtype == np.float32
+    assert (
+        name_to_tensor["var_7_62939453125e_06_t_bf16"].dtype
+        == ml_dtypes.bfloat16
+    )
+
+
+def test_auxiliary_max_promotes_its_own_operands():
+    from nnef_tools.model import Graph
+    from nnef_tools.model import Tensor as NTensor
+
+    from torch_to_nnef.op.helper import OpHelper
+    from torch_to_nnef.torch_graph import TensorVariable
+
+    g = Graph()
+    a = NTensor(g, "a", dtype=np.int32, shape=(2,))
+    b = NTensor(g, "b", dtype=np.int64, shape=(2,))
+    # the node output is f32, but this `max` is an auxiliary step
+    node = SimpleNamespace(
+        inputs=[],
+        outputs=[
+            TensorVariable(
+                name="out", data=None, shape=[2], dtype=torch.float32
+            )
+        ],
+    )
+    helper = OpHelper(g, node, {"a": a, "b": b}, None, tract_target("0.23.11"))
+    out = helper.add_single_output_op_from_nnef_tensors(
+        node, "max", inputs=[a, b], output_tensor_name_suffix="aux"
+    )
+    assert [_.dtype for _ in out.producer.inputs] == [np.int64, np.int64]
+
+
+def test_norm_downcast_falls_back_to_input_dtype():
+    from torch_to_nnef.op.aten.norm import _downcast_dtype_str
+
+    node = SimpleNamespace(outputs=[SimpleNamespace(dtype=None)])
+    assert (
+        _downcast_dtype_str(node, SimpleNamespace(dtype=torch.float16)) == "f16"
+    )
+
+
+def test_chained_guess_promotes_more_than_two_operands():
+    from torch_to_nnef.op.helper import _promoted_data_nodes_dtype
+    from torch_to_nnef.torch_graph import TensorVariable
+
+    nodes = [
+        TensorVariable(name=n, data=None, shape=[3], dtype=dt)
+        for n, dt in [
+            ("a", torch.int32),
+            ("b", torch.int64),
+            ("c", torch.float16),
+        ]
+    ]
+    assert _promoted_data_nodes_dtype(nodes) == torch.float16
+
+
+def test_untagged_cast_is_reused():
+    from nnef_tools.model import Graph
+    from nnef_tools.model import Tensor as NTensor
+
+    from torch_to_nnef.op.helper import OpHelper
+    from torch_to_nnef.torch_graph import TensorVariable
+
+    g = Graph()
+    x = NTensor(g, "x", dtype=np.int64, shape=(2,))
+    node = SimpleNamespace(
+        outputs=[
+            TensorVariable(name="out", data=None, shape=[2], dtype=torch.int64)
+        ]
+    )
+    helper = OpHelper(g, node, {"x": x}, None, tract_target("0.23.11"))
+    first = helper.emit_dtype_cast(node, x, "TDim")
+    assert helper.emit_dtype_cast(node, x, "TDim") is first
+
+
+@pytest.mark.parametrize(
+    "operands,expected",
+    [
+        ([([3], torch.float16), ([], torch.float32)], torch.float16),
+        ([([3], torch.int32), ([], torch.int64)], torch.int32),
+        ([([3], torch.int64), ([], torch.float16), 2.5], torch.float16),
+        ([([], torch.int64), 2.5], torch.float32),
+        ([([3], torch.quint8)], torch.quint8),
+    ],
+)
+def test_chained_guess_keeps_tensor_priority(operands, expected):
+    from torch_to_nnef.op.helper import _promoted_data_nodes_dtype
+    from torch_to_nnef.torch_graph import PythonConstant, TensorVariable
+
+    nodes = [
+        PythonConstant(name=f"s{i}", data=op)
+        if isinstance(op, float)
+        else TensorVariable(name=f"t{i}", data=None, shape=op[0], dtype=op[1])
+        for i, op in enumerate(operands)
+    ]
+    assert _promoted_data_nodes_dtype(nodes) == expected

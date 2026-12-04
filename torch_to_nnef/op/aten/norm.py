@@ -23,6 +23,11 @@ from torch_to_nnef.torch_graph.ir_data import PythonConstant
 OP_REGISTRY = AtenOpRegistry()
 
 
+def _downcast_dtype_str(node, input_node) -> str:
+    """Tract dtype a norm computed in f32 casts back to."""
+    return TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype or input_node.dtype]
+
+
 @OP_REGISTRY.register()
 def batch_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     """Translate operator `aten::batch_norm` to NNEF.
@@ -321,10 +326,10 @@ def norm(g, node, name_to_tensor, inference_target, **kwargs):
             name_to_tensor,
             "tract_core_cast",
             inputs=out,
-            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
+            attrs={"to": _downcast_dtype_str(node, input_node)},
             output_tensor_name_suffix=""
             if keep_dim_node.data
-            else f"_downcast_{TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]}",
+            else f"_downcast_{_downcast_dtype_str(node, input_node)}",
         )
     if not keep_dim_node.data:
         add_single_output_op(
@@ -713,7 +718,7 @@ def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
             name_to_tensor,
             "tract_core_cast",
             inputs=out_ref,
-            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
+            attrs={"to": _downcast_dtype_str(node, input_node)},
         )
     return custom_fragments
 
@@ -779,7 +784,7 @@ def _weight_norm(g, node, name_to_tensor, inference_target, **kwargs):
             name_to_tensor,
             "tract_core_cast",
             inputs=out_ref,
-            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
+            attrs={"to": _downcast_dtype_str(node, vin_node)},
         )
     return custom_fragments
 

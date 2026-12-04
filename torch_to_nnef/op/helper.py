@@ -13,6 +13,7 @@ from torch_to_nnef.dtypes import (
     NUMPY_TO_TORCH_DTYPE,
     TORCH_DTYPE_TO_TRACT_STR,
     TORCH_TO_NUMPY_DTYPE,
+    is_quantized_dtype,
     numpy_dtype_to_tract_str,
     str_to_torch_dtype,
     torch_to_numpy,
@@ -677,7 +678,11 @@ def unary_input_output_op_with_constant(nnef_op_type, **kwargs):
 
 
 def _prevent_raw_number_with_e_notation(
-    g, name_to_tensor, value, python_number: bool = True
+    g,
+    name_to_tensor,
+    value,
+    python_number: bool = True,
+    torch_dtype: T.Optional[torch.dtype] = None,
 ):
     if (
         not isinstance(value, bool)
@@ -686,11 +691,17 @@ def _prevent_raw_number_with_e_notation(
     ):
         # create a tensor to avoid issue with number formatting
         # containing exp notation 'e'
-        nvalue = torch.from_numpy(np.array(value))
+        nvalue = (
+            torch.from_numpy(np.array(value))
+            if torch_dtype is None
+            else torch.tensor(value, dtype=torch_dtype)
+        )
         var_name = f"var_{str(value).replace('.', '_').replace('+', 'p')}"
         if not python_number:
-            # do not share (and mark) the Python scalar constant
-            var_name += "_t"
+            # read from a 0-dim tensor: keeps tensor promotion rules, so it
+            # must not share (and be marked as) the Python scalar constant,
+            # nor a same value constant of another dtype
+            var_name += f"_t_{TORCH_DTYPE_TO_TRACT_STR[nvalue.dtype]}"
         nnef_tensor = get_or_add_tensor_variable_in_nnef(
             g,
             TensorVariable(
@@ -702,7 +713,7 @@ def _prevent_raw_number_with_e_notation(
             name_to_tensor,
         )
         if python_number:
-            # a value read from a 0-dim tensor keeps tensor promotion rules
+            # a real Python number: promoted as a weak scalar
             _mark_python_scalar(nnef_tensor, value)
         return nnef.Identifier(nnef_tensor.name)
     return value
@@ -735,7 +746,11 @@ def cast_inputs_and_attrs(inputs, attrs, g, name_to_tensor):
             if nvalue.shape == ():
                 nvalue = nvalue.tolist()
             return _prevent_raw_number_with_e_notation(
-                g, name_to_tensor, nvalue, python_number=False
+                g,
+                name_to_tensor,
+                nvalue,
+                python_number=False,
+                torch_dtype=value.dtype,
             )
         raise T2NErrorNotImplemented(
             f"Wrong {value} value of type: {type(value)}"
@@ -1047,7 +1062,61 @@ def _guess_out_dtype_and_shape_n_elm_math(input_nodes, attrs):
         ):
             max_vol = inode.volume
             sh = list(inode.shape)
-    return (input_nodes[0].dtype, sh)
+    return (_promoted_data_nodes_dtype(input_nodes), sh)
+
+
+def _promoted_data_nodes_dtype(input_nodes):
+    """`torch.result_type` of IR data nodes, or the first one's dtype.
+
+    `torch.result_type` takes two operands, and its priority (dimensional
+    tensor > 0-dim tensor > Python scalar) must survive the fold, so each
+    kind is promoted on its own before they are combined.
+    """
+    dim_dtype = zero_dim_dtype = None
+    scalars = []
+    for inode in input_nodes:
+        if isinstance(inode, PythonConstant) and _is_python_scalar(inode.data):
+            scalars.append(inode.data)
+            continue
+        dtype = getattr(inode, "dtype", None)
+        if (
+            dtype is None
+            or inode.shape is None
+            or is_quantized_dtype(dtype)
+            or dtype not in TORCH_TO_NUMPY_DTYPE
+        ):
+            return input_nodes[0].dtype
+        if len(inode.shape) == 0:
+            zero_dim_dtype = (
+                dtype
+                if zero_dim_dtype is None
+                else torch.promote_types(zero_dim_dtype, dtype)
+            )
+        else:
+            dim_dtype = (
+                dtype
+                if dim_dtype is None
+                else torch.promote_types(dim_dtype, dtype)
+            )
+    representatives = [
+        torch.empty(shape, dtype=dtype)
+        for shape, dtype in (((0,), dim_dtype), ((), zero_dim_dtype))
+        if dtype is not None
+    ] + scalars
+    if not representatives:
+        return input_nodes[0].dtype
+    if len(representatives) == 1:
+        rep = representatives[0]
+        return torch.result_type(rep, rep)
+    result = representatives[0]
+    for operand in representatives[1:]:
+        dtype = torch.result_type(result, operand)
+        # keep the rank class of the strongest operand seen so far
+        rank_shape = (
+            (0,) if isinstance(result, torch.Tensor) and result.dim() else ()
+        )
+        result = torch.empty(rank_shape, dtype=dtype)
+    return result.dtype
 
 
 def _guess_out_dtype_and_shape_tc_cast(input_nodes, attrs):
@@ -1139,7 +1208,8 @@ class OpHelper:
         """
         if full_name is None:
             full_name = f"{tensor.name}_as_{to_tract_dtype}"
-        target_dtype = TRACT_STR_TO_NUMPY_DTYPE[to_tract_dtype]
+        # unknown strings (e.g. TDim) are emitted as is, untagged
+        target_dtype = TRACT_STR_TO_NUMPY_DTYPE.get(to_tract_dtype)
         base_name, idx = full_name, 0
         while (existing := self.name_to_tensor.get(full_name)) is not None:
             producer = existing.producer
@@ -1148,7 +1218,7 @@ class OpHelper:
                 and producer.type == "tract_core_cast"
                 and producer.inputs
                 and producer.inputs[0] is tensor
-                and existing.dtype == target_dtype
+                and producer.attribs.get("to") == to_tract_dtype
             ):
                 return existing
             # another tensor owns that name: never redefine it
@@ -1162,10 +1232,13 @@ class OpHelper:
             force_full_output_tensor_name=full_name,
         )
         out.shape = tuple(tensor.shape)
-        out.dtype = target_dtype
+        if target_dtype is not None:
+            out.dtype = target_dtype
         return out
 
-    def _implicits_input_casting(self, node, nnef_op_type, inputs):
+    def _implicits_input_casting(
+        self, node, nnef_op_type, inputs, is_node_result: bool = False
+    ):
         """Express PyTorch's implicit input casting explicitly in NNEF.
 
         PyTorch can combine operands with different dtypes, while downstream
@@ -1219,11 +1292,14 @@ class OpHelper:
             # come from PyTorch's promotion rules, not the output dtype.
             # Preserve scalar-vs-dimensional tensor and Python scalar rules.
             output_dtype = node.outputs[0].dtype
-            if nnef_op_type in ("max", "min") and output_dtype in (
-                TORCH_TO_NUMPY_DTYPE
+            if (
+                is_node_result
+                and nnef_op_type in ("max", "min")
+                and output_dtype in TORCH_TO_NUMPY_DTYPE
             ):
                 # unlike comparisons, max/min results carry the promoted
-                # dtype: the trace already holds torch's answer.
+                # dtype: the trace already holds torch's answer (only when
+                # this op produces the node output, not an auxiliary step)
                 dtype_target = TORCH_TO_NUMPY_DTYPE[output_dtype]
             else:
                 dtype_target = _promoted_operand_dtype(node, inputs)
@@ -1324,7 +1400,13 @@ class OpHelper:
             isinstance(self.inference_target, TractNNEF)
             and maybe_cast_align_tract
         ):
-            inputs = self._implicits_input_casting(node, nnef_op_type, inputs)
+            inputs = self._implicits_input_casting(
+                node,
+                nnef_op_type,
+                inputs,
+                is_node_result=not kwargs.get("output_tensor_name_suffix")
+                and not kwargs.get("force_full_output_tensor_name"),
+            )
         return add_single_output_op(
             node=node,
             nnef_op_type=nnef_op_type,
