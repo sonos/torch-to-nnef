@@ -1,3 +1,4 @@
+import copy
 import os
 from functools import partial
 
@@ -14,7 +15,7 @@ from tests.utils import (  # noqa: E402
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from torch_to_nnef.utils import torch_version
-from torch_to_nnef_llm.config import HFConfigHelper, LlamaSlugs
+from torch_to_nnef_llm.config import DtypeStr, HFConfigHelper, LlamaSlugs
 from torch_to_nnef_llm.exporter import LLMExporter
 from torch_to_nnef_llm.models.base import BaseCausal
 
@@ -149,3 +150,25 @@ def test_llama_dynamic_logits_to_keep_export_spec():
     assert len(inputs) == len(input_names) == len(output_names) + 1
     assert "logits_to_keep" not in output_names
     assert "logits_to_keep" not in dynamic_axes
+
+
+@pytest.mark.skipif(
+    torch_version() <= "1.13.0", reason="export needs torch > 1.13.0"
+)
+def test_bf16_module_dtype_forces_bf16_inputs():
+    exporter = LLMExporter(
+        copy.deepcopy(causal_llama),
+        tokenizer,
+        force_module_dtype=DtypeStr.BFLOAT16,
+    )
+    assert exporter.force_inputs_dtype == DtypeStr.BFLOAT16
+
+
+@pytest.mark.skipif(
+    torch_version() <= "1.13.0", reason="export needs torch > 1.13.0"
+)
+def test_bf16_weights_give_bf16_inputs_by_default():
+    exporter = LLMExporter(
+        copy.deepcopy(causal_llama).to(torch.bfloat16), tokenizer
+    )
+    assert exporter.inputs_dtype == torch.bfloat16

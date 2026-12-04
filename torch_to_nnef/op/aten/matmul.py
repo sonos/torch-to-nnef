@@ -5,7 +5,11 @@ import torch
 from nnef_tools.model import Operation as NOperation
 from nnef_tools.model import Tensor as NTensor
 
-from torch_to_nnef.dtypes import NUMPY_TO_TORCH_DTYPE, TORCH_DTYPE_TO_TRACT_STR
+from torch_to_nnef.dtypes import (
+    HALF_PRECISION_DTYPES,
+    NUMPY_TO_TORCH_DTYPE,
+    TORCH_DTYPE_TO_TRACT_STR,
+)
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import (
@@ -70,7 +74,7 @@ def _emit_conv_op_with_optional_f32_accumulation(
     )
     upcast_f32 = (
         isinstance(inference_target, TractNNEF)
-        and input_node.dtype == torch.float16
+        and input_node.dtype in HALF_PRECISION_DTYPES
         and inference_target.force_linear_accumulation_in_f32
     )
     if upcast_f32 and inference_target.version < "0.21.11":
@@ -720,7 +724,10 @@ def _decomposed_attention_qk_expr(node, input_node, other_node):
     output_name = node.outputs[0].export_name
     if "selfAttn_matmul0" not in output_name:
         return None
-    if input_node.dtype != torch.float16 or other_node.dtype != torch.float16:
+    if (
+        input_node.dtype not in HALF_PRECISION_DTYPES
+        or other_node.dtype not in HALF_PRECISION_DTYPES
+    ):
         return None
     if input_node.rank != other_node.rank:
         return None
@@ -792,6 +799,12 @@ def matmul(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
                 b_ref = _cast_attention_qk_operand_to_f32(
                     g, b_ref, f"{node.outputs[0].export_name}_b_f32"
                 )
+                # f32 logits on purpose, deliberately left tagged with the
+                # traced half dtype: no implicit cast is emitted downstream,
+                # so tract keeps the scale / mask / softmax that follow in
+                # f32 (it promotes mixed operands), which avoids the half
+                # precision overflow on long contexts. Tagging them f32
+                # would make the next `mul` / `div` round them back.
                 add_single_output_op(
                     g,
                     node,

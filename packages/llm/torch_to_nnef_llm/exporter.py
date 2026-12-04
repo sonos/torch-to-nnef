@@ -326,7 +326,7 @@ class LLMExporter:
             LOGGER.info(
                 "request inputs aligned dtype: '%s'", force_module_dtype
             )
-            force_inputs_dtype = DtypeStr.FLOAT16
+            force_inputs_dtype = force_module_dtype
         self.force_inputs_dtype = force_inputs_dtype
 
     @property
@@ -350,7 +350,8 @@ class LLMExporter:
     def inputs_dtype(self) -> torch.dtype:
         if self.force_inputs_dtype is None:
             if self.is_mainly_weight_half_precision:
-                return torch.float16
+                # match the weights: f16 or bf16
+                return self.main_weight_dtype
             return torch.float32
         return self.force_inputs_dtype.torch_dtype
 

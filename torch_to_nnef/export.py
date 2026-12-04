@@ -13,13 +13,13 @@ from nnef_tools.model import Graph
 from torch.onnx import TrainingMode  # type: ignore
 from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 
-from torch_to_nnef.dtypes import is_quantized_dtype
+from torch_to_nnef.dtypes import is_quantized_dtype, torch_to_numpy
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.inference_target import InferenceTarget
-from torch_to_nnef.inference_target.tract import TractNNEF
+from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION, TractNNEF
 from torch_to_nnef.log import set_lib_log_level
 from torch_to_nnef.model_wrapper import unfold_model_io
 from torch_to_nnef.nnef_graph import TorchToNGraphExtractor
@@ -36,6 +36,7 @@ from torch_to_nnef.tensor import (
     apply_name_to_tensor_in_module,
     set_opaque_tensor_in_params_as_ref,
 )
+from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.updater import ModTensorUpdater
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.torch_graph.ir_naming import (
@@ -787,6 +788,7 @@ def export_tensors_from_disk_to_nnef(
         T.Callable[[T.Dict[str, _Tensor]], bool]
     ] = None,
     map_location: T.Union[str, torch.device] = "cpu",
+    inference_target: T.Optional[InferenceTarget] = None,
 ) -> T.Dict[str, _Tensor]:
     """Export any statedict or safetensors file torch.Tensors to NNEF .dat file.
 
@@ -804,6 +806,9 @@ def export_tensors_from_disk_to_nnef(
         map_location:
             device mapping used by torch.load for .pt/.pth/.bin files
             (default: "cpu").
+        inference_target:
+            optional target the files are written for, see
+            `export_tensors_to_nnef`.
 
     Returns:
         a dict of tensor name as key and torch.Tensor values,
@@ -849,14 +854,59 @@ def export_tensors_from_disk_to_nnef(
 
     if fn_check_found_tensors is not None:
         fn_check_found_tensors(to_export)
-    return export_tensors_to_nnef(to_export, output_dir)
+    return export_tensors_to_nnef(
+        to_export, output_dir, inference_target=inference_target
+    )
+
+
+def _is_quantized_tensor(tensor) -> bool:
+    """Quantized tensors (offloaded or not) are written in their own format."""
+    if isinstance(tensor, OffloadedTensor):
+        return issubclass(tensor.offloaded_tensor_type, QTensor)
+    return isinstance(tensor, (QTensor, OpaqueTensorRef))
+
+
+def _check_bf16_tensors_supported(
+    name_to_torch_tensors: T.Dict[str, _Tensor],
+    inference_target: T.Optional[InferenceTarget],
+) -> None:
+    """Reject bf16 `.dat` files the targeted engine can not load."""
+    # quantized tensors report their dequantized dtype but are written in
+    # their own tract format, not as bf16 `.dat` files.
+    if not any(
+        getattr(_, "dtype", None) == torch.bfloat16
+        for _ in name_to_torch_tensors.values()
+        if not _is_quantized_tensor(_)
+    ):
+        return
+    if inference_target is None:
+        LOGGER.warning(
+            "bfloat16 tensors are written as tract vendor bf16 .dat files: "
+            "they need tract >= %s to load (pass `inference_target` to check)",
+            BF16_MIN_VERSION,
+        )
+        return
+    if not isinstance(inference_target, TractNNEF):
+        raise T2NErrorNotImplemented(
+            f"{inference_target} does not support bfloat16 tensors; use "
+            f"TractNNEF with tract >= {BF16_MIN_VERSION}"
+        )
+    if inference_target.version < BF16_MIN_VERSION:
+        raise T2NErrorNotImplemented(
+            f"bfloat16 tensors need tract >= {BF16_MIN_VERSION} "
+            f"(targeting {inference_target.version})"
+        )
 
 
 def export_tensors_to_nnef(
     name_to_torch_tensors: T.Dict[str, _Tensor],
     output_dir: Path,
+    inference_target: T.Optional[InferenceTarget] = None,
 ) -> T.Dict[str, _Tensor]:
     """Export any torch.Tensors list to NNEF .dat file.
+
+    bfloat16 tensors are written with tract's vendor bf16 item type, which
+    only tract >= 0.23.12 loads.
 
     Args:
         name_to_torch_tensors: dict
@@ -864,6 +914,10 @@ def export_tensors_to_nnef(
             and tensor values (that can also be special torch_to_nnef tensors)
         output_dir:
             directory to dump the NNEF tensor .dat files
+        inference_target:
+            optional target the files are written for: when given, bfloat16
+            tensors are rejected before anything is written unless it is
+            tract >= 0.23.12.
 
     Returns:
         a dict of tensor name as key and torch.Tensor values,
@@ -894,6 +948,7 @@ def export_tensors_to_nnef(
     if isinstance(output_dir, str):
         output_dir = Path(output_dir)
     assert output_dir.exists(), output_dir
+    _check_bf16_tensors_supported(name_to_torch_tensors, inference_target)
     for tensor_name, tensor in name_to_torch_tensors.items():
         if isinstance(tensor, (QTensor, OpaqueTensorRef)):
             if isinstance(tensor, OpaqueTensorRef):
@@ -901,7 +956,7 @@ def export_tensors_to_nnef(
             tensor.write_in_file(output_dir, tensor_name)
         else:
             is_qtype = is_quantized_dtype(tensor.dtype)
-            np_tensor = tensor.cpu().detach().numpy()
+            np_tensor = torch_to_numpy(tensor.cpu())
             if is_qtype:
                 nnef_tensor = torch_qtensor_to_ntensor(
                     Graph(), tensor, tensor_name
