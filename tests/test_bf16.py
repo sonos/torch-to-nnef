@@ -388,3 +388,108 @@ def test_promotion_treats_marked_tensor_as_python_scalar():
     scalar = _mark_python_scalar(_operand("var_1e-05", np.float64, ()), 1e-5)
     inputs = [_operand("x", np.int64), scalar]
     assert _promoted_operand_dtype(node, inputs) == np.float32
+
+
+def _export_graph_with(tmp_path, model, args, **target_attrs):
+    target = tract_target(BF16_MIN_VERSION)
+    target.check_io = False
+    for key, value in target_attrs.items():
+        setattr(target, key, value)
+    path = tmp_path / "model.nnef.tgz"
+    export_model_to_nnef(
+        model=model.eval(),
+        args=args,
+        file_path_export=path,
+        inference_target=target,
+        input_names=[f"in{i}" for i in range(len(args))],
+        output_names=["out"],
+    )
+    with tarfile.open(path) as tar:
+        return tar.extractfile("graph.nnef").read().decode()
+
+
+class _Sdpa(nn.Module):
+    def forward(self, q, k, v):
+        return nn.functional.scaled_dot_product_attention(q, k, v)
+
+
+def _qkv():
+    return tuple(torch.randn(1, 2, 5, 4).to(torch.bfloat16) for _ in range(3))
+
+
+def test_bf16_reified_sdpa_keeps_bf16_datum_type(tmp_path):
+    graph = _export_graph_with(
+        tmp_path, _Sdpa(), _qkv(), reify_sdpa_operator=True
+    )
+    assert "datum_type = 'bf16'" in graph.split("tract_transformers_sdpa")[1]
+
+
+def test_bf16_reified_sdpa_upcasts_inputs_to_f32(tmp_path):
+    graph = _export_graph_with(
+        tmp_path,
+        _Sdpa(),
+        _qkv(),
+        reify_sdpa_operator=True,
+        force_attention_inner_in_f32=True,
+        upcast_reified_sdpa_inputs_to_f32=True,
+    )
+    sdpa = graph.split("tract_transformers_sdpa")[1].split(";")[0]
+    assert "datum_type = 'f32'" in sdpa, graph
+    assert "to = 'bf16'" in graph
+
+
+@pytest.mark.parametrize(
+    "module",
+    [nn.LayerNorm(3), nn.GroupNorm(2, 8), nn.BatchNorm1d(8)],
+    ids=["layer_norm", "group_norm", "batch_norm"],
+)
+def test_bf16_norm_in_f32(tmp_path, module):
+    graph = _export_graph_with(
+        tmp_path,
+        module.to(torch.bfloat16),
+        (torch.randn(2, 8, 3).to(torch.bfloat16),),
+        force_norm_in_f32=True,
+    )
+    assert "to = 'f32'" in graph, graph
+    assert "to = 'bf16'" in graph, graph
+    assert "to = 'f16'" not in graph
+
+
+def test_bf16_conv_accumulates_in_f32(tmp_path):
+    graph = _export_graph_with(
+        tmp_path,
+        nn.Conv1d(4, 6, 3).to(torch.bfloat16),
+        (torch.randn(1, 4, 9).to(torch.bfloat16),),
+        force_linear_accumulation_in_f32=True,
+    )
+    assert "to = 'f32'" in graph, graph
+    assert "to = 'bf16'" in graph, graph
+
+
+@pytest.mark.parametrize("version", tract_versions_just_below(BF16_MIN_VERSION))
+def test_export_bf16_tensors_rejects_old_tract(tmp_path, version):
+    with pytest.raises(T2NErrorNotImplemented, match="bfloat16"):
+        export_tensors_to_nnef(
+            {"weight": torch.randn(3).to(torch.bfloat16)},
+            tmp_path,
+            inference_target=tract_target(version),
+        )
+    assert not list(tmp_path.glob("*.dat"))
+
+
+def test_export_bf16_tensors_rejects_khronos(tmp_path):
+    with pytest.raises(T2NErrorNotImplemented, match="bfloat16"):
+        export_tensors_to_nnef(
+            {"weight": torch.randn(3).to(torch.bfloat16)},
+            tmp_path,
+            inference_target=KhronosNNEF("1.0.5"),
+        )
+
+
+def test_export_bf16_tensors_accepts_new_tract(tmp_path):
+    export_tensors_to_nnef(
+        {"weight": torch.randn(3).to(torch.bfloat16)},
+        tmp_path,
+        inference_target=tract_target(BF16_MIN_VERSION),
+    )
+    assert (tmp_path / "weight.dat").exists()
