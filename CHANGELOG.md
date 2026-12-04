@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+### Changed
+- **Latest officially supported tract version is now 0.23.11**, up from 0.23.10. Default exports target 0.23.11.
+
 ### Added
 
 - **bfloat16 export** (core): bf16 models export as bf16 instead of failing to parse their dtype. Inputs, casts and tensors stay `bf16` in the graph, and bf16 weights are written to `.dat` files with tract's bf16 item type (vendor `TR`, item type `0x0100`, 16 bits), bit for bit. numpy has no bfloat16, so bf16 tensors use `ml_dtypes.bfloat16`, now a dependency. Requires tract >= 0.23.12; older targets reject bf16 graphs with an error naming that version. Inference is not tested yet: no tract release runs bf16 models, and the `.dat` payloads are checked against the torch tensors instead.
