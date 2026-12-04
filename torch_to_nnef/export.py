@@ -863,9 +863,12 @@ def _check_bf16_tensors_supported(
     inference_target: T.Optional[InferenceTarget],
 ) -> None:
     """Reject bf16 `.dat` files the targeted engine can not load."""
+    # quantized tensors report their dequantized dtype but are written in
+    # their own tract format, not as bf16 `.dat` files.
     if inference_target is None or not any(
         getattr(_, "dtype", None) == torch.bfloat16
         for _ in name_to_torch_tensors.values()
+        if not isinstance(_, (QTensor, OpaqueTensorRef))
     ):
         return
     if not isinstance(inference_target, TractNNEF):

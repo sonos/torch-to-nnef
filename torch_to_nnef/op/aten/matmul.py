@@ -706,7 +706,10 @@ def _decomposed_attention_qk_expr(node, input_node, other_node):
     output_name = node.outputs[0].export_name
     if "selfAttn_matmul0" not in output_name:
         return None
-    if input_node.dtype != torch.float16 or other_node.dtype != torch.float16:
+    if (
+        input_node.dtype not in HALF_PRECISION_DTYPES
+        or other_node.dtype not in HALF_PRECISION_DTYPES
+    ):
         return None
     if input_node.rank != other_node.rank:
         return None
