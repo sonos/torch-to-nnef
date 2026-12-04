@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from tests.wrapper import TorchFnPrimitive
-from torch_to_nnef.inference_target.tract import TractNNEF
+from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION, TractNNEF
 from torch_to_nnef.op.helper import (
     DTYPES_EXPECTED_IMPLICIT_CAST_ORDER,
     OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE,
@@ -40,11 +40,44 @@ test_suite = TestSuiteInferenceExactnessBuilder(
     TRACT_INFERENCES_TO_TESTS_APPROX
 )
 
+# Ops in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE taking 2 tensor operands; the
+# others are float-result unary ops.
+BINARY_OPS = ["mul", "div", "add", "sub", "atan2"]
+# NNEF op names that are not torch function names.
+TORCH_FN_FOR_NNEF_OP = {"rcp": "reciprocal", "recip": "reciprocal"}
+# Integer inputs inside the op domain (|x| <= 1, or x >= 1).
+UNIT_DOMAIN_OPS = ["asin", "acos", "atanh"]
+GE_ONE_DOMAIN_OPS = ["acosh"]
+
 _base_tensor = torch.arange(6).reshape(2, 3)
-base_tensor = _base_tensor[:]
+_unit_tensor = torch.tensor([[0, 1, 0], [1, 0, 1]])
+seen_unary_fns = set()
 for op in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE:
     if op in ["rsub", "pow"]:
         continue
+    if op not in BINARY_OPS:
+        torch_fn = TORCH_FN_FOR_NNEF_OP.get(op, op)
+        if torch_fn in seen_unary_fns:
+            continue
+        seen_unary_fns.add(torch_fn)
+        if op in UNIT_DOMAIN_OPS:
+            base_tensor = _unit_tensor
+        elif op in GE_ONE_DOMAIN_OPS:
+            base_tensor = _base_tensor + 1
+        else:
+            base_tensor = _base_tensor
+        for dtype in DTYPES_EXPECTED_IMPLICIT_CAST_ORDER:
+            if torch_fn == "sigmoid" and dtype == torch.float64:
+                # tract: "Sigmoid does not support F64"
+                continue
+            test_suite.add(
+                (base_tensor.to(dtype),),
+                TorchFnPrimitive(torch_fn),
+                inference_conditions=is_tract,
+            )
+        continue
+    # div by 0 is inf or nan depending on the dtype: keep operands non zero.
+    base_tensor = _base_tensor + 1 if op in ["div", "atan2"] else _base_tensor
     for idx, dtype in enumerate(DTYPES_EXPECTED_IMPLICIT_CAST_ORDER):
         for other_dtype in DTYPES_EXPECTED_IMPLICIT_CAST_ORDER[idx:]:
             if dtype == other_dtype == torch.bool:
@@ -53,21 +86,22 @@ for op in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE:
                 "sub"
             ]:
                 continue
-            if op == "div":
-                base_tensor = _base_tensor[:] + 1
             test_suite.add(
                 (base_tensor.to(dtype), base_tensor.to(other_dtype)),
                 TorchFnPrimitive(op),
                 inference_conditions=is_tract,
             )
-            if op == "div":
-                base_tensor = _base_tensor[:]
-
-            test_suite.add(
-                (base_tensor.to(dtype)),
-                OpWithConstant(op, 2.0),
-                inference_conditions=is_tract,
-            )
+        if op == "atan2":
+            # torch.atan2 only accepts tensor operands.
+            continue
+        if op == "sub" and dtype == torch.bool:
+            # torch rejects `-` with a bool tensor.
+            continue
+        test_suite.add(
+            (base_tensor.to(dtype)),
+            OpWithConstant(op, 2.0),
+            inference_conditions=is_tract,
+        )
 
 
 @pytest.mark.ci_skip
@@ -78,6 +112,15 @@ for op in OPS_IMPLICIT_CAST_BY_OUTPUT_DTYPE:
 )
 def test_mix_dtype_inputs_ops(id, test_input, model, inference_target):
     """Test simple models."""
+    inputs = test_input if isinstance(test_input, tuple) else (test_input,)
+    if (
+        any(_.dtype == torch.bfloat16 for _ in inputs)
+        and inference_target.version < BF16_MIN_VERSION
+    ):
+        pytest.skip(
+            f"bfloat16 needs tract >= {BF16_MIN_VERSION} "
+            f"(targeting {inference_target.version})"
+        )
     check_model_io_test(
         model=model, test_input=test_input, inference_target=inference_target
     )
