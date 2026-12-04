@@ -1317,9 +1317,15 @@ def cumsum(node, op_helper, inference_target, **kwargs):
     x = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
     # torch accumulates a bf16 cumsum in f32, rounding only each output: a
     # bf16 scan state would round every partial sum instead.
-    accumulate_in_f32 = input_node.dtype == torch.bfloat16
-    if accumulate_in_f32:
-        x = op_helper.emit_dtype_cast(node, x, "f32")
+    bf16_input = input_node.dtype == torch.bfloat16
+    output_dtype = node.outputs[0].dtype
+    if bf16_input:
+        accumulation_dtype = (
+            torch.float32 if output_dtype == torch.bfloat16 else output_dtype
+        )
+        x = op_helper.emit_dtype_cast(
+            node, x, TORCH_DTYPE_TO_TRACT_STR[accumulation_dtype]
+        )
 
     # build zero init slice with shape [1, ...]
     first = op_helper.add_single_output_op_from_nnef_tensors(
@@ -1335,13 +1341,18 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         output_tensor_name_suffix="cumsum_first",
         pass_quantization_params=True,
     )
+    if bf16_input:
+        first.dtype = x.dtype
     init = op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "sub",
         inputs=[first, first],
         output_tensor_name_suffix="cumsum_init",
         pass_quantization_params=True,
+        maybe_cast_align_tract=not bf16_input,
     )
+    if bf16_input:
+        init.dtype = x.dtype
 
     summed = op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -1350,15 +1361,16 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         attrs={
             "axis": axis,
         },
-        output_tensor_name_suffix="cumsum_f32" if accumulate_in_f32 else "",
+        output_tensor_name_suffix="cumsum_acc" if bf16_input else "",
         pass_quantization_params=True,
     )
-    if accumulate_in_f32:
+    if bf16_input:
+        summed.dtype = x.dtype
         op_helper.add_single_output_op_from_nnef_tensors(
             node,
             "tract_core_cast",
             inputs=summed,
-            attrs={"to": "bf16"},
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
             maybe_cast_align_tract=False,
         )
         return ["cumsum", "tract_core"]

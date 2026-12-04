@@ -13,7 +13,7 @@ from nnef_tools.model import Graph
 from torch.onnx import TrainingMode  # type: ignore
 from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 
-from torch_to_nnef.dtypes import is_quantized_dtype
+from torch_to_nnef.dtypes import is_quantized_dtype, torch_to_numpy
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
@@ -901,7 +901,7 @@ def export_tensors_to_nnef(
             tensor.write_in_file(output_dir, tensor_name)
         else:
             is_qtype = is_quantized_dtype(tensor.dtype)
-            np_tensor = tensor.cpu().detach().numpy()
+            np_tensor = torch_to_numpy(tensor.cpu())
             if is_qtype:
                 nnef_tensor = torch_qtensor_to_ntensor(
                     Graph(), tensor, tensor_name

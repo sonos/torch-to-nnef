@@ -20,6 +20,7 @@ from torch_to_nnef.dtypes import (
     torch_to_numpy,
 )
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.export import export_tensors_to_nnef
 from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 
@@ -134,8 +135,12 @@ class _ScaledBy(nn.Module):
 
 
 class _CumSum(nn.Module):
+    def __init__(self, dtype=None):
+        super().__init__()
+        self.dtype = dtype
+
     def forward(self, x):
-        return torch.cumsum(x, dim=-1)
+        return torch.cumsum(x, dim=-1, dtype=self.dtype)
 
 
 class _MixedWhere(nn.Module):
@@ -163,3 +168,26 @@ def test_bf16_mixed_dtype_inputs_cast_to_bf16(tmp_path):
         tmp_path, _MixedWhere(), torch.randn(3, 5).to(torch.bfloat16)
     )
     assert "to = 'f32'" not in graph
+
+
+@pytest.mark.parametrize(
+    "dtype,to", [(torch.float32, "f32"), (torch.float64, "f64")]
+)
+def test_bf16_cumsum_preserves_requested_dtype(tmp_path, dtype, to):
+    graph = _export_graph(
+        tmp_path, _CumSum(dtype), torch.randn(2, 9).to(torch.bfloat16)
+    )
+    assert f"to = '{to}'" in graph
+    assert "to = 'bf16'" not in graph
+
+
+def test_export_bf16_tensors_without_model(tmp_path):
+    tensor = torch.randn(3, 5).to(torch.bfloat16).T
+    export_tensors_to_nnef({"weight": tensor}, tmp_path)
+    with (tmp_path / "weight.dat").open("rb") as fh:
+        header = DatBinHeader.from_dat_file(fh)
+        assert header.torch_dtype_or_custom == torch.bfloat16
+        assert tuple(header.dims) == tuple(tensor.shape)
+        assert (
+            fh.read() == tensor.contiguous().view(torch.int16).numpy().tobytes()
+        )
