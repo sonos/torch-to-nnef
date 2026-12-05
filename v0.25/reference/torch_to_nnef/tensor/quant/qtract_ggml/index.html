@@ -1619,6 +1619,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../op/aten/cumulative/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>cumulative
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../op/aten/expand/" class="md-nav__link">
         
   
@@ -4364,6 +4392,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../torch_graph/opaque_trace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>opaque_trace
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../torch_graph/torch_const/" class="md-nav__link">
         
   
@@ -5539,8 +5595,9 @@ compilers fusing multiply adds give slightly different bytes).</p>
 
 <details class="warning" open>
   <summary>Warning</summary>
-  <p>tract (&lt;= 0.23.10) has no matmul or convolution kernel for these formats:
-only embedding/gathering operations are supported.</p>
+  <p>tract has no convolution kernel for these formats. tract (&lt;= 0.23.11)
+only supports them in embedding/gathering operations, matmul weights
+need tract &gt;= 0.23.12.</p>
 </details>
 
 
@@ -7078,9 +7135,9 @@ matches tract bit exactly.</p>
 
 <details class="warning" open>
   <summary>Warning</summary>
-  <p>tract (&lt;= 0.23.10) only supports IQ2_S weights in
-embedding/gathering operations: there is no matmul or convolution
-kernel for it yet.</p>
+  <p>tract has no convolution kernel for IQ2_S. Matmul weights require
+tract &gt;= 0.23.12, older tract only supports IQ2_S weights in
+embedding/gathering operations.</p>
 </details>
 
 
@@ -7145,9 +7202,9 @@ matrix), dequantization matches tract bit exactly.</p>
 
 <details class="warning" open>
   <summary>Warning</summary>
-  <p>tract (&lt;= 0.23.10) only supports Q4_K weights in
-embedding/gathering operations: there is no matmul or convolution
-kernel for it yet.</p>
+  <p>tract has no convolution kernel for Q4_K. Matmul weights require
+tract &gt;= 0.23.12, older tract only supports Q4_K weights in
+embedding/gathering operations.</p>
 </details>
 
 
@@ -7213,9 +7270,9 @@ matrix), dequantization matches tract bit exactly.</p>
 
 <details class="warning" open>
   <summary>Warning</summary>
-  <p>tract (&lt;= 0.23.10) only supports Q5_K weights in
-embedding/gathering operations: there is no matmul or convolution
-kernel for it yet.</p>
+  <p>tract has no convolution kernel for Q5_K. Matmul weights require
+tract &gt;= 0.23.12, older tract only supports Q5_K weights in
+embedding/gathering operations.</p>
 </details>
 
 
@@ -7281,9 +7338,9 @@ matrix), dequantization matches tract bit exactly.</p>
 
 <details class="warning" open>
   <summary>Warning</summary>
-  <p>tract (&lt;= 0.23.10) only supports Q6_K weights in
-embedding/gathering operations: there is no matmul or convolution
-kernel for it yet.</p>
+  <p>tract has no convolution kernel for Q6_K. Matmul weights require
+tract &gt;= 0.23.12, older tract only supports Q6_K weights in
+embedding/gathering operations.</p>
 </details>
 
 
@@ -7348,8 +7405,9 @@ provide their scales with a <code>QScaleQ8_0</code>.</p>
 
 <details class="warning" open>
   <summary>Warning</summary>
-  <p>tract (&lt;= 0.23.10) only supports Q8_0 weights in embedding/gathering
-operations: there is no matmul or convolution kernel for it yet.
+  <p>tract has no convolution kernel for Q8_0. Matmul weights require
+tract &gt;= 0.23.12, older tract only supports Q8_0 weights in
+embedding/gathering operations.
 Export requires tract &gt;= 0.23.10; older targets warn and are rejected.</p>
 </details>
 

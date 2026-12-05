@@ -1621,6 +1621,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../aten/cumulative/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>cumulative
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aten/expand/" class="md-nav__link">
         
   
@@ -3924,6 +3952,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../torch_graph/opaque_trace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>opaque_trace
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../torch_graph/torch_const/" class="md-nav__link">
         
   
@@ -5055,6 +5111,9 @@ into thinking the operand is already full-rank, so it skips the
 broadcast unsqueeze and the operand mis-broadcasts under tract's
 left-aligned expansion (torch right-aligns). Restore the operand's own
 shape so every emitted cast is faithful regardless of the parent node.</p>
+<p>The output is tagged with the cast target dtype, and an identical
+cast already emitted for the same operand is reused rather than
+redefining its output name.</p>
 
 
     </div>

@@ -1619,6 +1619,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../op/aten/cumulative/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>cumulative
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../op/aten/expand/" class="md-nav__link">
         
   
@@ -3625,6 +3653,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.torch_graph.ir_op.InputsAlignBetweenAtenAndTorch.aten_zero" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;aten_zero
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3799,6 +3838,34 @@
     
   
     <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>jit_utils
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../opaque_trace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>opaque_trace
   
 
     
@@ -4342,6 +4409,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.torch_graph.ir_op.InputsAlignBetweenAtenAndTorch.aten_zero" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;aten_zero
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4604,6 +4682,19 @@
                 </div>
               </td>
             </tr>
+            <tr class="doc-section-item">
+              <td><code><a class="autorefs autorefs-internal" title="            aten_zero
+
+
+  
+      staticmethod
+   (torch_to_nnef.torch_graph.ir_op.InputsAlignBetweenAtenAndTorch.aten_zero)" href="#torch_to_nnef.torch_graph.ir_op.InputsAlignBetweenAtenAndTorch.aten_zero">aten_zero</a></code></td>
+              <td>
+                <div class="doc-md-description">
+                  <p>Align <code>aten::{zeros,empty}</code> / <code>aten::zeros_like</code> with torch.</p>
+                </div>
+              </td>
+            </tr>
       </tbody>
     </table>
 
@@ -4747,6 +4838,34 @@ signature accepts <code>None</code> directly so we forward as-is.</p>
         <p><code>aten::{bartlett,hann,hamming,blackman,kaiser}_window</code>.</p>
 <p>Positional: <code>window_length</code> (+ <code>periodic</code> for the non-Bartlett
 variants); rest is keyword-only on the aten op.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="torch_to_nnef.torch_graph.ir_op.InputsAlignBetweenAtenAndTorch.aten_zero" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">aten_zero</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-staticmethod"><code>staticmethod</code></small>
+  </span>
+
+</h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">aten_zero</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="n">kwargs</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Align <code>aten::{zeros,empty}</code> / <code>aten::zeros_like</code> with torch.</p>
+<p>The aten signatures are <code>(size | self, dtype, layout, device, ...)</code>.
+Only the first argument is passed on positionally; the scalar-type
+code in <code>dtype</code>, when set, becomes the <code>dtype</code> keyword so the traced
+placeholder carries the requested dtype instead of the default float.</p>
 
 
     </div>

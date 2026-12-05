@@ -1623,6 +1623,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../cumulative/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>cumulative
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../expand/" class="md-nav__link">
         
   
@@ -1920,6 +1948,28 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;einsum
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.aten.matmul.finalize_block_weight_uses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;finalize_block_weight_uses
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.aten.matmul.gates_quantized_matmul_weights" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;gates_quantized_matmul_weights
       
     </span>
   </a>
@@ -3886,6 +3936,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../torch_graph/opaque_trace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>opaque_trace
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../torch_graph/torch_const/" class="md-nav__link">
         
   
@@ -4475,6 +4553,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.aten.matmul.finalize_block_weight_uses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;finalize_block_weight_uses
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.aten.matmul.gates_quantized_matmul_weights" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;gates_quantized_matmul_weights
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#torch_to_nnef.op.aten.matmul.inner" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4682,6 +4782,22 @@
               <td>
                 <div class="doc-md-description">
                   <p>Map PyTorch: 'aten:einsum' to NNEF.</p>
+                </div>
+              </td>
+            </tr>
+            <tr class="doc-section-item">
+              <td><code><a class="autorefs autorefs-internal" title="            finalize_block_weight_uses (torch_to_nnef.op.aten.matmul.finalize_block_weight_uses)" href="#torch_to_nnef.op.aten.matmul.finalize_block_weight_uses">finalize_block_weight_uses</a></code></td>
+              <td>
+                <div class="doc-md-description">
+                  <p>Drop bypassed transposes, then reject unsupported block weight uses.</p>
+                </div>
+              </td>
+            </tr>
+            <tr class="doc-section-item">
+              <td><code><a class="autorefs autorefs-internal" title="            gates_quantized_matmul_weights (torch_to_nnef.op.aten.matmul.gates_quantized_matmul_weights)" href="#torch_to_nnef.op.aten.matmul.gates_quantized_matmul_weights">gates_quantized_matmul_weights</a></code></td>
+              <td>
+                <div class="doc-md-description">
+                  <p>Run <code>_check_matmul_operands_support</code> before a matmul-family handler.</p>
                 </div>
               </td>
             </tr>
@@ -5028,6 +5144,53 @@ to a scalar.</p>
     <div class="doc doc-contents ">
 
         <p>Map PyTorch: 'aten:einsum' to NNEF.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="torch_to_nnef.op.aten.matmul.finalize_block_weight_uses" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">finalize_block_weight_uses</span>
+
+
+</h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">finalize_block_weight_uses</span><span class="p">(</span><span class="n">g</span><span class="p">:</span> <span class="n">Graph</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Drop bypassed transposes, then reject unsupported block weight uses.</p>
+<p>Block formats only run where their blocks lie along the reduced axis:
+any other NNEF use (<code>matmul</code>, <code>transpose</code>, a mismatched einsum, ...)
+would only fail once tract loads the model, so fail the export here.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="torch_to_nnef.op.aten.matmul.gates_quantized_matmul_weights" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">gates_quantized_matmul_weights</span>
+
+
+</h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">gates_quantized_matmul_weights</span><span class="p">(</span><span class="n">handler</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Run <code>_check_matmul_operands_support</code> before a matmul-family handler.</p>
+<p>Block formats tract first read for gathering only got their matmul
+kernels later: whichever op multiplies the weight (<code>linear</code>, <code>matmul</code>,
+<code>einsum</code>, <code>addmm</code>, ...) must reject an older target at export time,
+not leave tract to fail at load.</p>
 
 
     </div>

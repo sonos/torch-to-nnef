@@ -1621,6 +1621,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../aten/cumulative/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>cumulative
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../aten/expand/" class="md-nav__link">
         
   
@@ -2352,6 +2380,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;MoEFFNExtractor
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.custom_extractors.moe.SelectedGatedExperts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;SelectedGatedExperts
       
     </span>
   </a>
@@ -3771,6 +3810,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../torch_graph/opaque_trace/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    <code class='doc-symbol doc-symbol-nav doc-symbol-module'></code>opaque_trace
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../torch_graph/torch_const/" class="md-nav__link">
         
   
@@ -4289,6 +4356,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.custom_extractors.moe.SelectedGatedExperts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;SelectedGatedExperts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#torch_to_nnef.op.custom_extractors.moe.iter_moe_routers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4416,6 +4494,14 @@ added on top of the routed output, not baked into the op.</p>
             <td>
               <div class="doc-md-description">
                 <p>Extractor for the reference MoEFFN wrapper.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><a class="autorefs autorefs-internal" title="            SelectedGatedExperts (torch_to_nnef.op.custom_extractors.moe.SelectedGatedExperts)" href="#torch_to_nnef.op.custom_extractors.moe.SelectedGatedExperts">SelectedGatedExperts</a></code></td>
+            <td>
+              <div class="doc-md-description">
+                <p>Evaluate selected experts without data-dependent Python dispatch.</p>
               </div>
             </td>
           </tr>
@@ -4695,6 +4781,64 @@ the operator's positional bias inputs require a SwiGLU expert layout.</p>
 
 
         <p>Extractor for the reference MoEFFN wrapper.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h2 id="torch_to_nnef.op.custom_extractors.moe.SelectedGatedExperts" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>            <span class="doc doc-object-name doc-class-name">SelectedGatedExperts</span>
+
+
+</h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">SelectedGatedExperts</span><span class="p">(</span><span class="n">gate_up_proj</span><span class="p">,</span> <span class="n">down_proj</span><span class="p">,</span> <span class="n">activation</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="torch.nn.Module">Module</span></code></p>
+
+
+
+        <p>Evaluate selected experts without data-dependent Python dispatch.</p>
+<p>Weights use linear-filter layout: gate/up [E, 2H, D], down [E, D, H].
+<code>activation(gate, up)</code> retains the model's activation, including custom
+softcaps. Gather materializes selected weights before floating-point
+matmuls; this is a portable fallback, not a fused MoE kernel.</p>
 
 
 
