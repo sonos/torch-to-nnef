@@ -159,10 +159,13 @@ jobs:
           RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
           REPO: ${{ github.repository }}
           NEW: ${{ steps.changelog.outputs.new }}
-        # Hooks disabled: earlier steps ran PyPI code (bump2version) that could
-        # have planted a pre-push hook to read the token from the push URL.
+        # Earlier steps ran PyPI code (bump2version) in this checkout: push
+        # from a fresh bare clone, which copies neither hooks nor .git/config
+        # (a planted `url.*.insteadOf` could redirect the token elsewhere).
+        # The tag brings the detached release commits into the clone.
         run: |
-          git -c core.hooksPath=/dev/null push --no-verify --atomic \
+          git clone -q --bare --no-local . "$RUNNER_TEMP/push.git"
+          git -C "$RUNNER_TEMP/push.git" -c core.hooksPath=/dev/null push --no-verify --atomic \
             "https://x-access-token:$RELEASE_PUSH_TOKEN@github.com/$REPO.git" \
-            HEAD:refs/heads/main "refs/tags/v$NEW"
+            "$(git rev-parse HEAD):refs/heads/main" "refs/tags/v$NEW"
           echo "Released v$NEW: release.yml publishes it from the tag." >> "$GITHUB_STEP_SUMMARY"
