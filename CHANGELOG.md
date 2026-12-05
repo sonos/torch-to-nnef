@@ -10,6 +10,8 @@
 
 - **ggml block formats on `nn.Linear` weights** (quant): `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K` and `IQ2_S` can now quantize `nn.Linear` weights, through `to_quantize_module_classes` or the new `min_max_q8_0`, `ggml_q4_k`, `ggml_q5_k`, `ggml_q6_k`, `ggml_iq2_s` registry entries (Linear only) and their `_with_embeddings` variants (Linear and Embedding, tied weights included). tract runs these formats in matmul from 0.23.12: exporting such a Linear weight for an older target raises with an upgrade hint, embeddings keep working from 0.23.10. Convolution weights are still rejected. ([#459](https://github.com/sonos/torch-to-nnef/pull/459))
 
+- **ggml block format weights in matmul variants** (quant): `x @ W.t()`, `mm`, `addmm`, `W @ x`, `mv`, `inner` and einsums reducing the weight's last axis export as a `tract_core_einsum` on the weight as stored, the layout tract multiplies `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K` and `IQ2_S` weights in. Any other use of such a weight (`x @ W`, an einsum reducing another axis, `bilinear`, a slice, ...) is rejected at export instead of failing in tract.
+
 - **bfloat16 export** (core): bf16 models export as bf16 instead of failing to parse their dtype. Inputs, casts and tensors stay `bf16` in the graph, and bf16 weights are written to `.dat` files with tract's bf16 item type (vendor `TR`, item type `0x0100`, 16 bits), bit for bit. numpy has no bfloat16, so bf16 tensors use `ml_dtypes.bfloat16`, now a dependency. Requires tract >= 0.23.12; older targets reject bf16 graphs with an error naming that version. Inference is not tested yet: no tract release runs bf16 models, and the `.dat` payloads are checked against the torch tensors instead.
 
 - **Inkling 2 Mini text export** (llm): export `inkling2_loop` and `inkling2_loop_text` models through the standard LLM CLI, with independent KV and convolution state for each loop visit. Supports unpadded batch-one prefill and decoding, including Q4_0 expert tables through `min_max_q4_0_with_embeddings_and_experts`, while keeping routers in floating point. Requires Transformers with Inkling support; float32 and Q4_0 streaming execution are tested on small random models with tract 0.23.10. Full-checkpoint export, image inputs, and speculative draft export are not validated. ([#452](https://github.com/sonos/torch-to-nnef/pull/452))
@@ -18,6 +20,7 @@
 
 ### Fixed
 
+- **`addmm` with `alpha` or `beta`** (core): shape inference passes them as keywords, as the aten schema requires, instead of failing to call `aten::addmm`.
 - **bf16 inputs for bf16 LLM exports** (llm): bf16 models, loaded as bf16 or set with `--force-module-dtype bf16`, now get bf16 inputs; float16 inputs were fed to the bf16 weights.
 - **`cummax` / `cummin`** (core): indices break ties on the last occurrence like torch, an inf first value no longer turns the scan into NaN, and integer inputs raise a clear `T2NErrorNotImplemented` instead of crashing.
 - **Cumulative ops dtype** (core): `cumsum`, `cumprod` and `logcumsumexp` scan in their output dtype (bool or integer `cumsum` promoted to int64, or a requested `dtype=`), and accumulate float16 and bfloat16 in float32 like torch, rounding only the outputs.

@@ -17,6 +17,7 @@ from torch_to_nnef.exceptions import (
 )
 from torch_to_nnef.inference_target import InferenceTarget, TractNNEF
 from torch_to_nnef.op.aten import aten_ops_registry, aten_to_nnef_tensor_and_ops
+from torch_to_nnef.op.aten.matmul import finalize_block_weight_uses
 from torch_to_nnef.op.custom_extractors import (
     CUSTOMOP_KIND,
     ModuleInfoExtractor,
@@ -315,6 +316,7 @@ class TorchToNGraphExtractor:
         self.g.outputs = [
             name_to_tensor[_.export_name] for _ in self._torch_ir_graph.outputs
         ]
+        finalize_block_weight_uses(self.g)
         if self._forced_outputs_names is not None:
             # only allow at least 1 output
             assert len(self._forced_outputs_names) > 0
