@@ -1,0 +1,171 @@
+# Cut a patch / minor / major release from main, maintainers only.
+#
+# Stamps the Unreleased CHANGELOG.md entries with the next version (after
+# checking they are non-empty Keep a Changelog sections), runs bump2version
+# (commit + tag, as in CONTRIBUTING.md), then pushes both commits and the tag
+# to main in one atomic push. The tag push starts release.yml (PyPI publish).
+#
+# Setup (once), in this order:
+# 1. Create the `release` environment with deployment branches restricted to
+#    `main` (mandatory) and required reviewers (recommended).
+# 2. Only then add RELEASE_PUSH_TOKEN to it: a fine-grained token of a
+#    repository admin, scoped to this repository, "Contents: read and write".
+# The environment branch rule is the security boundary, not the checks in this
+# file: anyone with write access can run an edited copy of this workflow from
+# their own branch, and only that rule keeps the token from such a run.
+# The token is needed because main's branch protection only lets admins push
+# directly, and a tag pushed with GITHUB_TOKEN would not start release.yml.
+
+name: prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        description: "Version part to bump"
+        type: choice
+        required: true
+        options:
+          - patch
+          - minor
+          - major
+  pull_request:
+    paths:
+      - ".github/workflows/prepare-release.yml"
+      - ".github/scripts/release_changelog.py"
+      - ".github/scripts/test_release_changelog.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_release_changelog.py' -v
+      - name: Current CHANGELOG.md is releasable
+        # Report only on PRs: an empty Unreleased section is fine between releases.
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          cp CHANGELOG.md "$RUNNER_TEMP/CHANGELOG.md"
+          python3 .github/scripts/release_changelog.py patch --changelog "$RUNNER_TEMP/CHANGELOG.md"
+
+  authorize:
+    needs: test
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only maintainers, only on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.triggering_actor }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REPO" != "sonos/torch-to-nnef" ] || [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Releases are cut from sonos/torch-to-nnef main only (got $REPO $REF)"
+            exit 1
+          fi
+          role=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .role_name)
+          case "$role" in
+            admin|maintain) echo "$ACTOR is a repository $role" ;;
+            *)
+              echo "::error::$ACTOR has role '$role': only admin or maintain can release"
+              exit 1
+              ;;
+          esac
+
+  release:
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      # Release exactly the dispatched commit: if main moves meanwhile, the
+      # final push is rejected as non fast-forward and nothing is published.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Check the push token
+        env:
+          RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_PUSH_TOKEN" ]; then
+            echo "::error::RELEASE_PUSH_TOKEN is missing from the release environment (see the header of prepare-release.yml)"
+            exit 1
+          fi
+      - name: Commit identity
+        # github.actor and github.actor_id both name the dispatcher, even on a
+        # re-run; the authorize job checked whoever triggered this attempt.
+        env:
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          git config user.name "$ACTOR"
+          git config user.email "$ACTOR_ID+$ACTOR@users.noreply.github.com"
+      - name: Stamp CHANGELOG.md
+        id: changelog
+        env:
+          PART: ${{ inputs.part }}
+        run: python3 .github/scripts/release_changelog.py "$PART"
+      - name: Check bump2version agrees and the tag is new
+        env:
+          PART: ${{ inputs.part }}
+          NEW: ${{ steps.changelog.outputs.new }}
+        run: |
+          locked=$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'bump2version'))")
+          echo "BUMP2VERSION=bump2version==$locked" >> "$GITHUB_ENV"
+          planned=$(uvx --from "bump2version==$locked" bump2version --allow-dirty --dry-run --list "$PART" | sed -n 's/^new_version=//p')
+          if [ "$planned" != "$NEW" ]; then
+            echo "::error::bump2version plans $planned, CHANGELOG.md was stamped $NEW"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$NEW" >/dev/null; then
+            echo "::error::tag v$NEW already exists"
+            exit 1
+          fi
+      - name: Commit the changelog, then bump the version
+        env:
+          PART: ${{ inputs.part }}
+          NEW: ${{ steps.changelog.outputs.new }}
+        run: |
+          git commit -m "chore: changelog for v$NEW" CHANGELOG.md
+          uvx --from "$BUMP2VERSION" bump2version "$PART"
+      - name: Check the release commits
+        env:
+          NEW: ${{ steps.changelog.outputs.new }}
+        run: |
+          test -z "$(git status --porcelain)"
+          test "$(git rev-list --count "$GITHUB_SHA..HEAD")" = 2
+          test "$(git rev-parse "v$NEW^{commit}")" = "$(git rev-parse HEAD)"
+          grep -qx "version = \"$NEW\"" pyproject.toml
+          grep -qx "__version__ = \"$NEW\"" torch_to_nnef/__init__.py
+          grep -q "^## \[$NEW\] - " CHANGELOG.md
+          uv lock --check
+          git log --oneline -3
+      - name: Push the commits and the tag to main
+        env:
+          RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+          REPO: ${{ github.repository }}
+          NEW: ${{ steps.changelog.outputs.new }}
+        # Earlier steps ran PyPI code (bump2version) in this checkout: push
+        # from a fresh bare clone, which copies neither hooks nor .git/config
+        # (a planted `url.*.insteadOf` could redirect the token elsewhere).
+        # The tag brings the detached release commits into the clone.
+        run: |
+          git clone -q --bare --no-local . "$RUNNER_TEMP/push.git"
+          git -C "$RUNNER_TEMP/push.git" -c core.hooksPath=/dev/null push --no-verify --atomic \
+            "https://x-access-token:$RELEASE_PUSH_TOKEN@github.com/$REPO.git" \
+            "$(git rev-parse HEAD):refs/heads/main" "refs/tags/v$NEW"
+          echo "Released v$NEW: release.yml publishes it from the tag." >> "$GITHUB_STEP_SUMMARY"

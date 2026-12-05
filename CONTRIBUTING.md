@@ -267,12 +267,25 @@ uv run tox -e static_check
 
 ## Deploying (maintainers only)
 
-Make sure all changes are committed, including an entry in `CHANGELOG.md`. Then:
+Run the **prepare release** workflow from the Actions tab on `main`, picking
+`patch`, `minor` or `major` (or `gh workflow run prepare-release.yml -f part=patch`).
+Only repository admins and maintainers can run it. It:
+
+1. checks the `## Unreleased` section of `CHANGELOG.md` is not empty and only
+   holds `### Added` / `Changed` / `Deprecated` / `Removed` / `Fixed` /
+   `Security` sections of `- ` entries,
+2. moves those entries under `## [X.Y.Z] - YYYY-MM-DD` and commits
+   `chore: changelog for vX.Y.Z`,
+3. runs `bump2version` (version bump commit and `vX.Y.Z` tag),
+4. pushes both commits and the tag to `main` in one atomic push.
+
+The tag push starts the release workflow, which publishes to PyPI. Nothing is
+pushed if any step fails, or if `main` moved since the workflow started.
+
+To release by hand instead, commit the `CHANGELOG.md` entry, then:
 
 ```
 uv run bump2version patch  # or: major / minor
 git push
 git push --tags
 ```
-
-GitHub Actions will deploy to PyPI automatically if tests pass.
