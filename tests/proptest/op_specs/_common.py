@@ -88,15 +88,22 @@ class NnefGap:
 
 @dataclass(frozen=True)
 class OpSpec:
+    # Keep names stable: the committed ONNX measurements reference them.
+    # A legacy '-xfail' suffix alone does not mark a case as failing.
     name: str
     sample_st: st.SearchStrategy[OpSample]
     tolerance: TractCheckTolerance = TractCheckTolerance.APPROXIMATE
     # When set, the test driver marks this spec's pytest case as xfail with
     # the given reason. Use for known divergences that have a tracked fix
     # (in t2n or tract) so the bug stays visible in CI without blocking PRs.
-    # When the underlying fix lands, removing this field flips the spec
-    # back to a normal pass and surfaces any regression.
+    # These cases execute with strict xfail: an unexpected pass fails CI
+    # so the exclusion can be removed when the underlying fix lands.
     xfail_reason: T.Optional[str] = None
+    # Unexpected exception types must still fail rather than being hidden.
+    xfail_raises: T.Type[Exception] = AssertionError
+    # Concrete counterexamples must run even when random draws miss them.
+    # Static-export examples only; dynamic coverage has separate opt-in.
+    regression_samples: T.Tuple[OpSample, ...] = ()
     # When True, the spec is also exercised under the dynamic-axes
     # variant of the proptest driver: every rank>=1 input has axis 0
     # marked as a runtime dim. Default False so that adding this knob

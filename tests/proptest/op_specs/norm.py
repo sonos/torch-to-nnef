@@ -576,12 +576,13 @@ def _norm_conv_matmul_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="native_layer_norm-xfail",
+            xfail_raises=ValueError,
             aten_ops=("native_layer_norm",),
             sample_st=_native_layer_norm_sample_st(),
             tolerance=TractCheckTolerance.SUPER,
             xfail_reason=(
                 "direct aten::native_layer_norm reaches the registered "
-                "emitter but its node signature is not handled yet"
+                "emitter but unpacking expects 6 inputs and receives 5"
             ),
         ),
         OpSpec(
@@ -641,12 +642,13 @@ def _norm_conv_matmul_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="native_group_norm-xfail",
+            xfail_raises=ValueError,
             aten_ops=("native_group_norm",),
             sample_st=_native_group_norm_sample_st(),
             tolerance=TractCheckTolerance.SUPER,
             xfail_reason=(
                 "direct aten::native_group_norm reaches the registered "
-                "emitter but its node signature is not handled yet"
+                "emitter but unpacking receives more than 6 inputs"
             ),
         ),
         OpSpec(
@@ -747,25 +749,10 @@ def _norm_specs() -> T.List[OpSpec]:
             tolerance=TractCheckTolerance.VERY,
         ),
         OpSpec(
-            # Confirmed upstream tract bug: tract's native
-            # `tract_transformers_rms_norm` op (which t2n routes to
-            # for tract >= 0.22.0 with single-axis `normalized_shape`,
-            # the typical LLM case) diverges by ~3% relative vs
-            # PyTorch's `nn.RMSNorm`. The t2n fragment fallback
-            # (`rms_norm.nnef`) has the correct formula
-            # `x * rsqrt(mean(x^2) + eps) * gamma`: forcing
-            # `prefer_native_tract_rms_norm` to False makes proptest
-            # match PyTorch exactly. The fix lives in tract's native op.
             name="rms_norm-xfail",
             aten_ops=("rms_norm",),
             sample_st=_rms_norm_sample_st(),
             tolerance=TractCheckTolerance.ULTRA,
-            xfail_reason=(
-                "tract's native tract_transformers_rms_norm op diverges "
-                "from PyTorch's nn.RMSNorm by ~3% relative; forcing the "
-                "t2n fragment fallback path matches exactly. Bug is "
-                "upstream in tract."
-            ),
         ),
     ]
 

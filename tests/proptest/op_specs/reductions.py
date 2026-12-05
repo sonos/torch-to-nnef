@@ -374,33 +374,17 @@ def _reduction_specs() -> T.List[OpSpec]:
             tolerance=TractCheckTolerance.EXACT,
         ),
         # any / all are bool reductions (input bool, output bool).
-        # tract 0.22.1 (latest in TractNNEF.OFFICIAL_SUPPORTED_VERSIONS)
-        # does NOT define `any_reduce` / `all_reduce` operators: they
-        # were added in tract > 0.22.1. The curated test at
-        # `tests/test_primitive.py` skips these via
-        # `cond_tract_gt_0_22_0`. Xfail until the supported version set
-        # bumps past 0.22.1.
         OpSpec(
             name="any-dim-xfail",
             aten_ops=("any",),
             sample_st=_bool_reduction_sample_st("any"),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks any_reduce; introduced in tract > "
-                "0.22.1. Bumping TractNNEF.OFFICIAL_SUPPORTED_VERSIONS "
-                "will flip this back to a normal pass."
-            ),
         ),
         OpSpec(
             name="all-dim-xfail",
             aten_ops=("all",),
             sample_st=_bool_reduction_sample_st("all"),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks all_reduce; introduced in tract > "
-                "0.22.1. Bumping TractNNEF.OFFICIAL_SUPPORTED_VERSIONS "
-                "will flip this back to a normal pass."
-            ),
         ),
         # prod is multiplicative reduction; numerical drift accumulates
         # for long axes and small values, so CLOSE rather than APPROXIMATE.
