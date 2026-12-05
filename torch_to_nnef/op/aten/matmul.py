@@ -4,6 +4,7 @@ import typing as T
 
 import numpy as np
 import torch
+from nnef_tools.model import Graph as NGraph
 from nnef_tools.model import Operation as NOperation
 from nnef_tools.model import Tensor as NTensor
 
@@ -582,6 +583,172 @@ def gates_quantized_matmul_weights(handler):
     return wrapper
 
 
+def _block_weight_class(data) -> T.Optional[type]:
+    """QTensor class of `data` if it is a block format with a matmul gate."""
+    if isinstance(data, OpaqueTensorRef):
+        data = data.opaque_tensor
+    weight_type = type(data)
+    if isinstance(data, OffloadedTensor):
+        weight_type = data.offloaded_tensor_type
+    if (
+        isinstance(weight_type, type)
+        and issubclass(weight_type, QTensorTractDat)
+        and weight_type.MATMUL_MIN_TRACT_VERSION is not None
+    ):
+        return weight_type
+    return None
+
+
+def _block_weight_of(ref: NTensor) -> T.Optional[type]:
+    """Block format class held by the NNEF variable `ref`, if any."""
+    return _block_weight_class(getattr(ref, "qtensor", None))
+
+
+def _block_weight_behind_transpose(ref: NTensor) -> T.Optional[NTensor]:
+    """The block format variable a 2D `transpose` turns into `ref`."""
+    op = ref.producer
+    if (
+        op is None
+        or op.type != "transpose"
+        or list(op.attribs.get("axes", [])) != [1, 0]
+    ):
+        return None
+    src = op.inputs[0]
+    return src if _block_weight_of(src) is not None else None
+
+
+def _emit_block_weight_einsum(
+    g, node, name_to_tensor, inputs, expr: str, suffix: str = ""
+) -> NTensor:
+    """Multiply by an untouched block weight through `tract_core_einsum`.
+
+    tract runs block formats only as a constant operand whose last axis
+    is the reduced one (the `linear` layout): the einsum keeps the weight
+    as stored instead of the `transpose` / `unsqueeze` a `matmul` needs.
+    """
+    acc = TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]
+    return add_single_output_op(
+        g,
+        node,
+        name_to_tensor,
+        "tract_core_einsum",
+        inputs=list(inputs),
+        ensure_tuple=False,
+        force_consistent_inputs_shapes=False,
+        attrs={"expr": expr, "acc": acc, "output": ""},
+        output_tensor_name_suffix=suffix,
+    )
+
+
+def _einsum_letters(rank: int, skip: str) -> str:
+    """`rank` einsum subscripts that avoid the letters in `skip`."""
+    letters = [_ for _ in "abcdefghijlmopqrstuvwxyz" if _ not in skip]
+    return "".join(letters[:rank])
+
+
+def _parse_einsum_expr(expr: str, n_operands: int):
+    """Split `expr` into per operand subscripts and output subscripts."""
+    expr = expr.replace(" ", "")
+    if "->" in expr:
+        lhs, out = expr.split("->")
+    else:
+        lhs = expr
+        counts = {}
+        for letter in lhs.replace(",", "").replace(".", ""):
+            counts[letter] = counts.get(letter, 0) + 1
+        out = "".join(sorted(k for k, v in counts.items() if v == 1))
+    operands = lhs.split(",")
+    if len(operands) != n_operands:
+        return None, None
+    return operands, out
+
+
+def _einsum_block_weight_layout_ok(
+    expr: str, operand_index: int, n_operands: int
+) -> bool:
+    """True if operand `operand_index` is reduced along its last axis only.
+
+    That is the layout tract's block format kernels run: the weight is
+    `[..., K]` stored with blocks along `K`, `K` is summed with another
+    operand and every other weight axis reaches the output.
+    """
+    operands, out = _parse_einsum_expr(expr, n_operands)
+    if operands is None:
+        return False
+    subs = operands[operand_index]
+    if "." in subs or not subs:
+        return False
+    others = "".join(
+        sub for idx, sub in enumerate(operands) if idx != operand_index
+    )
+    reduced = subs[-1]
+    return (
+        reduced not in out
+        and reduced in others
+        and all(letter in out for letter in subs[:-1])
+    )
+
+
+# NNEF ops that read a block format variable as tract expects: the
+# weight operand of `linear`, the table of a gather, and an einsum
+# operand reduced along its last axis.
+_BLOCK_WEIGHT_CONSUMERS = {
+    "linear": (1,),
+    "gather": (0,),
+    "tract_core_gather": (0,),
+    "tract_core_einsum": None,
+}
+
+
+def _block_weight_use_ok(op: NOperation, ref: NTensor) -> bool:
+    if op.type not in _BLOCK_WEIGHT_CONSUMERS:
+        return False
+    inputs = op.inputs
+    if op.type == "tract_core_einsum":
+        operands = list(inputs[0] if isinstance(inputs[0], list) else inputs)
+        return all(
+            _einsum_block_weight_layout_ok(
+                op.attribs["expr"], idx, len(operands)
+            )
+            for idx, operand in enumerate(operands)
+            if operand is ref
+        )
+    allowed = _BLOCK_WEIGHT_CONSUMERS[op.type]
+    return all(idx in allowed for idx, inp in enumerate(inputs) if inp is ref)
+
+
+def finalize_block_weight_uses(g: NGraph):
+    """Drop bypassed transposes, then reject unsupported block weight uses.
+
+    Block formats only run where their blocks lie along the reduced axis:
+    any other NNEF use (`matmul`, `transpose`, a mismatched einsum, ...)
+    would only fail once tract loads the model, so fail the export here.
+    """
+    for op in list(g.operations):
+        if (
+            op.type == "transpose"
+            and _block_weight_of(op.inputs[0]) is not None
+            and not op.outputs[0].consumers
+            and op.outputs[0] not in g.outputs
+        ):
+            transposed = op.outputs[0]
+            g.remove_operation(op, unlink=True)
+            g.remove_tensor(transposed)
+    for tensor in g.tensors:
+        weight_type = _block_weight_of(tensor)
+        if weight_type is None:
+            continue
+        for op in tensor.consumers:
+            if not _block_weight_use_ok(op, tensor):
+                raise T2NErrorNotImplemented(
+                    f"{weight_type.FORMAT_NAME} weight `{tensor.name}` is "
+                    f"used by `{op.type}`: tract only multiplies block "
+                    "format weights stored as `[N, K]` and reduced along "
+                    "`K`. Use `F.linear(x, W)`, `x @ W.t()` or an einsum "
+                    "like `'...k,nk->...n'`."
+                )
+
+
 @OP_REGISTRY.register()
 @gates_quantized_matmul_weights
 def linear(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
@@ -823,6 +990,21 @@ def matmul(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
 
     a_is_v = a_rank < 2
     b_is_v = b_rank < 2
+
+    block_rhs = _block_weight_behind_transpose(b_ref) if b_rank == 2 else None
+    if block_rhs is not None and a_rank >= 2:
+        # `x @ W.t()`: the `linear` layout, keep W as stored
+        lead = _einsum_letters(a_rank - 1, "kn")
+        _emit_block_weight_einsum(
+            g, node, name_to_tensor, [a_ref, block_rhs], f"{lead}k,nk->{lead}n"
+        )
+        return ["tract_core"]
+    if a_rank == 2 and b_rank == 2 and _block_weight_of(a_ref) is not None:
+        # `W @ x`: W reduced along its last axis
+        _emit_block_weight_einsum(
+            g, node, name_to_tensor, [a_ref, b_ref], "nk,km->nm"
+        )
+        return ["tract_core"]
 
     if not (a_is_v or b_is_v):
         if (
@@ -1184,6 +1366,15 @@ def inner(g, node, name_to_tensor, op_helper, **kwargs):
         )
     a_ref = get_or_add_tensor_variable_in_nnef(g, a_node, name_to_tensor)
     b_ref = get_or_add_tensor_variable_in_nnef(g, b_node, name_to_tensor)
+    if (
+        _block_weight_of(a_ref) is not None
+        or _block_weight_of(b_ref) is not None
+    ):
+        # both operands reduced along their last axis: the `linear` layout
+        _emit_block_weight_einsum(
+            g, node, name_to_tensor, [a_ref, b_ref], "mk,nk->mn"
+        )
+        return ["tract_core"]
     op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "matmul",
@@ -1191,6 +1382,7 @@ def inner(g, node, name_to_tensor, op_helper, **kwargs):
         attrs={"transposeA": False, "transposeB": True},
         force_consistent_inputs_shapes=False,
     )
+    return []
 
 
 @OP_REGISTRY.register()
@@ -1345,6 +1537,34 @@ def chain_matmul(g, node, name_to_tensor, op_helper, **kwargs):
         )
 
 
+def _emit_addmm_block_weight(
+    g, node, name_to_tensor, inputs, beta, alpha
+) -> bool:
+    """`addmm(b, x, W.t())` with a block weight W: einsum then add.
+
+    Only the plain `b + x @ W.t()` form (what `F.linear` lowers to) is
+    rewritten. Return False to let the `addmm` fragment handle the rest.
+    """
+    bias_ref, x_ref, w_t_ref = inputs
+    if len(w_t_ref.shape) != 2 or len(x_ref.shape) != 2:
+        return False
+    weight_ref = _block_weight_behind_transpose(w_t_ref)
+    if weight_ref is None or beta != 1.0 or alpha != 1.0:
+        return False
+    product = _emit_block_weight_einsum(
+        g,
+        node,
+        name_to_tensor,
+        [x_ref, weight_ref],
+        "mk,nk->mn",
+        suffix="_mm",
+    )
+    add_single_output_op(
+        g, node, name_to_tensor, "add", inputs=[product, bias_ref]
+    )
+    return True
+
+
 @OP_REGISTRY.register(["baddbmm", "addmm", "bias_addmm"])
 @gates_quantized_matmul_weights
 def baddbmm(g, node, name_to_tensor, inference_target, **kwargs):
@@ -1364,6 +1584,10 @@ def baddbmm(g, node, name_to_tensor, inference_target, **kwargs):
         get_or_add_tensor_variable_in_nnef(g, _, name_to_tensor)
         for _ in [input_node, batch1_node, batch2_node]
     ]
+    if _emit_addmm_block_weight(
+        g, node, name_to_tensor, inputs, beta_node.data, alpha_node.data
+    ):
+        return ["tract_core"]
 
     new_inputs = []
     target_dtype = node.outputs[0].dtype
@@ -1561,6 +1785,11 @@ def mv(g, node, name_to_tensor, **kwargs):
 
     m_ref = get_or_add_tensor_variable_in_nnef(g, m_node, name_to_tensor)
     v_ref = get_or_add_tensor_variable_in_nnef(g, v_node, name_to_tensor)
+    if _block_weight_of(m_ref) is not None:
+        _emit_block_weight_einsum(
+            g, node, name_to_tensor, [m_ref, v_ref], "nk,k->n"
+        )
+        return ["tract_core"]
 
     v_unsq = _make_ntensor(
         g, name_to_tensor, f"{base}_mv_v", (k_dim, 1), np_dtype
@@ -1594,3 +1823,4 @@ def mv(g, node, name_to_tensor, **kwargs):
         inputs=mm_out,
         attrs={"axes": [1]},
     )
+    return []

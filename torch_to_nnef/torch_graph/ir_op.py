@@ -48,6 +48,7 @@ from torch_to_nnef.torch_graph.ir_module_tracer import TorchModuleTracer
 from torch_to_nnef.torch_graph.torch_const import (
     ATEN_ADD,
     ATEN_ADD_,
+    ATEN_ADDMM,
     ATEN_ALIAS,
     ATEN_ARANGE,
     ATEN_BADDMM,
@@ -143,6 +144,7 @@ class InputsAlignBetweenAtenAndTorch:
     def align_inputs(cls, kind: str, args, kwargs):
         map_align = {
             ATEN_ARANGE: cls.aten_arange,
+            ATEN_ADDMM: cls.aten_baddmm,
             ATEN_BADDMM: cls.aten_baddmm,
             ATEN_BARTLETT_WINDOW: cls.aten_window_constant,
             ATEN_CUMSUM: cls.aten_cumsum,
@@ -219,6 +221,9 @@ class InputsAlignBetweenAtenAndTorch:
 
     @staticmethod
     def aten_baddmm(args, kwargs):
+        # `beta` / `alpha` are keyword only in the aten schema
+        for name, value in zip(("beta", "alpha"), args[3:5], strict=False):
+            kwargs[name] = value
         args = list(args[:3])
         return args, kwargs
 

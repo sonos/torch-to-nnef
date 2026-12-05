@@ -3,6 +3,7 @@
 import hashlib
 import math
 import re
+import tarfile
 from functools import partial
 
 import pytest
@@ -1737,4 +1738,159 @@ def test_matmul_family_weights_reject_old_tract(
     ):
         export_model_to_nnef(
             model, (torch.randn(2, 8),), tmp_path / "mm.nnef.tgz", target
+        )
+
+
+class _BlockWeightUse(nn.Module):
+    """Use a quantized `weight` through `fn(x, weight)`."""
+
+    def __init__(self, weight, fn):
+        super().__init__()
+        self.fn = fn
+        self.weight = nn.Parameter(weight, requires_grad=False)
+
+    def forward(self, x):
+        return self.fn(x, self.weight)
+
+
+def _addmm(x, w, alpha=1.0):
+    return torch.addmm(torch.ones(w.shape[0]), x, w.t(), alpha=alpha)
+
+
+# (weight shape, input shape, fn): blocks along the weight's last axis,
+# which every case reduces
+BLOCK_WEIGHT_MATMUL_USES = [
+    pytest.param((32, 256), (2, 256), lambda x, w: x @ w.t(), id="matmul-wT"),
+    pytest.param(
+        (32, 256), (3, 2, 256), lambda x, w: x @ w.t(), id="matmul-3d-wT"
+    ),
+    pytest.param(
+        (32, 256), (2, 256), lambda x, w: torch.mm(x, w.t()), id="mm-wT"
+    ),
+    pytest.param((32, 256), (256, 2), lambda x, w: w @ x, id="matmul-w-x"),
+    pytest.param((32, 256), (256,), lambda x, w: torch.mv(w, x), id="mv"),
+    pytest.param(
+        (32, 256), (2, 256), lambda x, w: torch.inner(x, w), id="inner"
+    ),
+    pytest.param(
+        (32, 256), (2, 256), lambda x, w: torch.inner(w, x), id="inner-w-x"
+    ),
+    pytest.param((32, 256), (2, 256), _addmm, id="addmm-wT"),
+    pytest.param(
+        (32, 256),
+        (2, 256),
+        lambda x, w: torch.einsum("bk,nk->bn", x, w),
+        id="einsum",
+    ),
+]
+
+# blocks would have to be read across the reduced axis, or the weight
+# goes through an op tract can not run on block formats
+BLOCK_WEIGHT_UNSUPPORTED_USES = [
+    pytest.param((256, 256), (2, 256), lambda x, w: x @ w, id="matmul-w"),
+    pytest.param(
+        (256, 256),
+        (2, 256),
+        lambda x, w: torch.einsum("bk,kn->bn", x, w),
+        id="einsum-first-axis",
+    ),
+    pytest.param(
+        (32, 256),
+        (2, 256),
+        partial(_addmm, alpha=2.0),
+        id="addmm-scaled",
+    ),
+    pytest.param(
+        (32, 256),
+        (256,),
+        lambda x, w: torch.vdot(w[0], x),
+        id="vdot-row",
+    ),
+]
+
+
+def _graph_ops(archive_path):
+    with tarfile.open(archive_path) as archive:
+        graph = archive.extractfile("graph.nnef").read().decode()
+    return re.findall(r"=\s*([a-z_]+)\s*[\(<]", graph.split("{", 1)[1])
+
+
+@pytest.mark.parametrize(
+    "weight_shape,input_shape,fn", BLOCK_WEIGHT_MATMUL_USES
+)
+@pytest.mark.parametrize(
+    "registry_name,fp_to_qtensor,item_type", LINEAR_FORMATS
+)
+def test_block_weight_matmul_uses_export_as_einsum(
+    tmp_path,
+    registry_name,
+    fp_to_qtensor,
+    item_type,
+    weight_shape,
+    input_shape,
+    fn,
+):
+    model = _BlockWeightUse(fp_to_qtensor(torch.randn(*weight_shape)), fn)
+    target = tract_target(_matmul_min_tract_version(fp_to_qtensor))
+    target.check_io = False
+    archive_path = tmp_path / "model.nnef.tgz"
+    export_model_to_nnef(
+        model.eval(), (torch.randn(*input_shape),), archive_path, target
+    )
+    ops = _graph_ops(archive_path)
+    assert "tract_core_einsum" in ops, ops
+    assert not {"matmul", "transpose", "addmm"} & set(ops), ops
+
+
+@pytest.mark.parametrize(
+    "weight_shape,input_shape,fn", BLOCK_WEIGHT_UNSUPPORTED_USES
+)
+@pytest.mark.parametrize(
+    "registry_name,fp_to_qtensor,item_type", LINEAR_FORMATS
+)
+def test_block_weight_unsupported_uses_reject(
+    tmp_path,
+    registry_name,
+    fp_to_qtensor,
+    item_type,
+    weight_shape,
+    input_shape,
+    fn,
+):
+    model = _BlockWeightUse(fp_to_qtensor(torch.randn(*weight_shape)), fn)
+    target = tract_target(_matmul_min_tract_version(fp_to_qtensor))
+    target.check_io = False
+    with pytest.raises(
+        T2NErrorNotImplemented, match="tract only multiplies block format"
+    ):
+        export_model_to_nnef(
+            model.eval(),
+            (torch.randn(*input_shape),),
+            tmp_path / "model.nnef.tgz",
+            target,
+        )
+
+
+@pytest.mark.parametrize(
+    "weight_shape,input_shape,fn", BLOCK_WEIGHT_MATMUL_USES
+)
+@pytest.mark.parametrize(
+    "inference_target,registry_name,fp_to_qtensor,item_type",
+    LINEAR_TRACT_CASES,
+)
+def test_block_weight_matmul_uses_with_tract(
+    inference_target,
+    registry_name,
+    fp_to_qtensor,
+    item_type,
+    weight_shape,
+    input_shape,
+    fn,
+):
+    with torch.no_grad():
+        model = _BlockWeightUse(fp_to_qtensor(torch.randn(*weight_shape)), fn)
+        check_model_io_test(
+            model=model.eval(),
+            test_input=torch.randn(*input_shape),
+            inference_target=inference_target,
         )

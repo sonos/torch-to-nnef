@@ -286,6 +286,20 @@ with torch.no_grad():
     )
 ```
 
+### Multiplying by Q8_0, Q4_K, Q5_K, Q6_K or IQ2_S weights
+
+These formats store blocks along the last axis of the weight, and tract only
+multiplies them along that axis. Store the weight as `[N, K]` and reduce `K`:
+
+- `F.linear(x, W)`, `x @ W.t()`, `torch.mm(x, W.t())` and
+  `torch.addmm(b, x, W.t())` (default `alpha` and `beta`)
+- `W @ x`, `torch.mv(W, v)` and `torch.inner(x, W)`
+- an einsum that reduces the weight's last axis, like `'...k,nk->...n'`
+
+torch-to-nnef exports these as `linear` or `tract_core_einsum` on the weight as
+stored. Any other use of the weight (`x @ W`, an einsum reducing another axis,
+`bilinear`, `baddbmm`, slicing it, ...) is rejected at export.
+
 ### Q8_0 for embeddings and Linear weights
 
 tract (>= 0.23.10) can also load GGML `Q8_0` weights: each group of 32 elements
