@@ -1,3 +1,5 @@
+import functools
+import inspect
 import typing as T
 
 import numpy as np
@@ -20,6 +22,9 @@ from torch_to_nnef.op.helper import (
     get_or_add_tensor_variable_in_nnef,
     weight_bias_and_output_tensor,
 )
+from torch_to_nnef.tensor import OpaqueTensorRef
+from torch_to_nnef.tensor.offload import OffloadedTensor
+from torch_to_nnef.tensor.quant.qtract import QTensorTractDat
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
 from torch_to_nnef.utils import LOGGER
 
@@ -529,7 +534,56 @@ def conv_tbc(
     )
 
 
+def _check_matmul_weight_support(weight_data, inference_target):
+    """Reject tract formats whose matmul kernels the target predates."""
+    if not isinstance(inference_target, TractNNEF):
+        return
+    if isinstance(weight_data, OpaqueTensorRef):
+        weight_data = weight_data.opaque_tensor
+    weight_type = type(weight_data)
+    if isinstance(weight_data, OffloadedTensor):
+        weight_type = weight_data.offloaded_tensor_type
+    if issubclass(weight_type, QTensorTractDat):
+        weight_type.check_matmul_weight_support(inference_target)
+
+
+def _check_matmul_operands_support(node, inference_target):
+    """Check every constant operand of a matmul-family node (lists too)."""
+    stack = list(node.inputs)
+    while stack:
+        inp = stack.pop()
+        data = getattr(inp, "data", None)
+        if isinstance(data, (list, tuple)):
+            stack.extend(_ for _ in data if hasattr(_, "data"))
+            continue
+        _check_matmul_weight_support(data, inference_target)
+
+
+def gates_quantized_matmul_weights(handler):
+    """Run `_check_matmul_operands_support` before a matmul-family handler.
+
+    Block formats tract first read for gathering only got their matmul
+    kernels later: whichever op multiplies the weight (`linear`, `matmul`,
+    `einsum`, `addmm`, ...) must reject an older target at export time,
+    not leave tract to fail at load.
+    """
+    signature = inspect.signature(handler)
+
+    @functools.wraps(handler)
+    def wrapper(*args, **kwargs):
+        bound = signature.bind_partial(*args, **kwargs).arguments
+        extra = bound.get("kwargs", {})
+        node = bound.get("node", extra.get("node"))
+        target = bound.get("inference_target", extra.get("inference_target"))
+        if node is not None:
+            _check_matmul_operands_support(node, target)
+        return handler(*args, **kwargs)
+
+    return wrapper
+
+
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def linear(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     """Map PyTorch: 'aten:linear' to NNEF."""
     (
@@ -652,6 +706,7 @@ def linear(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def einsum(g, node, name_to_tensor, inference_target, **kwargs):
     """Map PyTorch: 'aten:einsum' to NNEF."""
     if not isinstance(inference_target, TractNNEF):
@@ -736,6 +791,7 @@ def _cast_attention_qk_operand_to_f32(g, src: NTensor, name: str) -> NTensor:
 @OP_REGISTRY.register(
     torch_op_ids=["matmul", "bmm", "mm"]
 )  # since NNEF matmul does not care about rank
+@gates_quantized_matmul_weights
 # pylint: disable-next=inconsistent-return-statements
 def matmul(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:matmul', 'aten:bmm', 'aten:mm' to NNEF.
@@ -1102,6 +1158,7 @@ def kron(g, node, name_to_tensor, op_helper, **kwargs):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def inner(g, node, name_to_tensor, op_helper, **kwargs):
     """Map `aten::inner(input, other)` to NNEF.
 
@@ -1137,6 +1194,7 @@ def inner(g, node, name_to_tensor, op_helper, **kwargs):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def vdot(g, node, name_to_tensor, op_helper, **kwargs):
     """Map `aten::vdot(a, b)` to NNEF.
 
@@ -1174,6 +1232,7 @@ def vdot(g, node, name_to_tensor, op_helper, **kwargs):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def bilinear(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
     """Map `aten::bilinear(input1, input2, weight, bias)` to NNEF.
 
@@ -1244,6 +1303,7 @@ def bilinear(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def chain_matmul(g, node, name_to_tensor, op_helper, **kwargs):
     """Map `aten::chain_matmul(matrices)` to a chain of `matmul` ops.
 
@@ -1286,6 +1346,7 @@ def chain_matmul(g, node, name_to_tensor, op_helper, **kwargs):
 
 
 @OP_REGISTRY.register(["baddbmm", "addmm", "bias_addmm"])
+@gates_quantized_matmul_weights
 def baddbmm(g, node, name_to_tensor, inference_target, **kwargs):
     """Map PyTorch: 'aten:baddbmm', 'aten:addmm', 'aten:bias_addmm'.
 
@@ -1387,6 +1448,7 @@ def _emit_fused_matmul(g, node, name_to_tensor, inference_target, fragment):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def addbmm(g, node, name_to_tensor, inference_target, **kwargs):
     """aten::addbmm -> `beta*self + alpha*sum_b(bmm(b1, b2))`."""
     return _emit_fused_matmul(
@@ -1395,6 +1457,7 @@ def addbmm(g, node, name_to_tensor, inference_target, **kwargs):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def addmv(g, node, name_to_tensor, inference_target, **kwargs):
     """aten::addmv -> `beta*self + alpha*(mat @ vec)`."""
     return _emit_fused_matmul(
@@ -1421,6 +1484,7 @@ def _make_ntensor(g, name_to_tensor, name: str, shape, np_dtype):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def dot(g, node, name_to_tensor, **kwargs):
     """Map PyTorch: 'aten:dot' to NNEF.
 
@@ -1481,6 +1545,7 @@ def dot(g, node, name_to_tensor, **kwargs):
 
 
 @OP_REGISTRY.register()
+@gates_quantized_matmul_weights
 def mv(g, node, name_to_tensor, **kwargs):
     """Map PyTorch: 'aten:mv' to NNEF.
 

@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import re
 from functools import partial
 
 import pytest
@@ -20,7 +21,9 @@ from torch_to_nnef.compress import (
 from torch_to_nnef.exceptions import (
     T2NErrorImpossibleQuantization,
     T2NErrorMisuse,
+    T2NErrorNotImplemented,
 )
+from torch_to_nnef.export import export_model_to_nnef
 from torch_to_nnef.inference_target.tract import TractNNEF
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.tensor.offload import OffloadedTensor
@@ -52,12 +55,14 @@ from torch_to_nnef.tensor.quant.qtract_ggml import (
 
 from .test_qtensor import check_tensor_in_nnef_archive
 from .utils import (
+    TRACT_INFERENCES_TO_TESTS_APPROX,
     TRACT_INFERENCES_TO_TESTS_EXACT,
     check_model_io_test,
     check_offload_state_write,
     check_rejects_old_tract,
     skipif_limited_offload_support,
     skipif_unsupported_qtensor,
+    skipif_unsupported_tensor_updater,
     tract_target,
     tract_versions_just_at_or_above,
     tract_versions_just_below,
@@ -538,14 +543,14 @@ def test_compress_min_max_q8_0_embeddings_only_quantize_embeddings():
     assert isinstance(model[0].weight, QTensorTractQ8_0)
     assert not isinstance(model[1].weight, QTensor)
 
-    # weight shared with a Linear must stay float (no tract Q8_0 matmul)
+    # weight shared with a Linear that is not requested stays float
     registry["min_max_q8_0_embeddings"](tied)
     assert not isinstance(tied[0].weight, QTensor)
 
     with pytest.raises(T2NErrorMisuse):
         quantize_weights_min_max_Q8_0(
             nn.Sequential(nn.Embedding(10, 64), nn.Linear(64, 32)),
-            to_quantize_module_classes=(nn.Linear, nn.Embedding),
+            to_quantize_module_classes=(nn.Conv1d,),
         )
 
 
@@ -864,14 +869,14 @@ def test_compress_ggml_q4_k_embeddings_only_quantize_embeddings():
     assert isinstance(model[0].weight, QTensorTractQ4_K)
     assert not isinstance(model[1].weight, QTensor)
 
-    # weight shared with a Linear must stay float (no tract Q4_K matmul)
+    # weight shared with a Linear that is not requested stays float
     registry["ggml_q4_k_embeddings"](tied)
     assert not isinstance(tied[0].weight, QTensor)
 
     with pytest.raises(T2NErrorMisuse):
         quantize_weights_ggml_Q4_K(
             nn.Sequential(nn.Embedding(10, 256), nn.Linear(256, 32)),
-            to_quantize_module_classes=(nn.Linear, nn.Embedding),
+            to_quantize_module_classes=(nn.Conv1d,),
         )
     with pytest.raises(T2NErrorMisuse, match="percentile"):
         quantize_weights_ggml_Q4_K(
@@ -1046,14 +1051,14 @@ def test_compress_ggml_q5_k_embeddings_only_quantize_embeddings():
     assert isinstance(model[0].weight, QTensorTractQ5_K)
     assert not isinstance(model[1].weight, QTensor)
 
-    # weight shared with a Linear must stay float (no tract Q5_K matmul)
+    # weight shared with a Linear that is not requested stays float
     registry["ggml_q5_k_embeddings"](tied)
     assert not isinstance(tied[0].weight, QTensor)
 
     with pytest.raises(T2NErrorMisuse):
         quantize_weights_ggml_Q5_K(
             nn.Sequential(nn.Embedding(10, 256), nn.Linear(256, 32)),
-            to_quantize_module_classes=(nn.Linear, nn.Embedding),
+            to_quantize_module_classes=(nn.Conv1d,),
         )
     with pytest.raises(T2NErrorMisuse, match="percentile"):
         quantize_weights_ggml_Q5_K(
@@ -1246,14 +1251,14 @@ def test_compress_ggml_q6_k_embeddings_only_quantize_embeddings():
     assert isinstance(model[0].weight, QTensorTractQ6_K)
     assert not isinstance(model[1].weight, QTensor)
 
-    # weight shared with a Linear must stay float (no tract Q6_K matmul)
+    # weight shared with a Linear that is not requested stays float
     registry["ggml_q6_k_embeddings"](tied)
     assert not isinstance(tied[0].weight, QTensor)
 
     with pytest.raises(T2NErrorMisuse):
         quantize_weights_ggml_Q6_K(
             nn.Sequential(nn.Embedding(10, 256), nn.Linear(256, 32)),
-            to_quantize_module_classes=(nn.Linear, nn.Embedding),
+            to_quantize_module_classes=(nn.Conv1d,),
         )
     with pytest.raises(T2NErrorMisuse, match="percentile"):
         quantize_weights_ggml_Q6_K(
@@ -1561,16 +1566,175 @@ def test_compress_ggml_iq2_s_embeddings_only_quantize_embeddings():
     assert isinstance(model[0].weight, QTensorTractIQ2_S)
     assert not isinstance(model[1].weight, QTensor)
 
-    # weight shared with a Linear must stay float (no tract IQ2_S matmul)
+    # weight shared with a Linear that is not requested stays float
     registry["ggml_iq2_s_embeddings"](tied)
     assert not isinstance(tied[0].weight, QTensor)
 
     with pytest.raises(T2NErrorMisuse):
         quantize_weights_ggml_IQ2_S(
             nn.Sequential(nn.Embedding(10, 256), nn.Linear(256, 32)),
-            to_quantize_module_classes=(nn.Linear, nn.Embedding),
+            to_quantize_module_classes=(nn.Conv1d,),
         )
     with pytest.raises(T2NErrorMisuse, match="percentile"):
         quantize_weights_ggml_IQ2_S(
             nn.Sequential(nn.Embedding(10, 256)), percentile=0.99
+        )
+
+
+# Linear weights ###########################################################
+
+LINEAR_FORMATS = [
+    pytest.param(
+        "min_max_q8_0",
+        fp_to_tract_q8_0_with_min_max_calibration,
+        DatBinHeader.TractCustomTypes.Q80,
+        id="Q8_0",
+    ),
+    pytest.param(
+        "ggml_q4_k",
+        fp_to_tract_q4_k,
+        DatBinHeader.TractCustomTypes.Q4K,
+        id="Q4_K",
+    ),
+    pytest.param(
+        "ggml_q5_k",
+        fp_to_tract_q5_k,
+        DatBinHeader.TractCustomTypes.Q5K,
+        id="Q5_K",
+    ),
+    pytest.param(
+        "ggml_q6_k",
+        fp_to_tract_q6_k,
+        DatBinHeader.TractCustomTypes.Q6K,
+        id="Q6_K",
+    ),
+    pytest.param(
+        "ggml_iq2_s",
+        fp_to_tract_iq2_s,
+        DatBinHeader.TractCustomTypes.IQ2S,
+        id="IQ2_S",
+    ),
+]
+
+
+@skipif_unsupported_tensor_updater  # tied weights
+@pytest.mark.parametrize(
+    "registry_name,fp_to_qtensor,item_type", LINEAR_FORMATS
+)
+def test_compress_linear_registry_entries(
+    registry_name, fp_to_qtensor, item_type
+):
+    registry = dynamic_load_registry(DEFAULT_COMPRESSION_REGISTRY)
+    qtensor_cls = type(fp_to_qtensor(torch.randn(1, 256)))
+
+    model = nn.Sequential(nn.Embedding(10, 256), nn.Linear(256, 32))
+    registry[registry_name](model)
+    assert not isinstance(model[0].weight, QTensor)
+    assert isinstance(model[1].weight, qtensor_cls)
+
+    tied = nn.Sequential(nn.Embedding(10, 256), nn.Linear(256, 10, bias=False))
+    tied[1].weight = tied[0].weight
+    registry[f"{registry_name}_with_embeddings"](tied)
+    assert isinstance(tied[0].weight, qtensor_cls)
+    assert tied[1].weight is tied[0].weight
+
+
+def _matmul_min_tract_version(fp_to_qtensor) -> str:
+    """Matmul gate of the QTensor class `fp_to_qtensor` builds."""
+    return type(fp_to_qtensor(torch.zeros(1, 256))).MATMUL_MIN_TRACT_VERSION
+
+
+# each format checked against its own matmul gate
+LINEAR_TRACT_CASES = [
+    pytest.param(target, *case.values, id=f"{target}-{case.id}")
+    for case in LINEAR_FORMATS
+    for target in TRACT_INFERENCES_TO_TESTS_APPROX
+    if target.version >= _matmul_min_tract_version(case.values[1])
+]
+LINEAR_OLD_TRACT_CASES = [
+    pytest.param(*case.values, version, id=f"{case.id}-{version}")
+    for case in LINEAR_FORMATS
+    for version in tract_versions_just_below(
+        _matmul_min_tract_version(case.values[1])
+    )
+]
+
+
+@pytest.mark.parametrize(
+    "inference_target,registry_name,fp_to_qtensor,item_type",
+    LINEAR_TRACT_CASES,
+)
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_quantize_with_tract_linear(
+    inference_target, registry_name, fp_to_qtensor, item_type, tokens
+):
+    with torch.no_grad():
+        model = nn.Linear(512, 16).eval()
+        model.weight = nn.Parameter(
+            fp_to_qtensor(torch.randn(16, 512)), requires_grad=False
+        )
+        check_model_io_test(
+            model=model,
+            test_input=torch.randn(tokens, 512),
+            inference_target=inference_target,
+            callback_post_export=partial(
+                check_tensor_in_nnef_archive,
+                labels={"weight": {"dtype": item_type}},
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    "registry_name,fp_to_qtensor,item_type,version", LINEAR_OLD_TRACT_CASES
+)
+def test_linear_weights_reject_old_tract(
+    tmp_path, registry_name, fp_to_qtensor, item_type, version
+):
+    model = nn.Linear(256, 8).eval()
+    model.weight = nn.Parameter(
+        fp_to_qtensor(torch.randn(8, 256)), requires_grad=False
+    )
+    target = tract_target(version)
+    target.check_io = False
+    with pytest.raises(
+        T2NErrorNotImplemented,
+        match="matmul weights require tract >= "
+        + re.escape(_matmul_min_tract_version(fp_to_qtensor)),
+    ):
+        export_model_to_nnef(
+            model, (torch.randn(2, 256),), tmp_path / "linear.nnef.tgz", target
+        )
+
+
+class _QuantizedRhs(nn.Module):
+    """Multiply by a quantized weight without `aten::linear`."""
+
+    def __init__(self, weight, kind):
+        super().__init__()
+        self.kind = kind
+        self.weight = nn.Parameter(weight, requires_grad=False)
+
+    def forward(self, x):
+        if self.kind == "matmul":
+            return torch.matmul(x, self.weight)
+        return torch.einsum("bi,ij->bj", x, self.weight)
+
+
+@pytest.mark.parametrize("kind", ["matmul", "einsum"])
+@pytest.mark.parametrize(
+    "registry_name,fp_to_qtensor,item_type,version", LINEAR_OLD_TRACT_CASES
+)
+def test_matmul_family_weights_reject_old_tract(
+    tmp_path, registry_name, fp_to_qtensor, item_type, version, kind
+):
+    model = _QuantizedRhs(fp_to_qtensor(torch.randn(8, 256)), kind).eval()
+    target = tract_target(version)
+    target.check_io = False
+    with pytest.raises(
+        T2NErrorNotImplemented,
+        match="matmul weights require tract >= "
+        + re.escape(_matmul_min_tract_version(fp_to_qtensor)),
+    ):
+        export_model_to_nnef(
+            model, (torch.randn(2, 8),), tmp_path / "mm.nnef.tgz", target
         )

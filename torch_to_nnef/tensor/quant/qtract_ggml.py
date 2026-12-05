@@ -12,8 +12,9 @@ quantizers built without floating point contraction (`-ffp-contract=off`;
 compilers fusing multiply adds give slightly different bytes).
 
 Warning:
-    tract (<= 0.23.10) has no matmul or convolution kernel for these formats:
-    only embedding/gathering operations are supported.
+    tract has no convolution kernel for these formats. tract (<= 0.23.11)
+    only supports them in embedding/gathering operations, matmul weights
+    need tract >= 0.23.12.
 
 """
 
@@ -327,8 +328,9 @@ class QTensorTractQ8_0(QTensorTractScalePerGroupF16):  # noqa: N801
     provide their scales with a `QScaleQ8_0`.
 
     Warning:
-        tract (<= 0.23.10) only supports Q8_0 weights in embedding/gathering
-        operations: there is no matmul or convolution kernel for it yet.
+        tract has no convolution kernel for Q8_0. Matmul weights require
+        tract >= 0.23.12, older tract only supports Q8_0 weights in
+        embedding/gathering operations.
         Export requires tract >= 0.23.10; older targets warn and are rejected.
 
     """
@@ -343,6 +345,7 @@ class QTensorTractQ8_0(QTensorTractScalePerGroupF16):  # noqa: N801
     QSCHEME_CLS = QScaleQ8_0
     MIN_TRACT_VERSION = "0.23.10"
     VERSION_GATE_NOTE = "Older tract reads item type 0x3080 as Q8_1."
+    MATMUL_MIN_TRACT_VERSION = "0.23.12"
 
     @classmethod
     def _item_type(cls, inference_target):
@@ -574,6 +577,7 @@ class QTensorTractGGMLK(QTensorTractBlockQuant):
 
     BLOCK_LEN = QK_K
     MIN_TRACT_VERSION: T.Optional[str] = "0.23.10"
+    MATMUL_MIN_TRACT_VERSION: T.Optional[str] = "0.23.12"
     ITEM_TYPE: DatBinHeader.TractCustomTypes
     QSCHEME_CLS: T.Type[QScaleGGMLK]
 
@@ -812,9 +816,9 @@ class QTensorTractQ4_K(QTensorTractGGMLKMin):  # noqa: N801
     matrix), dequantization matches tract bit exactly.
 
     Warning:
-        tract (<= 0.23.10) only supports Q4_K weights in
-        embedding/gathering operations: there is no matmul or convolution
-        kernel for it yet.
+        tract has no convolution kernel for Q4_K. Matmul weights require
+        tract >= 0.23.12, older tract only supports Q4_K weights in
+        embedding/gathering operations.
 
     """
 
@@ -864,9 +868,9 @@ class QTensorTractQ5_K(QTensorTractGGMLKMin):  # noqa: N801
     matrix), dequantization matches tract bit exactly.
 
     Warning:
-        tract (<= 0.23.10) only supports Q5_K weights in
-        embedding/gathering operations: there is no matmul or convolution
-        kernel for it yet.
+        tract has no convolution kernel for Q5_K. Matmul weights require
+        tract >= 0.23.12, older tract only supports Q5_K weights in
+        embedding/gathering operations.
 
     """
 
@@ -1078,9 +1082,9 @@ class QTensorTractQ6_K(QTensorTractGGMLK):  # noqa: N801
     matrix), dequantization matches tract bit exactly.
 
     Warning:
-        tract (<= 0.23.10) only supports Q6_K weights in
-        embedding/gathering operations: there is no matmul or convolution
-        kernel for it yet.
+        tract has no convolution kernel for Q6_K. Matmul weights require
+        tract >= 0.23.12, older tract only supports Q6_K weights in
+        embedding/gathering operations.
 
     """
 
@@ -1536,9 +1540,9 @@ class QTensorTractIQ2_S(QTensorTractGGMLK):  # noqa: N801
     matches tract bit exactly.
 
     Warning:
-        tract (<= 0.23.10) only supports IQ2_S weights in
-        embedding/gathering operations: there is no matmul or convolution
-        kernel for it yet.
+        tract has no convolution kernel for IQ2_S. Matmul weights require
+        tract >= 0.23.12, older tract only supports IQ2_S weights in
+        embedding/gathering operations.
 
     """
 

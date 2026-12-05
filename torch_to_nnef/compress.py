@@ -23,6 +23,11 @@ from torch_to_nnef.op.custom_extractors.moe import (
 )
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.quant import (
+    QTensorTractIQ2_S,
+    QTensorTractQ4_K,
+    QTensorTractQ5_K,
+    QTensorTractQ6_K,
+    QTensorTractQ8_0,
     fp_to_tract_iq2_s,
     fp_to_tract_q4_0_with_min_max_calibration,
     fp_to_tract_q4_k,
@@ -211,15 +216,25 @@ def quantize_weights_min_max_Q4_0_with_experts(  # noqa: N802
     return model
 
 
-def _quantize_embeddings(
-    model: nn.Module, q_fn, suffix_name: str, format_name: str, **kwargs
+def _quantize_restricted(
+    model: nn.Module,
+    q_fn,
+    suffix_name: str,
+    format_name: str,
+    supported_module_classes: T.Tuple[T.Type[nn.Module], ...],
+    **kwargs,
 ):
+    """Quantize `nn.Embedding` by default, any supported class on request."""
     to_quantize_module_classes = kwargs.get(
         "to_quantize_module_classes", (nn.Embedding,)
     )
-    if not all(issubclass(c, nn.Embedding) for c in to_quantize_module_classes):
+    if not all(
+        issubclass(c, supported_module_classes)
+        for c in to_quantize_module_classes
+    ):
+        supported = ", ".join(c.__name__ for c in supported_module_classes)
         raise T2NErrorMisuse(
-            f"tract only supports {format_name} on embeddings, "
+            f"tract only supports {format_name} on {supported}, "
             f"but requested: {to_quantize_module_classes}"
         )
     return _quantize_weights_min_max(
@@ -233,11 +248,12 @@ def quantize_weights_min_max_Q8_1(model: nn.Module, **kwargs):  # noqa: N802
     tract only supports Q8_1 weights for embedding/gathering operations
     so only `nn.Embedding` (or subclasses) can be quantized.
     """
-    return _quantize_embeddings(
+    return _quantize_restricted(
         model,
         fp_to_tract_q8_1_with_min_max_calibration,
         "q81_min_max",
         "Q8_1",
+        (nn.Embedding,),
         **kwargs,
     )
 
@@ -245,28 +261,36 @@ def quantize_weights_min_max_Q8_1(model: nn.Module, **kwargs):  # noqa: N802
 def quantize_weights_min_max_Q8_0(model: nn.Module, **kwargs):  # noqa: N802
     """Example of quantization function for a model to Q8_0.
 
-    tract only supports Q8_0 weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
-    Requires tract >= 0.23.10.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings(
+    return _quantize_restricted(
         model,
         fp_to_tract_q8_0_with_min_max_calibration,
         "q80_min_max",
         "Q8_0",
+        (nn.Linear, nn.Embedding),
         **kwargs,
     )
 
 
-def _quantize_embeddings_ggml(
+def _quantize_ggml(
     model: nn.Module, q_fn, suffix_name: str, format_name: str, **kwargs
 ):
-    """Quantize embeddings with a ggml reference quantizer (no calibration)."""
+    """Quantize with a ggml reference quantizer (no calibration)."""
     if "percentile" in kwargs:
         raise T2NErrorMisuse(
             f"the ggml {format_name} quantizer has no percentile calibration"
         )
-    return _quantize_embeddings(model, q_fn, suffix_name, format_name, **kwargs)
+    return _quantize_restricted(
+        model,
+        q_fn,
+        suffix_name,
+        format_name,
+        (nn.Linear, nn.Embedding),
+        **kwargs,
+    )
 
 
 def quantize_weights_ggml_Q4_K(model: nn.Module, **kwargs):  # noqa: N802
@@ -274,12 +298,11 @@ def quantize_weights_ggml_Q4_K(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (`make_qkx2_quants` search per
     sub-block, no importance matrix).
-    tract only supports Q4_K weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
-        model, fp_to_tract_q4_k, "q4k_ggml", "Q4_K", **kwargs
-    )
+    return _quantize_ggml(model, fp_to_tract_q4_k, "q4k_ggml", "Q4_K", **kwargs)
 
 
 def quantize_weights_ggml_Q5_K(model: nn.Module, **kwargs):  # noqa: N802
@@ -287,12 +310,11 @@ def quantize_weights_ggml_Q5_K(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (`make_qkx2_quants` search per
     sub-block, no importance matrix).
-    tract only supports Q5_K weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
-        model, fp_to_tract_q5_k, "q5k_ggml", "Q5_K", **kwargs
-    )
+    return _quantize_ggml(model, fp_to_tract_q5_k, "q5k_ggml", "Q5_K", **kwargs)
 
 
 def quantize_weights_ggml_Q6_K(model: nn.Module, **kwargs):  # noqa: N802
@@ -300,12 +322,11 @@ def quantize_weights_ggml_Q6_K(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (`make_qx_quants` search per
     sub-block, no importance matrix).
-    tract only supports Q6_K weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
-        model, fp_to_tract_q6_k, "q6k_ggml", "Q6_K", **kwargs
-    )
+    return _quantize_ggml(model, fp_to_tract_q6_k, "q6k_ggml", "Q6_K", **kwargs)
 
 
 def quantize_weights_ggml_IQ2_S(model: nn.Module, **kwargs):  # noqa: N802
@@ -313,10 +334,11 @@ def quantize_weights_ggml_IQ2_S(model: nn.Module, **kwargs):  # noqa: N802
 
     Uses the ggml reference quantizer (grid nearest neighbour search with
     a weighted scale fit, no importance matrix).
-    tract only supports IQ2_S weights for embedding/gathering operations
-    so only `nn.Embedding` (or subclasses) can be quantized.
+    Quantizes `nn.Embedding` weights by default. `nn.Linear` weights can
+    be added with `to_quantize_module_classes`: exporting them requires
+    tract >= 0.23.12, embeddings alone tract >= 0.23.10.
     """
-    return _quantize_embeddings_ggml(
+    return _quantize_ggml(
         model, fp_to_tract_iq2_s, "iq2s_ggml", "IQ2_S", **kwargs
     )
 
@@ -380,3 +402,35 @@ DEFAULT_COMPRESSION = {
     "ggml_q6_k_embeddings": quantize_weights_ggml_Q6_K,
     "ggml_iq2_s_embeddings": quantize_weights_ggml_IQ2_S,
 }
+
+
+def compression_min_tract_version(fn: T.Callable) -> T.Optional[str]:
+    """Oldest tract able to run a `DEFAULT_COMPRESSION` entry, if any."""
+    return getattr(fn, "min_tract_version", None)
+
+
+def _linear_compression_entries() -> T.Dict[str, T.Callable]:
+    """`<format>` (Linear only) and `<format>_with_embeddings` entries.
+
+    Each entry carries `min_tract_version`: the matmul kernels of these
+    formats only exist from that tract release on.
+    """
+    entries: T.Dict[str, T.Callable] = {}
+    for name, (fn, qtensor_cls) in {
+        "min_max_q8_0": (quantize_weights_min_max_Q8_0, QTensorTractQ8_0),
+        "ggml_q4_k": (quantize_weights_ggml_Q4_K, QTensorTractQ4_K),
+        "ggml_q5_k": (quantize_weights_ggml_Q5_K, QTensorTractQ5_K),
+        "ggml_q6_k": (quantize_weights_ggml_Q6_K, QTensorTractQ6_K),
+        "ggml_iq2_s": (quantize_weights_ggml_IQ2_S, QTensorTractIQ2_S),
+    }.items():
+        for entry_name, classes in (
+            (name, (nn.Linear,)),
+            (f"{name}_with_embeddings", (nn.Linear, nn.Embedding)),
+        ):
+            entry = partial(fn, to_quantize_module_classes=classes)
+            entry.min_tract_version = qtensor_cls.MATMUL_MIN_TRACT_VERSION
+            entries[entry_name] = entry
+    return entries
+
+
+DEFAULT_COMPRESSION.update(_linear_compression_entries())
