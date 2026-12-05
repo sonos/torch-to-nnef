@@ -554,15 +554,23 @@ def _binary_arith_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="div-rounding-xfail",
-            aten_ops=("div",),
-            sample_st=_div_rounding_sample_st(),
-            tolerance=TractCheckTolerance.VERY,
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([107.0]), torch.tensor([107.0])),
+                    module=BinaryPrimitive(
+                        partial(torch.div, rounding_mode="floor")
+                    ),
+                ),
+            ),
             xfail_reason=(
                 "div with rounding_mode='trunc'/'floor' (a) returns int64 "
                 "instead of float32 and (b) gives 0 for div(x, x) when x>0 "
                 "(off-by-one near integer quotients). See "
                 "_div_rounding_sample_st docstring for repro."
             ),
+            aten_ops=("div",),
+            sample_st=_div_rounding_sample_st(),
+            tolerance=TractCheckTolerance.VERY,
         ),
         OpSpec(
             name="pow",
@@ -622,18 +630,24 @@ def _binary_arith_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="floor_divide-xfail",
-            aten_ops=("floor_divide",),
-            sample_st=_binary_broadcast_sample_st(
-                torch.floor_divide,
-                domain=_BINARY_DIV_NUM_DOMAIN,
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([107.0]), torch.tensor([107.0])),
+                    module=BinaryPrimitive(torch.floor_divide),
+                ),
             ),
-            tolerance=TractCheckTolerance.VERY,
             xfail_reason=(
                 "Same tract upstream precision bug as div-rounding-xfail: "
                 "tract's div(x, x) returns ~0.99999994 instead of 1.0, so "
                 "floor(div(107, 107)) = 0 instead of 1. Fix is upstream in "
                 "tract's f32 division algorithm."
             ),
+            aten_ops=("floor_divide",),
+            sample_st=_binary_broadcast_sample_st(
+                torch.floor_divide,
+                domain=_BINARY_DIV_NUM_DOMAIN,
+            ),
+            tolerance=TractCheckTolerance.VERY,
         ),
         OpSpec(
             # remainder is implemented as `a - floor(a/b) * b` (see
@@ -644,28 +658,39 @@ def _binary_arith_specs() -> T.List[OpSpec]:
             # That makes `floor(div(x, x)) = 0` instead of 1, and
             # `remainder(x, x) = x` instead of 0.
             name="remainder-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([205.375]), torch.tensor([205.375])),
+                    module=BinaryPrimitive(torch.remainder),
+                ),
+            ),
+            xfail_reason=(
+                "Same tract upstream div precision bug propagates through the "
+                "remainder fragment `a - floor(a/b) * b`: remainder(205.375, "
+                "205.375) returns 205.375 in tract vs 0 in PyTorch."
+            ),
             aten_ops=("remainder",),
             sample_st=_div_like_sample_st(torch.remainder),
             tolerance=TractCheckTolerance.VERY,
-            xfail_reason=(
-                "Same tract upstream div precision bug propagates through "
-                "the remainder fragment `a - floor(a/b) * b`: "
-                "remainder(205.375, 205.375) returns 205.375 in tract vs "
-                "0 in PyTorch."
-            ),
         ),
         OpSpec(
             # fmod is implemented as `a - trunc(a/b) * b` (see
             # `torch_to_nnef/op/fragment/fmod.nnef`). Same upstream
             # tract div bug as remainder.
             name="fmod-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([205.375]), torch.tensor([205.375])),
+                    module=BinaryPrimitive(torch.fmod),
+                ),
+            ),
+            xfail_reason=(
+                "Same tract upstream div precision bug propagates through the "
+                "fmod fragment `a - trunc(a/b) * b`."
+            ),
             aten_ops=("fmod",),
             sample_st=_div_like_sample_st(torch.fmod),
             tolerance=TractCheckTolerance.VERY,
-            xfail_reason=(
-                "Same tract upstream div precision bug propagates through "
-                "the fmod fragment `a - trunc(a/b) * b`."
-            ),
         ),
     ]
 
@@ -1264,12 +1289,14 @@ def _recent_elementwise_specs() -> T.List[OpSpec]:
             # Bool comparator is exact; the divergence with torch is
             # `signbit(-0.0)` which the NNEF `x < 0` lowering can't see
             # (documented in `torch_to_nnef/op/aten/math.py:signbit`).
-            # Hypothesis hits -0.0 reliably under a finite-zero-spanning
-            # domain (NumPy's signed-zero is emitted as part of the
-            # f32 float pool), so the spec stays xfail until the
-            # generator filters them out or the fragment learns the
-            # IEEE-754 sign bit.
+            # Pin -0.0 explicitly: a short generated sweep can miss it.
             name="signbit-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([-0.0]),),
+                    module=UnaryPrimitive(torch.signbit),
+                ),
+            ),
             aten_ops=("signbit",),
             sample_st=_unary_sample_st(
                 torch.signbit, domain=_UNARY_FINITE_DOMAIN
@@ -1355,6 +1382,12 @@ def _recent_elementwise_specs() -> T.List[OpSpec]:
             # returns False; we don't pass equal_nan so the default path
             # is exercised.
             name="isclose-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([0.0]), torch.tensor([float("inf")])),
+                    module=BinaryPrimitive(torch.isclose),
+                ),
+            ),
             aten_ops=("isclose",),
             sample_st=_binary_nan_friendly_sample_st(torch.isclose),
             tolerance=EXACT,

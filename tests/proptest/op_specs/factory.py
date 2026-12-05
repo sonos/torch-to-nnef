@@ -885,6 +885,16 @@ def _complex_specs() -> T.List[OpSpec]:
             # than the documented z/|z|. Spec stays xfail until the
             # `sgn_complex` fragment guards against the underflow.
             name="sgn-complex-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.full((2, 2), 3.35e-38),),
+                    module=UnaryPrimitive(
+                        lambda t: torch.view_as_real(
+                            torch.sgn(torch.view_as_complex(t))
+                        )
+                    ),
+                ),
+            ),
             aten_ops=("sgn",),
             sample_st=_complex_unary_sample_st(
                 torch.sgn, domain=Interval(-3.0, 3.0)

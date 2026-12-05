@@ -338,10 +338,12 @@ def _grid_sampler_2d_sample_st() -> st.SearchStrategy[OpSample]:
     return _draw()
 
 
-# Drafted against tract PR sonos/tract#2363 (tract_core_resize /
-# tract_core_grid_sample). xfail until that lands in a released tract that the
-# proptest harness downloads; then bump RESIZE_MIN_TRACT_VERSION and drop these.
-_RESIZE_XFAIL = "needs released tract with tract_core_resize (sonos/tract#2363)"
+# Resize is available from tract 0.23.2. These interpolation cases still
+# exceed the f32 APPROXIMATE tolerance (1e-6) on tract 0.23.11.
+_RESIZE_XFAIL = (
+    "tract 0.23.11 interpolation differs from PyTorch by more than "
+    "1e-6 near cancellation or at bicubic boundaries; see regression sample"
+)
 
 
 def _specialty_specs() -> T.List[OpSpec]:
@@ -383,10 +385,22 @@ def _specialty_specs() -> T.List[OpSpec]:
             aten_ops=("_upsample_nearest_exact2d",),
             sample_st=_interpolate_nd_sample_st(2, "nearest-exact", None),
             tolerance=EXACT,
-            xfail_reason=_RESIZE_XFAIL,
         ),
         OpSpec(
             name="upsample_linear1d",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([[[-2.0, -2.0, -2.0, 4.0]]]),),
+                    module=UnaryPrimitive(
+                        partial(
+                            F.interpolate,
+                            scale_factor=3.0,
+                            mode="linear",
+                            align_corners=False,
+                        )
+                    ),
+                ),
+            ),
             aten_ops=("upsample_linear1d",),
             sample_st=_interpolate_nd_sample_st(1, "linear", False),
             tolerance=APPROX,
@@ -394,6 +408,30 @@ def _specialty_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="upsample_bilinear2d",
+            regression_samples=(
+                OpSample(
+                    inputs=(
+                        torch.tensor(
+                            [
+                                [
+                                    [
+                                        [-4.0, -4.0, 2.0, -4.0],
+                                        [-4.0, -4.0, -4.0, -4.0],
+                                    ]
+                                ]
+                            ]
+                        ),
+                    ),
+                    module=UnaryPrimitive(
+                        partial(
+                            F.interpolate,
+                            scale_factor=3.0,
+                            mode="bilinear",
+                            align_corners=False,
+                        )
+                    ),
+                ),
+            ),
             aten_ops=("upsample_bilinear2d",),
             sample_st=_interpolate_nd_sample_st(2, "bilinear", False),
             tolerance=APPROX,
@@ -401,6 +439,32 @@ def _specialty_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="upsample_bilinear2d_align_corners",
+            regression_samples=(
+                OpSample(
+                    inputs=(
+                        torch.tensor(
+                            [
+                                [
+                                    [
+                                        [-6.0, -6.0, -6.0, -6.0],
+                                        [-6.0, -6.0, 2.0, -6.0],
+                                        [-6.0, -6.0, -6.0, -6.0],
+                                        [-6.0, -6.0, -6.0, -6.0],
+                                    ]
+                                ]
+                            ]
+                        ),
+                    ),
+                    module=UnaryPrimitive(
+                        partial(
+                            F.interpolate,
+                            scale_factor=3.0,
+                            mode="bilinear",
+                            align_corners=True,
+                        )
+                    ),
+                ),
+            ),
             aten_ops=("upsample_bilinear2d",),
             sample_st=_interpolate_nd_sample_st(2, "bilinear", True),
             tolerance=APPROX,
@@ -408,6 +472,36 @@ def _specialty_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="upsample_trilinear3d",
+            regression_samples=(
+                OpSample(
+                    inputs=(
+                        torch.tensor(
+                            [
+                                [
+                                    [
+                                        [
+                                            [4.0, 4.0, -2.0, 4.0],
+                                            [4.0, 4.0, 4.0, 4.0],
+                                        ],
+                                        [
+                                            [4.0, 4.0, 4.0, 4.0],
+                                            [4.0, 4.0, 4.0, 4.0],
+                                        ],
+                                    ]
+                                ]
+                            ]
+                        ),
+                    ),
+                    module=UnaryPrimitive(
+                        partial(
+                            F.interpolate,
+                            scale_factor=3.0,
+                            mode="trilinear",
+                            align_corners=False,
+                        )
+                    ),
+                ),
+            ),
             aten_ops=("upsample_trilinear3d",),
             sample_st=_interpolate_nd_sample_st(3, "trilinear", False),
             tolerance=APPROX,
@@ -415,6 +509,19 @@ def _specialty_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="upsample_bicubic2d",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.ones(1, 1, 2, 2),),
+                    module=UnaryPrimitive(
+                        partial(
+                            F.interpolate,
+                            scale_factor=3.0,
+                            mode="bicubic",
+                            align_corners=False,
+                        )
+                    ),
+                ),
+            ),
             aten_ops=("upsample_bicubic2d",),
             sample_st=_interpolate_nd_sample_st(2, "bicubic", False),
             tolerance=APPROX,
@@ -425,7 +532,6 @@ def _specialty_specs() -> T.List[OpSpec]:
             aten_ops=("grid_sampler",),
             sample_st=_grid_sample_sample_st("bilinear", "zeros", False),
             tolerance=APPROX,
-            xfail_reason=_RESIZE_XFAIL,
         ),
         OpSpec(
             name="grid_sampler_2d",
@@ -438,14 +544,12 @@ def _specialty_specs() -> T.List[OpSpec]:
             aten_ops=("grid_sampler",),
             sample_st=_grid_sample_sample_st("nearest", "border", True),
             tolerance=APPROX,
-            xfail_reason=_RESIZE_XFAIL,
         ),
         OpSpec(
             name="grid_sample_bicubic_reflection",
             aten_ops=("grid_sampler",),
             sample_st=_grid_sample_sample_st("bicubic", "reflection", False),
             tolerance=APPROX,
-            xfail_reason=_RESIZE_XFAIL,
         ),
     ]
 

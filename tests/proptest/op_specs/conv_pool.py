@@ -605,10 +605,15 @@ def _conv3d_pool3d_helpers_specs() -> T.List[OpSpec]:
             # IEEE-754 corners the NNEF stdlib `lt` can't see:
             # `atan2(y, -0.0)` flips sign (`lt(-0, 0)` is False so we
             # don't add the `pi`-adjust), and `atan2(0, 0)` returns NaN
-            # vs torch's 0. Hypothesis hits both reliably under the
-            # `(-10, 10)` interval, so the spec stays xfail until the
-            # sample generator filters them out.
+            # vs torch's 0. Keep an explicit zero/zero counterexample
+            # so random draw coverage cannot hide the divergence.
             name="atan2-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.tensor([0.0]), torch.tensor([0.0])),
+                    module=BinaryPrimitive(torch.atan2),
+                ),
+            ),
             aten_ops=("atan2",),
             sample_st=_atan2_sample_st(),
             tolerance=VERY,
@@ -623,39 +628,24 @@ def _conv3d_pool3d_helpers_specs() -> T.List[OpSpec]:
             aten_ops=("isnan",),
             sample_st=_classifier_sample_st(torch.isnan),
             tolerance=EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks tract_core_is_nan; requires "
-                "tract > 0.22.1 (same gating as any/all)."
-            ),
         ),
         OpSpec(
             name="isinf-xfail",
             aten_ops=("isinf",),
             sample_st=_classifier_sample_st(torch.isinf),
             tolerance=EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks tract_core_is_inf; requires tract > 0.22.1."
-            ),
         ),
         OpSpec(
             name="isposinf-xfail",
             aten_ops=("isposinf",),
             sample_st=_classifier_sample_st(torch.isposinf),
             tolerance=EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks tract_core_isposinf; requires "
-                "tract > 0.22.1."
-            ),
         ),
         OpSpec(
             name="isneginf-xfail",
             aten_ops=("isneginf",),
             sample_st=_classifier_sample_st(torch.isneginf),
             tolerance=EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks tract_core_isneginf; requires "
-                "tract > 0.22.1."
-            ),
         ),
     ]
 
