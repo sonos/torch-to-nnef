@@ -1277,7 +1277,7 @@ wheels = [
 
 [[package]]
 name = "torch-to-nnef"
-version = "0.25.2"
+version = "0.25.3"
 source = { editable = "../../" }
 dependencies = [
     { name = "mako" },
@@ -1347,7 +1347,7 @@ test = [
 
 [[package]]
 name = "torch-to-nnef-llm"
-version = "0.25.2"
+version = "0.25.3"
 source = { editable = "../../packages/llm" }
 dependencies = [
     { name = "huggingface-hub" },
