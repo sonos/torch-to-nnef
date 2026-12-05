@@ -5,10 +5,15 @@
 # (commit + tag, as in CONTRIBUTING.md), then pushes both commits and the tag
 # to main in one atomic push. The tag push starts release.yml (PyPI publish).
 #
-# Setup (once): create the `release` environment, restricted to the `main`
-# branch (optionally with required reviewers), holding RELEASE_PUSH_TOKEN: a
-# fine-grained token of a repository admin, scoped to this repository with
-# "Contents: read and write". main's branch protection only lets admins push
+# Setup (once), in this order:
+# 1. Create the `release` environment with deployment branches restricted to
+#    `main` (mandatory) and required reviewers (recommended).
+# 2. Only then add RELEASE_PUSH_TOKEN to it: a fine-grained token of a
+#    repository admin, scoped to this repository, "Contents: read and write".
+# The environment branch rule is the security boundary, not the checks in this
+# file: anyone with write access can run an edited copy of this workflow from
+# their own branch, and only that rule keeps the token from such a run.
+# The token is needed because main's branch protection only lets admins push
 # directly, and a tag pushed with GITHUB_TOKEN would not start release.yml.
 
 name: prepare release
@@ -101,8 +106,10 @@ jobs:
             exit 1
           fi
       - name: Commit identity
+        # github.actor and github.actor_id both name the dispatcher, even on a
+        # re-run; the authorize job checked whoever triggered this attempt.
         env:
-          ACTOR: ${{ github.triggering_actor }}
+          ACTOR: ${{ github.actor }}
           ACTOR_ID: ${{ github.actor_id }}
         run: |
           git config user.name "$ACTOR"
@@ -152,7 +159,10 @@ jobs:
           RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
           REPO: ${{ github.repository }}
           NEW: ${{ steps.changelog.outputs.new }}
+        # Hooks disabled: earlier steps ran PyPI code (bump2version) that could
+        # have planted a pre-push hook to read the token from the push URL.
         run: |
-          git push --atomic "https://x-access-token:$RELEASE_PUSH_TOKEN@github.com/$REPO.git" \
+          git -c core.hooksPath=/dev/null push --no-verify --atomic \
+            "https://x-access-token:$RELEASE_PUSH_TOKEN@github.com/$REPO.git" \
             HEAD:refs/heads/main "refs/tags/v$NEW"
           echo "Released v$NEW: release.yml publishes it from the tag." >> "$GITHUB_STEP_SUMMARY"
