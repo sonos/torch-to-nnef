@@ -1,0 +1,37 @@
+extension tract_registry tract_core;
+
+# The caller broadcasts the mask, aligns input's rank, and supplies a
+# zero-safe restore shape and its volume. For empty output, these describe
+# a singleton tensor which select broadcasts against the empty mask.
+# Requires the cumsum fragment.
+fragment tract_masked_scatter<?>(
+    input: tensor<?>,
+    mask: tensor<logical>,
+    source: tensor<?>,
+    restore_shape: tensor<integer>,
+    restore_volume: tensor<integer>,
+    source_dtype: string
+) -> (output: tensor<?>)
+{
+    flat_mask = reshape(mask, shape=[-1]);
+    counts = tract_core_cast(flat_mask, to='i64');
+    zero = tract_core_cast([0], to='i64');
+    padded_counts = concat([zero, counts], axis=0);
+    prefix = tract_cumsum(padded_counts, zero, axis=0);
+    positions = slice(prefix, axes=[0], begin=[1], end=[0]);
+    indices = select(flat_mask, positions, zero);
+
+    flat_source = reshape(source, shape=[-1]);
+    dummy = tract_core_cast([0], to=source_dtype);
+    padded_source = concat([dummy, flat_source], axis=0);
+    values = tract_core_gather(padded_source, indices, axis=0);
+
+    # Keep one dummy for empty output, or discard it for nonempty output.
+    size = tract_core_shape_of(values);
+    safe_size = max(size, [1]);
+    padded_values = concat([values, dummy], axis=0);
+    nonempty_values = slice(padded_values, axes=[0], begin=[0], end=safe_size);
+    safe_values = tract_core_broadcast(nonempty_values, shape=restore_volume);
+    shaped_values = reshape(safe_values, shape=restore_shape);
+    output = select(mask, shaped_values, input);
+}
