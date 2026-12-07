@@ -3,8 +3,6 @@
 
 The TractNNEF table records registered translations, not full coverage of every overload, dtype, or numerical edge case. The property suite executes retained known failures with strict expected-failure marks; an unexpected pass requires reviewing the exclusion.
 
-`masked_scatter` has two known Tract limitations: dynamic-shape exports fail on Tract 0.22.1 because of symbolic slice handling; exports with both the destination tensor and mask constant fail on Tract 0.22.1 and 0.23.11 because of constant propagation inside the prefix scan. Use Tract 0.23.11 for dynamic shapes. These combinations remain unsupported and are covered by strict expected-failure tests in `tests/test_masked_scatter.py`.
-
 !!! warning
      Take these results with a grain of salt: many of the listed operators never appear in the torch IR graph that `torch_to_nnef` traces (they get remapped to more generic ops upstream), and some uncommon operators are rare in real models so support may be lacking even when marked unsupported. **SONOS maintains operators on a per-need basis**, and contributions are always welcome [see how](./add_new_aten_op.md).
 
