@@ -1,6 +1,5 @@
-"""Masked writes through prefix counts and indexed source reads."""
+"""Broadcast and shape preparation for the masked-scatter fragment."""
 
-import nnef
 import numpy as np
 import torch
 from nnef_tools.model import Tensor as NTensor
@@ -16,12 +15,7 @@ OP_REGISTRY = AtenOpRegistry()
 
 @OP_REGISTRY.register()
 def masked_scatter(node, op_helper, inference_target, **kwargs):
-    """Consume source values in broadcast-mask order, without dynamic outputs.
-
-    A leading dummy source element makes index zero safe for false mask
-    entries, including when source is empty. True entries use one-based
-    prefix counts; an insufficient source still produces an invalid gather.
-    """
+    """Prepare aligned inputs and a zero-safe shape for tract_masked_scatter."""
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented("masked_scatter requires TractNNEF")
     _, _, source_node = node.inputs
@@ -42,7 +36,7 @@ def masked_scatter(node, op_helper, inference_target, **kwargs):
             name_to_tensor=op_helper.name_to_tensor,
             graph=op_helper.g,
             type=kind,
-            inputs=inputs if kind == "concat" else tuple(inputs),
+            inputs=tuple(inputs),
             outputs=(result,),
             attribs=attrs or {},
             force_consistent_inputs_shapes=align,
@@ -77,73 +71,8 @@ def masked_scatter(node, op_helper, inference_target, **kwargs):
     flat = emit(
         "reshape", [expanded], "flat_mask", [-1], np.bool_, {"shape": [-1]}
     )
-    counts = emit(
-        "tract_core_cast", [flat], "counts", [-1], np.int64, {"to": "i64"}
-    )
-    zero = constant("zero", torch.zeros(1, dtype=torch.int64))
-    # NNEF integer literals default to i32; keep prefix counts in i64.
-    zero = emit(
-        "tract_core_cast", [zero], "zero_i64", [1], np.int64, {"to": "i64"}
-    )
-    # The scan always has at least one turn, even for an empty output.
-    padded_counts = emit(
-        "concat",
-        [zero, counts],
-        "padded_counts",
-        [-1],
-        np.int64,
-        {"axis": 0},
-    )
-    prefix = emit(
-        "tract_cumsum",
-        [padded_counts, zero],
-        "prefix",
-        [-1],
-        np.int64,
-        {"axis": 0},
-    )
-    prefix = emit(
-        "slice",
-        [prefix],
-        "positions",
-        [-1],
-        np.int64,
-        {"axes": [0], "begin": [1], "end": [0]},
-    )
-    indices = emit("select", [flat, prefix, zero], "indices", [-1], np.int64)
-    source_flat = emit(
-        "reshape",
-        [source],
-        "flat_source",
-        [-1],
-        source.dtype,
-        {"shape": [-1]},
-    )
-    dummy = constant("dummy", torch.zeros(1, dtype=source_node.dtype))
-    dummy = emit(
-        "tract_core_cast",
-        [dummy],
-        "typed_dummy",
-        [1],
-        source.dtype,
-        {"to": TORCH_DTYPE_TO_TRACT_STR[source_node.dtype]},
-    )
-    padded_source = emit(
-        "concat",
-        [dummy, source_flat],
-        "padded_source",
-        [-1],
-        source.dtype,
-        {"axis": 0},
-    )
-    values = emit(
-        "tract_core_gather",
-        [padded_source, indices],
-        "values",
-        [-1],
-        source.dtype,
-        {"axis": 0},
-    )
+    size = emit("tract_core_shape_of", [flat], "size", [1], np.int64)
+    volume = size
     shape = emit(
         "tract_core_shape_of", [expanded], "shape", [output.rank], np.int64
     )
@@ -153,28 +82,10 @@ def masked_scatter(node, op_helper, inference_target, **kwargs):
         # final select broadcasts it against the empty mask. Nonempty
         # dimensions are bounded by the flat size and stay unchanged.
         one = constant("one", torch.ones(1, dtype=torch.int64))
-        size = emit("tract_core_shape_of", [values], "size", [1], np.int64)
         shape = emit(
             "min", [shape, size], "bounded_shape", [output.rank], np.int64
         )
         shape = emit("max", [shape, one], "safe_shape", [output.rank], np.int64)
-        safe_size = emit("max", [size, one], "safe_size", [1], np.int64)
-        values = emit(
-            "concat",
-            [values, dummy],
-            "padded_values",
-            [-1],
-            source.dtype,
-            {"axis": 0},
-        )
-        values = emit(
-            "slice",
-            [values],
-            "nonempty_values",
-            [-1],
-            source.dtype,
-            {"axes": [0], "begin": [0], "end": nnef.Identifier(safe_size.name)},
-        )
         # Express the volume using exactly the reshape dimensions, so
         # Tract can prove the symbolic element counts agree.
         volume = one
@@ -190,26 +101,23 @@ def masked_scatter(node, op_helper, inference_target, **kwargs):
             volume = emit(
                 "mul", [volume, dim], f"safe_volume_{axis}", [1], np.int64
             )
-        values = emit(
-            "tract_core_broadcast",
-            [values],
-            "safe_values",
-            [-1],
-            source.dtype,
-            {"shape": nnef.Identifier(volume.name)},
+    # Align only the data input: shape tensors must remain rank one.
+    if len(x.shape) < output.rank:
+        axes = list(range(output.rank - len(x.shape)))
+        x = emit(
+            "unsqueeze",
+            [x],
+            "aligned_input",
+            [1] * len(axes) + list(x.shape),
+            x.dtype,
+            {"axes": axes},
         )
-    values = emit(
-        "reshape",
-        [values],
-        "shaped_values",
-        output.shape,
-        source.dtype,
-        {"shape": nnef.Identifier(shape.name)},
-    )
     op_helper.add_single_output_op_from_nnef_tensors(
         node,
-        "select",
-        inputs=[expanded, values, x],
+        "tract_masked_scatter",
+        inputs=[x, expanded, source, shape, volume],
+        attrs={"source_dtype": TORCH_DTYPE_TO_TRACT_STR[source_node.dtype]},
         maybe_cast_align_tract=False,
+        force_consistent_inputs_shapes=False,
     )
-    return ["cumsum", "tract_core"]
+    return ["cumsum", "masked_scatter", "tract_core"]

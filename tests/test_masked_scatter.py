@@ -238,6 +238,30 @@ def test_masked_scatter_supported_targets(version):
 
 
 @pytest.mark.parametrize("version", TractNNEF.OFFICIAL_SUPPORTED_VERSIONS)
+def test_masked_scatter_mixed_dtypes_in_one_graph(version):
+    class MixedMaskedScatter(torch.nn.Module):
+        def forward(self, real, integer, boolean, mask, source):
+            return (
+                real.masked_scatter(mask, source),
+                integer.masked_scatter(mask, integer.flip([0])),
+                boolean.masked_scatter(mask, ~boolean),
+            )
+
+    assert_outputs_close_nan_aware(
+        MixedMaskedScatter(),
+        (
+            torch.tensor([1.5, 2.5, 3.5]),
+            torch.tensor([2**60 + 1, -(2**60), 2**60 + 3]),
+            torch.tensor([True, False, True]),
+            torch.tensor([True, False, True]),
+            torch.tensor([4.5, 5.5, 6.5]),
+        ),
+        TractNNEF(version),
+        tolerance=TractCheckTolerance.EXACT,
+    )
+
+
+@pytest.mark.parametrize("version", TractNNEF.OFFICIAL_SUPPORTED_VERSIONS)
 def test_masked_scatter_dynamic_supported_targets(tmp_path, request, version):
     if str(version) == "0.22.1":
         request.node.add_marker(
