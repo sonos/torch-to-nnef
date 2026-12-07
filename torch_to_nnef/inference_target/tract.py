@@ -96,6 +96,8 @@ class TractNNEF(InferenceTarget):
     OFFICIAL_SUPPORTED_VERSIONS = [
         SemanticVersion.from_str(version)
         for version in [
+            # Keep latest() on a published CLI release. Features gated at
+            # 0.23.12 require an explicit target until that release ships.
             "0.23.11",
             "0.22.1",
         ]

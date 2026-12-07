@@ -14,7 +14,7 @@ Run with::
 
 import pytest
 import torch
-from hypothesis import given
+from hypothesis import example, given
 
 from torch_to_nnef.inference_target import TractNNEF
 
@@ -29,16 +29,29 @@ from .wrapper import BinaryPrimitive
 pytestmark = pytest.mark.proptest
 
 
-@pytest.mark.parametrize("spec", REGISTRY, ids=lambda s: s.name)
+def _spec_params():
+    """Execute known failures and fail CI when their exclusion goes stale."""
+    return [
+        pytest.param(
+            spec,
+            id=spec.name,
+            marks=(
+                pytest.mark.xfail(
+                    reason=spec.xfail_reason,
+                    raises=spec.xfail_raises,
+                    strict=True,
+                )
+                if spec.xfail_reason is not None
+                else ()
+            ),
+        )
+        for spec in REGISTRY
+    ]
+
+
+@pytest.mark.parametrize("spec", _spec_params())
 def test_op_property(spec: OpSpec) -> None:
     """Run hypothesis examples against tract for one op spec."""
-    if spec.xfail_reason is not None:
-        # Imperative xfail: the spec is known-bad against the current
-        # tract / t2n. We skip execution rather than running and matching
-        # the failure: subprocess noise from a guaranteed-fail run is
-        # not worth the signal. When the upstream fix lands, removing
-        # `xfail_reason` flips the spec back to a normal pass.
-        pytest.xfail(spec.xfail_reason)
     target = TractNNEF.latest()
 
     if spec.nnef_gap is not None:
@@ -68,6 +81,10 @@ def test_op_property(spec: OpSpec) -> None:
             tolerance=spec.tolerance,
         )
 
+    for sample in spec.regression_samples:
+        if callable(sample):
+            sample = sample()
+        _inner = example(sample=sample)(_inner)
     _inner()
 
 
@@ -111,7 +128,7 @@ def _dynamic_axes_for_inputs(inputs):
     return config
 
 
-@pytest.mark.parametrize("spec", REGISTRY, ids=lambda s: s.name)
+@pytest.mark.parametrize("spec", _spec_params())
 def test_op_property_dynamic(spec: OpSpec) -> None:
     """Same as `test_op_property` but with axis 0 marked dynamic.
 
@@ -119,8 +136,6 @@ def test_op_property_dynamic(spec: OpSpec) -> None:
     False so this driver only exercises ops that have been deliberately
     audited for dynamic-axes correctness.
     """
-    if spec.xfail_reason is not None:
-        pytest.xfail(spec.xfail_reason)
     if spec.nnef_gap is not None:
         # Nothing to gain: the static variant already asserts the gap,
         # and a missing emitter is missing at any axis configuration.

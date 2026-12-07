@@ -2748,60 +2748,36 @@ def _sort_scatter_specs() -> T.List[OpSpec]:
             sample_st=_scatter_sample_st(),
             tolerance=TractCheckTolerance.EXACT,
         ),
-        # scatter reduction landed in tract 0.23.0-dev.4 (#2109). The
-        # CI runtime is the published 0.22.1, which silently ignores the
-        # NNEF `reduction` attribute and runs overwrite (the t2n
-        # emitter raises T2NErrorNotImplemented under that version).
-        # Flip these to non-xfail once tract 0.23 ships stable.
+        # Scatter reductions require tract >= 0.23.0-dev.4.
         OpSpec(
             name="scatter_add-xfail",
             aten_ops=("scatter_add",),
             sample_st=_scatter_add_sample_st(),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         OpSpec(
             name="scatter_reduce-sum-xfail",
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("sum"),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         OpSpec(
             name="scatter_reduce-prod-xfail",
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("prod"),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         OpSpec(
             name="scatter_reduce-amax-xfail",
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("amax"),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         OpSpec(
             name="scatter_reduce-amin-xfail",
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("amin"),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         OpSpec(
             name="select_scatter",
@@ -3001,40 +2977,24 @@ def _pixel_shuffle_sample_st(*, downscale: bool) -> st.SearchStrategy[OpSample]:
 
 def _index_pixel_specs() -> T.List[OpSpec]:
     return [
-        # The index_* family lowers to `tract_core_scatter_elements` with
-        # a `reduction` attribute that landed in tract 0.23.0-dev.4
-        # (#2109). Same xfail story as scatter_add / scatter_reduce: the
-        # CI runtime is 0.22.1, the t2n emitter hard-errors below
-        # 0.23.0-dev.4. Flip these once tract 0.23 ships stable.
+        # The index family uses tract_core_scatter_elements.
         OpSpec(
             name="index_fill-xfail",
             aten_ops=("index_fill",),
             sample_st=_index_fill_sample_st(),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         OpSpec(
             name="index_copy-xfail",
             aten_ops=("index_copy",),
             sample_st=_index_copy_sample_st("none"),
             tolerance=TractCheckTolerance.EXACT,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         OpSpec(
             name="index_add-xfail",
             aten_ops=("index_add",),
             sample_st=_index_copy_sample_st("add"),
             tolerance=TractCheckTolerance.APPROXIMATE,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4."
-            ),
         ),
         # `take` uses `tract_core_gather`, no scatter reduction, so it
         # passes on 0.22.1. The flatten reshape uses `[-1]` (deferred
@@ -3752,17 +3712,12 @@ def _bucketize_searchsorted_specs() -> T.List[OpSpec]:
             tolerance=TractCheckTolerance.EXACT,
         ),
         # accumulate=True needs the ScatterReduction support which
-        # landed in tract 0.23.0-dev.4; same xfail as the rest of the
-        # scatter family.
+        # landed in tract 0.23.0-dev.4.
         OpSpec(
             name="index_put-accum-xfail",
             aten_ops=("index_put_",),
             sample_st=_index_put_sample_st(accumulate=True),
             tolerance=TractCheckTolerance.APPROXIMATE,
-            xfail_reason=(
-                "tract 0.22.1 lacks ScatterReduction; t2n hard-errors "
-                "below 0.23.0-dev.4 when accumulate=True."
-            ),
         ),
     ]
 

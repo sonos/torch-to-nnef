@@ -432,8 +432,8 @@ def test_gap_and_xfail_are_exclusive(spec: OpSpec):
     """`xfail_reason` means a shipped translation that disagrees.
 
     A spec cannot both ship a translation and lack one, and the tract
-    driver checks `xfail_reason` first, so allowing both would silently
-    disable the gap assertion.
+    driver marks known failures as xfail, so allowing both could mask
+    a failed gap assertion.
     """
     assert spec.xfail_reason is None, (
         f"spec {spec.name!r} sets both `nnef_gap` and `xfail_reason`; "
