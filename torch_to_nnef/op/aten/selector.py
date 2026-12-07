@@ -12,7 +12,12 @@ from torch_to_nnef.exceptions import (
     T2NErrorTorchNotFoundOp,
 )
 from torch_to_nnef.inference_target import TractNNEF
-from torch_to_nnef.op.aten.order_statistics import emit_kthvalue, emit_msort
+from torch_to_nnef.op.aten.order_statistics import (
+    emit_kthvalue,
+    emit_median,
+    emit_msort,
+)
+from torch_to_nnef.op.aten.quantile import emit_quantile
 from torch_to_nnef.op.aten.scatter_reduce import emit_scatter_reduce
 from torch_to_nnef.op.helper import (
     AtenOpRegistry,
@@ -1220,6 +1225,22 @@ def argsort(node, op_helper, inference_target, **kwargs):
         attribs={"k": dim_size, "axis": dim, "largest": descending_node.data},
     )
     return ["tract_core"]
+
+
+@OP_REGISTRY.register()
+def quantile(node, op_helper, inference_target, **kwargs):
+    """Compute quantiles with PyTorch interpolation and output layout."""
+    if not isinstance(inference_target, TractNNEF):
+        raise T2NErrorNotImplemented(inference_target)
+    return emit_quantile(node, op_helper)
+
+
+@OP_REGISTRY.register()
+def median(node, op_helper, inference_target, **kwargs):
+    """Reduce all values or one axis to the lower median."""
+    if not isinstance(inference_target, TractNNEF):
+        raise T2NErrorNotImplemented(inference_target)
+    return emit_median(node, op_helper)
 
 
 @OP_REGISTRY.register()

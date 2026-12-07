@@ -91,6 +91,7 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_NEW_ZEROS,
     ATEN_ONES_LIKE,
     ATEN_PROD,
+    ATEN_QUANTILE,
     ATEN_REPEAT_INTERLEAVE,
     ATEN_SCALAR_TENSOR,
     ATEN_SCALED_DOT_PRODUCT_ATTENTION,
@@ -171,6 +172,7 @@ class InputsAlignBetweenAtenAndTorch:
             ATEN_NEW_ONES: cls.aten_new_ones,
             ATEN_ONES_LIKE: cls.aten_ones_like,
             ATEN_PROD: cls.aten_prod,
+            ATEN_QUANTILE: cls.aten_quantile,
             ATEN_REPEAT_INTERLEAVE: cls.aten_repeat_interleave,
             ATEN_SCALAR_TENSOR: cls.aten_scalar_tensor,
             ATEN_SCALED_DOT_PRODUCT_ATTENTION: cls.aten_scaled_dot_product_attention,  # noqa: E501
@@ -190,6 +192,14 @@ class InputsAlignBetweenAtenAndTorch:
         to_call = map_align.get(kind)
         if to_call:
             return to_call(args, kwargs)
+        return args, kwargs
+
+    @staticmethod
+    def aten_quantile(args, kwargs):
+        """The interpolation mode is keyword-only in the Python API."""
+        if len(args) == 5:
+            kwargs["interpolation"] = args[4]
+            args = args[:4]
         return args, kwargs
 
     @staticmethod

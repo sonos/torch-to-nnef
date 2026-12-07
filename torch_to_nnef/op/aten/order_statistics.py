@@ -4,6 +4,7 @@ import numpy as np
 import torch
 from nnef_tools.model import Tensor as NTensor
 
+from torch_to_nnef.dtypes import TORCH_DTYPE_TO_TRACT_STR
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.op.helper import pick_axis, resolve_attr_axis_size
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
@@ -105,3 +106,66 @@ def emit_kthvalue(node, op_helper):
                 op_helper, output_node, selected, "squeeze", {"axes": [axis]}
             )
     return ["tract_core"]
+
+
+def emit_median(node, op_helper):
+    """Select the lower median and propagate NaNs with their indices."""
+    input_node = node.inputs[0]
+    source = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
+    if len(node.inputs) == 1:
+        # Rank two forces tensor storage; scalar literals cannot encode NaN.
+        empty = op_helper.get_or_add_tensor_variable_in_nnef(
+            PythonConstant(
+                name=f"{node.outputs[0].export_name}_empty",
+                data=torch.empty(0, dtype=input_node.dtype)
+                .median()
+                .reshape(1, 1),
+            )
+        )
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_median_all",
+            inputs=[source, empty],
+            attrs={"value_dtype": TORCH_DTYPE_TO_TRACT_STR[input_node.dtype]},
+            maybe_cast_align_tract=False,
+            force_consistent_inputs_shapes=False,
+        )
+        return ["median", "tract_core"]
+    _, dim_node, keepdim_node = node.inputs
+    scalar = not input_node.rank
+    if scalar:
+        source = op_helper.add_intermediate_op(
+            source,
+            "unsqueeze",
+            {"axes": [0]},
+            [1],
+            f"{node.outputs[0].export_name}_vector",
+        )
+    axis = 0 if scalar else pick_axis(input_node, dim_node.data)
+    shape = list(source.shape)
+    shape[axis] = 1
+    outputs = []
+    for suffix, dtype in (("values", source.dtype), ("indices", np.int64)):
+        tensor = NTensor(
+            op_helper.g,
+            f"{node.outputs[0].export_name}_median_{suffix}",
+            shape=shape,
+            dtype=dtype,
+        )
+        op_helper.name_to_tensor[tensor.name] = tensor
+        outputs.append(tensor)
+    op_helper.cast_and_add_nnef_operation(
+        type="tract_median",
+        inputs=(source,),
+        outputs=tuple(outputs),
+        attribs={"axis": axis},
+        force_consistent_inputs_shapes=False,
+    )
+    for output_node, tensor in zip(node.outputs, outputs, strict=True):
+        if keepdim_node.data and not scalar:
+            _write_output(op_helper, output_node, tensor)
+        else:
+            _write_output(
+                op_helper, output_node, tensor, "squeeze", {"axes": [axis]}
+            )
+    return ["median", "tract_core"]
