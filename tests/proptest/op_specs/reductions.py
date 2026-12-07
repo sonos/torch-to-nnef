@@ -635,30 +635,56 @@ def _var_std_mean_specs() -> T.List[OpSpec]:
 # Registry assembly
 
 
-def _order_statistic_specs() -> T.Tuple[OpSpec, ...]:
-    """Rank-based reductions: a sort plus a gather, uncomposed.
+@st.composite
+def _order_statistic_sample_st(draw, kth):
+    rank = draw(st.integers(min_value=1, max_value=3))
+    shape = tuple(
+        draw(st.lists(st.integers(1, 4), min_size=rank, max_size=rank))
+    )
+    dtype = draw(st.sampled_from([torch.float32, torch.float16, torch.int64]))
+    if not kth:
+        x = draw(tensor_st(shape, dtype, domain=Interval(-10, 10)))
+        return OpSample(inputs=(x,), module=UnaryPrimitive(torch.msort))
+    count = 1
+    for extent in shape:
+        count *= extent
+    # Unique values let us compare the returned indices exactly. Ties are
+    # tested separately by checking that the indices select the kth values.
+    permutation = draw(st.permutations(tuple(range(count))))
+    x = torch.tensor(permutation, dtype=dtype).reshape(shape)
+    axis = draw(st.integers(min_value=0, max_value=rank - 1))
+    k = draw(st.integers(min_value=1, max_value=shape[axis]))
+    keepdim = draw(st.booleans())
+    axis = axis - rank if draw(st.booleans()) else axis
+    return OpSample(
+        inputs=(x,),
+        module=UnaryPrimitive(
+            lambda t: torch.kthvalue(t, k, dim=axis, keepdim=keepdim)
+        ),
+    )
 
-    Not translated yet: each spec carries `nnef_gap`, so the tract
-    driver asserts the failure and the ONNX sweep still measures
-    it. Implementing one means deleting that one field.
-    """
+
+def _order_statistic_specs() -> T.Tuple[OpSpec, ...]:
+    """Sorting and rank selection, followed by remaining statistical gaps."""
     return (
         # -- order statistics --
         gap_spec("median", unary_st(torch.median, "median"), REASON_SORT),
         gap_spec(
             "nanmedian", unary_st(torch.nanmedian, "nanmedian"), REASON_SORT
         ),
-        gap_spec(
-            "msort", unary_st(torch.msort, "msort", min_rank=2), REASON_SORT
+        OpSpec(
+            name="msort",
+            aten_ops=("msort",),
+            sample_st=_order_statistic_sample_st(False),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "kthvalue",
-            unary_st(
-                lambda x: torch.kthvalue(x, 1, dim=-1)[0],
-                "kthvalue",
-                min_rank=2,
-            ),
-            REASON_SORT,
+        OpSpec(
+            name="kthvalue",
+            aten_ops=("kthvalue",),
+            sample_st=_order_statistic_sample_st(True),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         gap_spec(
             "quantile",
