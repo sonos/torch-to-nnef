@@ -1756,26 +1756,70 @@ def _recent_distance_matmul_specs() -> T.List[OpSpec]:
 # + advanced index + SDPA
 
 
-def _nd_fft_specs() -> T.Tuple[OpSpec, ...]:
-    """The n-dimensional and half-complex members of the FFT family.
+@st.composite
+def _real_nd_fft_sample_st(draw, inverse):
+    rank = draw(st.integers(1, 3))
+    shape = tuple(
+        draw(st.lists(st.integers(2, 4), min_size=rank, max_size=rank))
+    )
+    dims = draw(
+        st.one_of(
+            st.none(),
+            st.lists(
+                st.integers(0, rank - 1), min_size=1, max_size=rank, unique=True
+            ),
+        )
+    )
+    count = rank if dims is None else len(dims)
+    sizes = draw(
+        st.one_of(
+            st.none(),
+            st.lists(
+                st.sampled_from([-1, 1, 2, 3, 5]),
+                min_size=count,
+                max_size=count,
+            ),
+        )
+    )
+    if dims is not None and draw(st.booleans()):
+        dims = [d - rank for d in dims]
+    norm = draw(st.sampled_from([None, "backward", "forward", "ortho"]))
+    dtype = draw(st.sampled_from([torch.float32, torch.float64]))
+    x = draw(
+        tensor_st(
+            shape + ((2,) if inverse else ()), dtype, domain=Interval(-1, 1)
+        )
+    )
 
-    Not translated yet: each spec carries `nnef_gap`, so the tract
-    driver asserts the failure and the ONNX sweep still measures
-    it. Implementing one means deleting that one field.
-    """
+    def fn(t):
+        if inverse:
+            return torch.fft.irfftn(
+                torch.view_as_complex(t), s=sizes, dim=dims, norm=norm
+            )
+        return torch.view_as_real(
+            torch.fft.rfftn(t, s=sizes, dim=dims, norm=norm)
+        )
+
+    return OpSample(inputs=(x,), module=UnaryPrimitive(fn))
+
+
+def _nd_fft_specs() -> T.Tuple[OpSpec, ...]:
+    """Real N-dimensional FFTs and remaining half-complex FFT gaps."""
     return (
         # -- spectral --
-        gap_spec(
-            "fft_rfftn",
-            spectral_st(lambda x: torch.fft.rfftn(x).real, "fft_rfftn"),
-            REASON_FFT_AXES,
+        OpSpec(
+            name="fft_rfftn",
+            aten_ops=("fft_rfftn",),
+            sample_st=_real_nd_fft_sample_st(False),
+            tolerance=TractCheckTolerance.APPROXIMATE,
+            dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "fft_irfftn",
-            spectral_st(
-                lambda x: torch.fft.irfftn(x.to(torch.complex64)), "fft_irfftn"
-            ),
-            REASON_FFT_AXES,
+        OpSpec(
+            name="fft_irfftn",
+            aten_ops=("fft_irfftn",),
+            sample_st=_real_nd_fft_sample_st(True),
+            tolerance=TractCheckTolerance.APPROXIMATE,
+            dynamic_axes_compatible=True,
         ),
         gap_spec(
             "fft_ihfft2",
