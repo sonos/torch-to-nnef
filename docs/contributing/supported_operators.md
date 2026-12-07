@@ -23,16 +23,16 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
 
     -  and support from full `aten::`:
 
-    [=407/555 "407/555"]
+    [=409/555 "409/555"]
 
-     (total operators listed as supported by `torch_to_nnef` being 461)
+     (total operators listed as supported by `torch_to_nnef` being 463)
 
     <div class="op-filter-container" markdown="0">
     <form class="op-filter-form">
     <label><input type="radio" name="op-filter-TractNNEF" value="all" checked> All (555)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (407)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (148)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (45)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (409)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (146)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (43)</label>
     </form>
     <table class="op-table">
     <thead><tr><th>export&amp;run</th><th>aten name</th><th>aliases</th><th>can in-place</th><th>is core</th></tr></thead>
@@ -280,9 +280,9 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported"><td>✅</td><td>fft_fftfreq</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td>fft_ihfft2</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td>fft_ihfftn</td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported cross-ok"><td>❌</td><td>fft_irfftn</td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported cross-ok"><td>✅</td><td>fft_irfftn</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported"><td>✅</td><td>fft_rfftfreq</td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported cross-ok"><td>❌</td><td>fft_rfftn</td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported cross-ok"><td>✅</td><td>fft_rfftn</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.flatten.html">flatten</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported cross-ok"><td>❌</td><td>flatten_dense_tensors</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.fliplr.html">fliplr</a></td><td></td><td>❌</td><td>-</td></tr>
