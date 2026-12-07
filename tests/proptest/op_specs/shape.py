@@ -3741,27 +3741,38 @@ def _bucketize_searchsorted_specs() -> T.List[OpSpec]:
 def _data_dependent_extent_specs() -> T.Tuple[OpSpec, ...]:
     """Ops whose output extent depends on the values, not the shapes.
 
-    Not translated yet: each spec carries `nnef_gap`, so the tract
-    driver asserts the failure and the ONNX sweep still measures
-    it. Implementing one means deleting that one field.
+    Nonzero-based selection is supported; remaining gaps retain their
+    explicit exporter failure expectations.
     """
     return (
         # -- data-dependent extent --
-        gap_spec("nonzero", nonzero_st(as_tuple=False), REASON_DATA_DEPENDENT),
-        gap_spec(
-            "nonzero_numpy",
-            nonzero_st(as_tuple=True),
-            f"`nonzero(as_tuple=True)`: {REASON_DATA_DEPENDENT}, once per axis",
+        OpSpec(
+            name="nonzero",
+            aten_ops=("nonzero",),
+            sample_st=nonzero_st(as_tuple=False),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "argwhere",
-            small_int_st(torch.argwhere, "argwhere", lo=0, hi=2),
-            f"the same as `nonzero`: {REASON_DATA_DEPENDENT}",
+        OpSpec(
+            name="nonzero_numpy",
+            aten_ops=("nonzero_numpy",),
+            sample_st=nonzero_st(as_tuple=True),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "masked_select",
-            mask_st(torch.masked_select, "masked_select"),
-            REASON_DATA_DEPENDENT,
+        OpSpec(
+            name="argwhere",
+            aten_ops=("argwhere",),
+            sample_st=small_int_st(torch.argwhere, "argwhere", lo=0, hi=2),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
+        ),
+        OpSpec(
+            name="masked_select",
+            aten_ops=("masked_select",),
+            sample_st=mask_st(torch.masked_select, "masked_select"),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         gap_spec(
             "unique_dim",

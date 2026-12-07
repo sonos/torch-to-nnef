@@ -19,20 +19,20 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
 
     - core PyTorch opset:
 
-    [=131/138 "131/138"]
+    [=132/138 "132/138"]
 
     -  and support from full `aten::`:
 
-    [=409/555 "409/555"]
+    [=413/555 "413/555"]
 
-     (total operators listed as supported by `torch_to_nnef` being 463)
+     (total operators listed as supported by `torch_to_nnef` being 467)
 
     <div class="op-filter-container" markdown="0">
     <form class="op-filter-form">
     <label><input type="radio" name="op-filter-TractNNEF" value="all" checked> All (555)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (409)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (146)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (43)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (413)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (142)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (40)</label>
     </form>
     <table class="op-table">
     <thead><tr><th>export&amp;run</th><th>aten name</th><th>aliases</th><th>can in-place</th><th>is core</th></tr></thead>
@@ -129,7 +129,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.native_layer_norm.html">native_layer_norm</a></td><td></td><td>❌</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.ne.html">ne</a></td><td>not_equal</td><td>✅</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.neg.html">neg</a></td><td>negative</td><td>✅</td><td>✅</td></tr>
-    <tr class="op-row unsupported cross-ok"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nonzero.html">nonzero</a></td><td></td><td>❌</td><td>✅</td></tr>
+    <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nonzero.html">nonzero</a></td><td></td><td>❌</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.permute.html">permute</a></td><td></td><td>❌</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.pow.html">pow</a></td><td></td><td>✅</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.prod.html">prod</a></td><td></td><td>❌</td><td>✅</td></tr>
@@ -191,7 +191,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.aminmax.html">aminmax</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.angle.html">angle</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.argsort.html">argsort</a></td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported cross-ok"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.argwhere.html">argwhere</a></td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.argwhere.html">argwhere</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.atleast_1d.html">atleast_1d</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.atleast_2d.html">atleast_2d</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.atleast_3d.html">atleast_3d</a></td><td></td><td>❌</td><td>-</td></tr>
@@ -395,7 +395,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td>mT</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.margin_ranking_loss.html">margin_ranking_loss</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.masked_fill.html">masked_fill</a></td><td></td><td>✅</td><td>-</td></tr>
-    <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.masked_select.html">masked_select</a></td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.masked_select.html">masked_select</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.matmul.html">matmul</a></td><td>linalg_matmul</td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td>matrix_H</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.max_pool1d.html">max_pool1d</a></td><td></td><td>❌</td><td>-</td></tr>
@@ -432,7 +432,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.nll_loss.html">nll_loss</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td>nll_loss2d</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td>nll_loss_nd</td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported cross-ok"><td>❌</td><td>nonzero_numpy</td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported cross-ok"><td>✅</td><td>nonzero_numpy</td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nonzero_static.html">nonzero_static</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.norm.html">norm</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported cross-ok"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.normal.html">normal</a></td><td></td><td>✅</td><td>-</td></tr>

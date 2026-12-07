@@ -3,6 +3,20 @@
 
 ## Unreleased
 
+### Added
+
+- **`masked_scatter`** (core): export mask broadcasting and sequential source consumption, including in-place calls, empty tensors, and dynamic shapes, through a reusable NNEF fragment. Complex tensors remain unsupported. ([#471](https://github.com/sonos/torch-to-nnef/pull/471), [#472](https://github.com/sonos/torch-to-nnef/pull/472))
+- **`index_reduce`** (core): support `prod`, `mean`, `amax`, and `amin`, with both `include_self` modes, runtime indices, and dynamic shapes, using the shared indexed-reduction fragments. Known Tract NaN edge cases remain tracked by strict expected-failure tests. ([#474](https://github.com/sonos/torch-to-nnef/pull/474))
+- **`msort` and `kthvalue`** (core): sort along the first dimension or select the kth value and its original index, including dimension selection and `keepdim` for `kthvalue`. ([#475](https://github.com/sonos/torch-to-nnef/pull/475))
+- **`median` and `quantile`** (core): support global and per-axis reductions, `keepdim`, and dynamic shapes. Median selects the lower middle value for even lengths and propagates NaNs. Quantile supports scalar or vector quantiles and all five interpolation modes: `linear`, `lower`, `higher`, `nearest`, and `midpoint`. ([#476](https://github.com/sonos/torch-to-nnef/pull/476))
+- **`torch.fft.rfftn` and `torch.fft.irfftn`** (core): support ordered transform axes, constant transform sizes including `-1`, all normalization modes, odd inverse lengths, float32/float64, and dynamic input dimensions. Sizes computed from runtime tensor values remain unsupported. ([#477](https://github.com/sonos/torch-to-nnef/pull/477))
+- **`nonzero`, `argwhere`, and `masked_select`** (core): support runtime-dependent output counts, tuple-form nonzero coordinates, broadcast masks, scalar and empty inputs, and dynamic shapes. Requires Tract >= 0.23.11 with the `tract_onnx` registry; each affected export emits one warning explaining this dependency, and T2N's Tract runner enables it automatically. Complex tensors remain unsupported. A Tract panic when summing a selection whose runtime length becomes zero is tracked separately; empty selection outputs themselves are supported. ([#478](https://github.com/sonos/torch-to-nnef/pull/478))
+
+### Changed
+
+- **`scatter_reduce`** (core): add `mean` and `include_self=False`, preserving untouched destinations and sharing NNEF fragments with `index_reduce`. Known Tract numerical edge cases remain covered by strict expected-failure tests. ([#473](https://github.com/sonos/torch-to-nnef/pull/473))
+- **Operator property coverage** (tests): re-enable 19 previously excluded specifications on Tract 0.23.11 and replace the remaining 16 unconditional exclusions with executable strict expected failures. ([#470](https://github.com/sonos/torch-to-nnef/pull/470))
+
 ## [0.25.3] - 2026-12-05
 
 ### Changed

@@ -556,6 +556,8 @@ class TractCli:
         Stops just before the ``run`` subcommand and the input/output flags.
         """
         extra_param = []
+        if self.version >= "0.23.11":
+            extra_param.append("--nnef-tract-onnx")
         if self.version >= "0.20.20":
             extra_param.append("--nnef-tract-extra")
         if self.version >= "0.22.0":
