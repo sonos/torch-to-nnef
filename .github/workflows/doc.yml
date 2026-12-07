@@ -10,6 +10,11 @@ on:
       - "v*"
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      compact_only:
+        description: "Compact existing published versions without rebuilding release docs"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -31,7 +36,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          # `mike deploy --push` (below) pushes to gh-pages using this
+          # The final push to gh-pages uses this
           # credential, so it must persist (see .github/zizmor.yml).
           persist-credentials: true
 
@@ -45,6 +50,7 @@ jobs:
           python-version: 3.12
 
       - name: Install uv
+        if: ${{ inputs.compact_only != true }}
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           # No caching: this workflow now runs on `v*` tags (a publishing
@@ -54,10 +60,15 @@ jobs:
           enable-cache: false
 
       - name: Install dependencies
+        if: ${{ inputs.compact_only != true }}
         run: |
           uv sync --group dev
 
-      - name: Deploy to GitHub Pages
+      - name: Prepare publishing branch
+        run: git branch gh-pages origin/gh-pages
+
+      - name: Build versioned documentation
+        if: ${{ inputs.compact_only != true }}
         run: |
           TAG=$(git describe --tags --abbrev=0)
           # Ensure tag starts with "v"
@@ -66,4 +77,16 @@ jobs:
             exit 0
           fi
           STRIPPED_VERSION=$(echo $TAG | sed 's/\.[0-9][0-9]*$//')
-          uv run mike deploy --push --update-aliases "$STRIPPED_VERSION" latest
+          # Do not push an oversized intermediate tree. Compact and validate
+          # all versions before publishing a single branch update below.
+          uv run mike deploy --update-aliases "$STRIPPED_VERSION" latest
+
+      - name: Compact and validate published assets
+        run: |
+          git worktree add "$RUNNER_TEMP/t2n-pages" gh-pages
+          python .github/scripts/deduplicate_pages.py "$RUNNER_TEMP/t2n-pages" --site-prefix /torch-to-nnef/
+          git -C "$RUNNER_TEMP/t2n-pages" add --all
+          if ! git -C "$RUNNER_TEMP/t2n-pages" diff --cached --quiet; then
+            git -C "$RUNNER_TEMP/t2n-pages" commit -m "Share immutable demo binaries across documentation versions"
+          fi
+          git push origin gh-pages

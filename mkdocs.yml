@@ -145,6 +145,7 @@ nav:
     - 'Measured ONNX support': contributing/onnx_support_page.md
     - 'Add new aten operator': contributing/add_new_aten_op.md
     - 'Debugging': contributing/debugging.md
+    - 'Documentation assets': contributing/pages_assets.md
   - 'Why NNEF': why_nnef.md
   - Backstory: backstory.md
   - 'Live demos': demos.md
