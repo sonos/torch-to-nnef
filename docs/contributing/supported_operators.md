@@ -19,20 +19,20 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
 
     - core PyTorch opset:
 
-    [=130/138 "130/138"]
+    [=131/138 "131/138"]
 
     -  and support from full `aten::`:
 
-    [=401/555 "401/555"]
+    [=402/555 "402/555"]
 
-     (total operators listed as supported by `torch_to_nnef` being 455)
+     (total operators listed as supported by `torch_to_nnef` being 456)
 
     <div class="op-filter-container" markdown="0">
     <form class="op-filter-form">
     <label><input type="radio" name="op-filter-TractNNEF" value="all" checked> All (555)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (401)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (154)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (47)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (402)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (153)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (46)</label>
     </form>
     <table class="op-table">
     <thead><tr><th>export&amp;run</th><th>aten name</th><th>aliases</th><th>can in-place</th><th>is core</th></tr></thead>
@@ -114,7 +114,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.logical_or.html">logical_or</a></td><td></td><td>✅</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.logical_xor.html">logical_xor</a></td><td></td><td>✅</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.lt.html">lt</a></td><td>less</td><td>✅</td><td>✅</td></tr>
-    <tr class="op-row unsupported cross-ok"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.Tensor.masked_scatter.html">masked_scatter</a></td><td></td><td>✅</td><td>✅</td></tr>
+    <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.Tensor.masked_scatter.html">masked_scatter</a></td><td></td><td>✅</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.max.html">max</a></td><td></td><td>❌</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td>max_pool2d_with_indices</td><td></td><td>❌</td><td>✅</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td>max_pool3d_with_indices</td><td></td><td>❌</td><td>✅</td></tr>
