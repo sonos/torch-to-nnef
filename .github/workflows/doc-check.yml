@@ -10,6 +10,8 @@ on:
       - "**.md"
       - "mkdocs.yml"
       - "docs/**"
+      - ".github/scripts/*pages*.py"
+      - ".github/workflows/doc*.yml"
       # The "10. Nemo ASR" tutorial is a symlink into examples/nemo_asr/, so
       # an examples/ change can break a doc page.
       - "examples/**"
@@ -36,6 +38,13 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
+      - name: Test asset migration
+        run: python -m unittest discover -s .github/scripts -p test_deduplicate_pages.py
+      - name: Verify migration against published versions
+        run: |
+          mkdir "$RUNNER_TEMP/pages-audit"
+          git archive origin/gh-pages | tar -x -C "$RUNNER_TEMP/pages-audit"
+          python .github/scripts/deduplicate_pages.py "$RUNNER_TEMP/pages-audit" --site-prefix /torch-to-nnef/
       - name: Install dependencies
         run: uv sync --group dev
       - name: Build docs
