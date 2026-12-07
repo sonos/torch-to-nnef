@@ -43,6 +43,8 @@ Sixteen specs retain executable, strict expected-failure marks:
 Numerical counterexamples are stored in `OpSpec.regression_samples` and
 run as Hypothesis explicit examples. A short random sweep alone missed
 several of these bugs. The interpolation tolerances have not been relaxed.
+Samples that require newer PyTorch APIs use factories evaluated at test
+execution, so older supported versions can still import the catalog.
 
 Expected failures execute instead of being skipped. An unexpected pass
 fails CI and prompts removal or revision of the exclusion; unexpected

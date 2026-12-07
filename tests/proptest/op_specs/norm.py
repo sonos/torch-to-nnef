@@ -751,7 +751,7 @@ def _norm_specs() -> T.List[OpSpec]:
         OpSpec(
             name="rms_norm-xfail",
             regression_samples=(
-                OpSample(
+                lambda: OpSample(
                     inputs=(torch.full((1, 2), 0.001),),
                     module=nn.RMSNorm(2).eval(),
                 ),

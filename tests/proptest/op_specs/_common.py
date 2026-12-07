@@ -103,7 +103,11 @@ class OpSpec:
     xfail_raises: T.Type[Exception] = AssertionError
     # Concrete counterexamples must run even when random draws miss them.
     # Static-export examples only; dynamic coverage has separate opt-in.
-    regression_samples: T.Tuple[OpSample, ...] = ()
+    # Factories defer APIs absent from older torch versions until execution;
+    # the registry must remain importable by their catalog tests.
+    regression_samples: T.Tuple[
+        T.Union[OpSample, T.Callable[[], OpSample]], ...
+    ] = ()
     # When True, the spec is also exercised under the dynamic-axes
     # variant of the proptest driver: every rank>=1 input has axis 0
     # marked as a runtime dim. Default False so that adding this knob

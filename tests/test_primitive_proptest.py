@@ -82,6 +82,8 @@ def test_op_property(spec: OpSpec) -> None:
         )
 
     for sample in spec.regression_samples:
+        if callable(sample):
+            sample = sample()
         _inner = example(sample=sample)(_inner)
     _inner()
 
