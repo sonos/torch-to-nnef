@@ -107,7 +107,45 @@ def test_masked_scatter_edge_cases(case):
     )
 
 
-@pytest.mark.parametrize("trace_index", [0, 1, 3])
+@pytest.mark.parametrize("shape", [(2, 0), (2, 0, 3), (2, 3, 0), (0, 2, 0)])
+@pytest.mark.parametrize("version", TractNNEF.OFFICIAL_SUPPORTED_VERSIONS)
+def test_masked_scatter_empty_axes(shape, version):
+    assert_outputs_close_nan_aware(
+        MaskedScatter(),
+        (torch.empty(shape), torch.tensor(True), torch.empty(0)),
+        TractNNEF(version),
+        tolerance=TractCheckTolerance.EXACT,
+    )
+
+
+def test_masked_scatter_empty_broadcast_input():
+    assert_outputs_close_nan_aware(
+        MaskedScatter(),
+        (
+            torch.ones(2, 1, 3),
+            torch.empty(1, 0, 1, dtype=torch.bool),
+            torch.empty(0),
+        ),
+        TractNNEF.latest(),
+        tolerance=TractCheckTolerance.EXACT,
+    )
+
+
+def test_masked_scatter_dynamic_with_static_empty_axis(tmp_path):
+    cases = [
+        (torch.empty(batch, 0, 3), torch.tensor(True), torch.empty(0))
+        for batch in (2, 4, 0)
+    ]
+    _check_dynamic(
+        tmp_path,
+        MaskedScatter(),
+        cases,
+        {"input_0": {0: "B"}},
+        TractNNEF.latest(),
+    )
+
+
+@pytest.mark.parametrize("trace_index", [0, 1, 3, 4])
 def test_masked_scatter_dynamic_sizes_and_values(tmp_path, trace_index):
     cases = []
     for batch, length, active in [
@@ -115,6 +153,8 @@ def test_masked_scatter_dynamic_sizes_and_values(tmp_path, trace_index):
         (1, 5, False),
         (4, 2, True),
         (0, 3, False),
+        (2, 0, False),
+        (0, 0, False),
     ]:
         x = torch.arange(batch * length, dtype=torch.float32).reshape(
             batch, length

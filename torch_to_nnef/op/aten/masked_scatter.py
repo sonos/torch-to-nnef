@@ -64,6 +64,16 @@ def masked_scatter(node, op_helper, inference_target, **kwargs):
     expanded = emit(
         "or", [mask, false], "mask", output.shape, np.bool_, align=True
     )
+    if not inference_target.has_dynamic_axes and 0 in output.shape:
+        # An empty output consumes no source values. Avoid reshaping empty
+        # tensors altogether, including on older Tract versions.
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "select",
+            inputs=[expanded, x, x],
+            maybe_cast_align_tract=False,
+        )
+        return ["tract_core"]
     flat = emit(
         "reshape", [expanded], "flat_mask", [-1], np.bool_, {"shape": [-1]}
     )
@@ -137,6 +147,57 @@ def masked_scatter(node, op_helper, inference_target, **kwargs):
     shape = emit(
         "tract_core_shape_of", [expanded], "shape", [output.rank], np.int64
     )
+    if output.rank and inference_target.has_dynamic_axes:
+        # NNEF reshape treats zero as "copy the input axis". For an empty
+        # output, reshape one dummy value to singleton axes instead: the
+        # final select broadcasts it against the empty mask. Nonempty
+        # dimensions are bounded by the flat size and stay unchanged.
+        one = constant("one", torch.ones(1, dtype=torch.int64))
+        size = emit("tract_core_shape_of", [values], "size", [1], np.int64)
+        shape = emit(
+            "min", [shape, size], "bounded_shape", [output.rank], np.int64
+        )
+        shape = emit("max", [shape, one], "safe_shape", [output.rank], np.int64)
+        safe_size = emit("max", [size, one], "safe_size", [1], np.int64)
+        values = emit(
+            "concat",
+            [values, dummy],
+            "padded_values",
+            [-1],
+            source.dtype,
+            {"axis": 0},
+        )
+        values = emit(
+            "slice",
+            [values],
+            "nonempty_values",
+            [-1],
+            source.dtype,
+            {"axes": [0], "begin": [0], "end": nnef.Identifier(safe_size.name)},
+        )
+        # Express the volume using exactly the reshape dimensions, so
+        # Tract can prove the symbolic element counts agree.
+        volume = one
+        for axis in range(output.rank):
+            dim = emit(
+                "slice",
+                [shape],
+                f"safe_dim_{axis}",
+                [1],
+                np.int64,
+                {"axes": [0], "begin": [axis], "end": [axis + 1]},
+            )
+            volume = emit(
+                "mul", [volume, dim], f"safe_volume_{axis}", [1], np.int64
+            )
+        values = emit(
+            "tract_core_broadcast",
+            [values],
+            "safe_values",
+            [-1],
+            source.dtype,
+            {"shape": nnef.Identifier(volume.name)},
+        )
     values = emit(
         "reshape",
         [values],
