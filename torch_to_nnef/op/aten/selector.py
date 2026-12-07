@@ -1412,6 +1412,15 @@ def scatter_reduce(node, op_helper, inference_target, **kwargs):
 
 
 @OP_REGISTRY.register()
+def index_reduce(node, op_helper, inference_target, **kwargs):
+    """Reduce whole source slices using a vector of destination indices."""
+    if not isinstance(inference_target, TractNNEF):
+        raise T2NErrorNotImplemented(inference_target)
+    _check_scatter_reduction_supported(inference_target)
+    return emit_scatter_reduce(node, op_helper, index_vector=True)
+
+
+@OP_REGISTRY.register()
 def select_scatter(node, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:select_scatter' to NNEF.
 
