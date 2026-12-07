@@ -1,0 +1,43 @@
+extension tract_registry tract_core;
+
+# Input is arranged with the reduction axis last; q is a vector.
+fragment tract_quantile<?>(
+    input: tensor<?>, q: tensor<?>, axis: integer, value_dtype: string,
+    outer_axes: integer[],
+    lower: logical, higher: logical, nearest: logical, midpoint: logical
+) -> (output: tensor<?>)
+{
+    shape = tract_core_shape_of(input);
+    extent = slice(shape, axes=[0], begin=[axis], end=[axis + 1]);
+    sorted_values, sorted_indices = tract_core_topk(
+        input, k=extent, axis=axis, largest=false);
+    last_index = sub(tract_core_cast(extent, to='i64'), [1]);
+    last_rank = tract_core_cast(last_index, to=value_dtype);
+    ranks = mul(q, last_rank);
+    below = floor(ranks);
+    above = ceil(ranks);
+    lo = tract_core_gather(sorted_values,
+        tract_core_cast(below, to='i64'), axis=axis);
+    hi = tract_core_gather(sorted_values,
+        tract_core_cast(above, to='i64'), axis=axis);
+    zero = tract_core_cast(0.0, to=value_dtype);
+    one = tract_core_cast(1.0, to=value_dtype);
+    half = tract_core_cast(0.5, to=value_dtype);
+    two = tract_core_cast(2.0, to=value_dtype);
+    fraction = sub(ranks, below);
+    even = eq(below, mul(floor(mul(below, half)), two));
+    rounded = select(or(gt(fraction, half), and(eq(fraction, half), not(even))),
+        above, below);
+    close = tract_core_gather(sorted_values,
+        tract_core_cast(rounded, to='i64'), axis=axis);
+    weight = select(midpoint, select(eq(below, above), zero, half), sub(ranks, below));
+    spread_weight = unsqueeze(weight, axes=outer_axes);
+    difference = sub(hi, lo);
+    interpolated = select(lt(spread_weight, half),
+        add(lo, mul(spread_weight, difference)),
+        sub(hi, mul(sub(one, spread_weight), difference)));
+    selected = select(lower, lo,
+        select(higher, hi, select(nearest, close, interpolated)));
+    last = tract_core_gather(sorted_values, last_index, axis=axis);
+    output = select(ne(last, last), last, selected);
+}

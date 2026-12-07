@@ -1,0 +1,38 @@
+extension tract_registry tract_core;
+
+# Keep the reduced axis so the caller can implement keepdim or squeeze it.
+fragment tract_median<?>(input: tensor<?>, axis: integer)
+    -> (values: tensor<?>, indices: tensor<integer>)
+{
+    shape = tract_core_shape_of(input);
+    extent = slice(shape, axes=[0], begin=[axis], end=[axis + 1]);
+    sorted_values, sorted_indices = tract_core_topk(
+        input, k=extent, axis=axis, largest=false);
+    count = tract_core_cast(extent, to='i64');
+    last_position = sub(count, [1]);
+    position = div(last_position, [2]);
+    middle = tract_core_gather(sorted_values, position, axis=axis);
+    middle_index = tract_core_gather(sorted_indices, position, axis=axis);
+    last = tract_core_gather(sorted_values, last_position, axis=axis);
+    last_index = tract_core_gather(sorted_indices, last_position, axis=axis);
+    # Median propagates any NaN in the slice; ascending top-k puts NaNs last.
+    has_nan = ne(last, last);
+    values = select(has_nan, last, middle);
+    indices = select(has_nan, last_index, middle_index);
+}
+
+fragment tract_median_all<?>(
+    input: tensor<?>, empty_value: tensor<?>, value_dtype: string
+) -> (output: tensor<?>)
+{
+    flat = reshape(input, shape=[-1]);
+    extent = tract_core_shape_of(flat);
+    safe_extent = max(extent, [1]);
+    typed_empty = tract_core_cast(empty_value, to=value_dtype);
+    dummy = reshape(typed_empty, shape=[1]);
+    padded = concat([flat, dummy], axis=0);
+    safe_input = tract_core_dyn_slice(padded, axis=0, start=0,
+        end=safe_extent, len=safe_extent);
+    values, indices = tract_median(safe_input, axis=0);
+    output = squeeze(values, axes=[0]);
+}
