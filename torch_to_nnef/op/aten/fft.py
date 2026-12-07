@@ -10,6 +10,7 @@ import torch
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
+from torch_to_nnef.op.aten.real_nd_fft import emit_real_nd_fft
 from torch_to_nnef.op.helper import (
     AtenOpRegistry,
     add_single_output_op,
@@ -746,6 +747,20 @@ def fft_irfft(g, node, name_to_tensor, inference_target, **kwargs):
         attrs={"axes": [complex_axis]},
     )
     return ["tract_core"]
+
+
+@OP_REGISTRY.register()
+def fft_rfftn(node, op_helper, inference_target, **kwargs):
+    """Real N-dimensional FFT with explicit sizing and normalization."""
+    _check_fft_target(inference_target)
+    return emit_real_nd_fft(node, op_helper, inverse=False)
+
+
+@OP_REGISTRY.register()
+def fft_irfftn(node, op_helper, inference_target, **kwargs):
+    """Inverse real N-dimensional FFT with odd/even output lengths."""
+    _check_fft_target(inference_target)
+    return emit_real_nd_fft(node, op_helper, inverse=True)
 
 
 @OP_REGISTRY.register()

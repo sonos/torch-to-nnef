@@ -105,6 +105,7 @@ STR_TO_NUMPY_DTYPE = {
     "Half": np.float16,
     "BFloat16": ml_dtypes.bfloat16,
     "ComplexFloat": np.complex64,
+    "ComplexDouble": np.complex128,
     "TDim": np.bool_,
     "tdim": np.bool_,
     "UInt16": np.uint16,
