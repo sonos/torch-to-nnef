@@ -1,0 +1,57 @@
+extension tract_registry tract_core;
+
+# Only touched destinations are initialized when include_self is false.
+fragment tract_scatter_reduce<?>(
+    input: tensor<?>, indices: tensor<integer>, source: tensor<?>,
+    neutral: tensor<?>, axis: integer, reduction: string,
+    include_self: logical, value_dtype: string, output_dtype: string,
+    index_shape: integer[]
+) -> (output: tensor<?>)
+{
+    typed_input = tract_core_cast(input, to=value_dtype);
+    typed_source = tract_core_cast(source, to=value_dtype);
+    typed_neutral = tract_core_cast(neutral, to=value_dtype);
+    resets = tract_core_broadcast(typed_neutral, shape=index_shape);
+    reset_input = tract_core_scatter_elements(
+        typed_input, indices, resets, axis=axis, reduction='none');
+    initial = select(include_self, typed_input, reset_input);
+    reduced = tract_core_scatter_elements(initial, indices, typed_source,
+        axis=axis, reduction=reduction);
+    output = tract_core_cast(reduced, to=output_dtype);
+}
+
+fragment tract_scatter_mean<?>(
+    input: tensor<?>, indices: tensor<integer>, source: tensor<?>,
+    neutral: tensor<?>, axis: integer, include_self: logical,
+    value_dtype: string, output_dtype: string, integer: logical,
+    input_shape: integer[], index_shape: integer[]
+) -> (output: tensor<?>)
+{
+    # PyTorch rounds the sum and counts to the output dtype before division.
+    rounded_total = tract_scatter_reduce(input, indices, source, neutral,
+        axis=axis, reduction='add', include_self=include_self,
+        value_dtype=value_dtype, output_dtype=output_dtype, index_shape=index_shape);
+    total = tract_core_cast(rounded_total, to=value_dtype);
+    zero = tract_core_cast(0, to=value_dtype);
+    one = tract_core_cast(1, to=value_dtype);
+    count_seed = select(include_self, one, zero);
+    initial_count = tract_core_broadcast(count_seed, shape=input_shape);
+    increments = tract_core_broadcast(one, shape=index_shape);
+    accumulated_counts = tract_core_scatter_elements(initial_count, indices, increments,
+        axis=axis, reduction='add');
+    rounded_counts = tract_core_cast(accumulated_counts, to=output_dtype);
+    counts = tract_core_cast(rounded_counts, to=value_dtype);
+    denominator = select(eq(counts, zero), one, counts);
+    quotient = div(total, denominator);
+    # Integer means round down; Tract integer division truncates toward zero.
+    negative_total = lt(total, zero);
+    negative_count = lt(denominator, zero);
+    different_signs = or(and(negative_total, not(negative_count)),
+        and(not(negative_total), negative_count));
+    floored = select(
+        and(ne(total, mul(quotient, denominator)),
+            different_signs),
+        sub(quotient, one), quotient);
+    rounded = select(integer, floored, quotient);
+    output = tract_core_cast(rounded, to=output_dtype);
+}

@@ -167,6 +167,8 @@ class InputsAlignBetweenAtenAndTorch:
             ATEN_PROD: cls.aten_prod,
             ATEN_REPEAT_INTERLEAVE: cls.aten_repeat_interleave,
             ATEN_SCALAR_TENSOR: cls.aten_scalar_tensor,
+            "aten::scatter_reduce": cls.aten_scatter_reduce,
+            "aten::scatter_reduce_": cls.aten_scatter_reduce,
             ATEN_SCALED_DOT_PRODUCT_ATTENTION: cls.aten_scaled_dot_product_attention,  # noqa: E501
             ATEN_TO: cls.aten_to,
             ATEN_TO_COPY: cls.aten_to_copy,
@@ -182,6 +184,14 @@ class InputsAlignBetweenAtenAndTorch:
         to_call = map_align.get(kind)
         if to_call:
             return to_call(args, kwargs)
+        return args, kwargs
+
+    @staticmethod
+    def aten_scatter_reduce(args, kwargs):
+        """The JIT stores the keyword-only include_self flag positionally."""
+        if len(args) == 6:
+            kwargs["include_self"] = args[5]
+            args = args[:5]
         return args, kwargs
 
     @staticmethod

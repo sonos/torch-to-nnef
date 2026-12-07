@@ -2576,7 +2576,7 @@ def _scatter_add_sample_st() -> st.SearchStrategy[OpSample]:
 def _scatter_reduce_sample_st(
     reduce_mode: str,
 ) -> st.SearchStrategy[OpSample]:
-    """`Tensor.scatter_reduce(dim, index, src, reduce, include_self=True)`."""
+    """Indexed reductions with duplicate indices and both include_self modes."""
 
     @st.composite
     def _draw(draw) -> OpSample:
@@ -2591,8 +2591,9 @@ def _scatter_reduce_sample_st(
             )
         )
         dim = draw(st.integers(min_value=0, max_value=rank - 1))
-        idx_dim_size = draw(st.integers(min_value=1, max_value=shape[dim]))
-        idx_shape = list(shape)
+        idx_dim_size = draw(st.integers(min_value=0, max_value=shape[dim] + 1))
+        include_self = draw(st.booleans())
+        idx_shape = [draw(st.integers(min_value=1, max_value=d)) for d in shape]
         idx_shape[dim] = idx_dim_size
         idx = draw(
             tensor_st(
@@ -2618,13 +2619,14 @@ def _scatter_reduce_sample_st(
                 domain=Interval(-10.0, 10.0),
             )
         )
+        dim = dim - rank if draw(st.booleans()) else dim
         op_fn = (
-            lambda d, r: (
+            lambda d, r, own: (
                 lambda t, i, s: t.scatter_reduce(
-                    d, i, s, reduce=r, include_self=True
+                    d, i, s, reduce=r, include_self=own
                 )
             )
-        )(dim, reduce_mode)
+        )(dim, reduce_mode, include_self)
         return OpSample(inputs=(x, idx, src), module=TernaryPrimitive(op_fn))
 
     return _draw()
@@ -2760,24 +2762,35 @@ def _sort_scatter_specs() -> T.List[OpSpec]:
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("sum"),
             tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="scatter_reduce-prod-xfail",
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("prod"),
             tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="scatter_reduce-amax-xfail",
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("amax"),
             tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="scatter_reduce-amin-xfail",
             aten_ops=("scatter_reduce",),
             sample_st=_scatter_reduce_sample_st("amin"),
             tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
+        ),
+        OpSpec(
+            name="scatter_reduce-mean",
+            aten_ops=("scatter_reduce",),
+            sample_st=_scatter_reduce_sample_st("mean"),
+            tolerance=TractCheckTolerance.APPROXIMATE,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="select_scatter",
