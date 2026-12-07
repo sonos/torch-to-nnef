@@ -3803,24 +3803,34 @@ def _strided_view_specs() -> T.Tuple[OpSpec, ...]:
     )
 
 
-def _scatter_specs() -> T.Tuple[OpSpec, ...]:
-    """Writes at runtime-computed positions.
+@st.composite
+def _masked_scatter_sample_st(draw):
+    shape = draw(shape_st(min_rank=1, max_rank=3, max_dim=4))
+    dtype = draw(
+        st.sampled_from([torch.float32, torch.float16, torch.int64, torch.bool])
+    )
+    x = draw(tensor_st(shape, dtype, domain=Interval(-10, 10)))
+    mask_shape = tuple(draw(st.sampled_from([1, size])) for size in shape)
+    mask = draw(tensor_st(mask_shape, torch.bool))
+    count = int(mask.expand(shape).sum())
+    extra = draw(st.integers(min_value=0, max_value=3))
+    source = draw(tensor_st((count + extra,), dtype, domain=Interval(-10, 10)))
+    return OpSample(
+        inputs=(x, mask, source),
+        module=TernaryPrimitive(lambda t, m, s: t.masked_scatter(m, s)),
+    )
 
-    Not translated yet: each spec carries `nnef_gap`, so the tract
-    driver asserts the failure and the ONNX sweep still measures
-    it. Implementing one means deleting that one field.
-    """
+
+def _scatter_specs() -> T.Tuple[OpSpec, ...]:
+    """Writes at runtime-computed positions, including remaining gaps."""
     return (
         # -- scatter / gather variants --
-        gap_spec(
-            "masked_scatter",
-            mask_st(
-                lambda t, m, s: t.masked_scatter(m, s),
-                "masked_scatter",
-                with_source=True,
-            ),
-            "consumes the source in mask order, so the read index is itself "
-            "a cumulative sum of the mask",
+        OpSpec(
+            name="masked_scatter",
+            aten_ops=("masked_scatter",),
+            sample_st=_masked_scatter_sample_st(),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         gap_spec(
             "put",
