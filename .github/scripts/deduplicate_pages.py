@@ -100,6 +100,10 @@ def migrate(root, site_prefix, max_bytes=LIMIT):
         )
         if count != 1:
             raise ValueError(f"Expected exactly one binary URL in {loader}")
+        if binary.name in replacement:
+            raise ValueError(
+                f"Additional WASM reference in {loader}: {binary.name}"
+            )
         # Fail before changing anything if another file names this binary.
         # The published corpus has one loader per binary. New reference
         # styles need explicit support instead of silently breaking pages.
@@ -127,6 +131,26 @@ def migrate(root, site_prefix, max_bytes=LIMIT):
             "size": binary.stat().st_size,
         }
         plans.append((binary, loader, replacement, destination))
+
+    # Keep retired mappings and payloads, but do not require a loader that a
+    # later mike build removed or renamed. A restored loader must still pin
+    # its payload; rebuilding its binary above replaces the mapping normally.
+    planned_loaders = {loader for _, loader, _, _ in plans}
+    for old_path, entry in entries.items():
+        loader = (root / old_path).with_name(
+            Path(old_path).name.removesuffix("_bg.wasm") + ".js"
+        )
+        if not loader.is_file():
+            entry["retired"] = True
+        else:
+            entry.pop("retired", None)
+            if (
+                loader not in planned_loaders
+                and prefix + entry["path"] not in loader.read_text()
+            ):
+                raise ValueError(
+                    f"Loader no longer pins its original payload: {loader}"
+                )
 
     # Verify both existing retained payloads and collision-free destinations.
     for old_path, entry in entries.items():
@@ -169,7 +193,10 @@ def migrate(root, site_prefix, max_bytes=LIMIT):
         loader = (root / old_path).with_name(
             Path(old_path).name.removesuffix("_bg.wasm") + ".js"
         )
-        if prefix + entry["path"] not in loader.read_text():
+        if (
+            not entry.get("retired")
+            and prefix + entry["path"] not in loader.read_text()
+        ):
             raise ValueError(
                 f"Loader no longer pins its original payload: {loader}"
             )
@@ -185,6 +212,9 @@ def migrate(root, site_prefix, max_bytes=LIMIT):
         "after_bytes": after,
         "saved_bytes": before - after,
         "migrated_binaries": len(plans),
+        "retired_mappings": sum(
+            bool(e.get("retired")) for e in entries.values()
+        ),
         "unchanged_files_verified": len(unchanged),
         "retained_shared_binaries": len(list((root / ASSETS).glob("*.wasm"))),
     }

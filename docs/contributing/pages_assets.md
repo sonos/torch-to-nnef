@@ -13,10 +13,14 @@ before pushing. Shared binaries remain committed to `gh-pages` under
 `shared-assets/<sha256>.wasm`; no external hosting is involved. The accompanying
 `wasm-manifest.json` records each original path, hash, and byte size. Existing
 shared binaries are retained on subsequent releases.
+If a later build removes or renames a loader, its old manifest mapping is
+marked retired and its payload remains available and hash-checked. A returning
+loader must pin the original payload or ship a new binary to migrate.
 
 The migration only rewrites recognized wasm-bindgen `new URL(...,
 import.meta.url)` expressions. It rejects unfamiliar loaders or additional
-references before removing the original binaries. It checks payload hashes,
+references, including references inside the loader itself, before removing
+the original binaries. It checks payload hashes,
 verifies unrelated files remain unchanged, and counts version aliases as
 copies when enforcing a 900 MB publication budget. Each documentation PR runs
 the migration against the existing published versions as well as unit tests.

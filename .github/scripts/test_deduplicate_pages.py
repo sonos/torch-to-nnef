@@ -1,6 +1,7 @@
 """Preserve version-pinned demo loaders while deduplicating Pages payloads."""
 
 import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -120,6 +121,81 @@ class PagesAssetsTests(unittest.TestCase):
 
     def test_corrupt_payload_rejected(self):
         self.demo("v1")
+        migrate(self.root, "/project/")
+        next((self.root / "shared-assets").glob("*.wasm")).write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "Corrupt shared payload"):
+            migrate(self.root, "/project/")
+
+    def test_extra_reference_in_loader_fails_before_any_changes(self):
+        self.demo("v1")
+        folder = self.demo("v2")
+        loader = folder / "demo.js"
+        loader.write_text(loader.read_text() + "fetch('demo_bg.wasm');\n")
+        before = {
+            p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()
+        }
+        with self.assertRaisesRegex(ValueError, "Additional WASM reference"):
+            migrate(self.root, "/project/")
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        self.assertFalse((self.root / "shared-assets").exists())
+
+    def test_removed_loader_retires_mapping_and_preserves_payload(self):
+        folder = self.demo("v1")
+        migrate(self.root, "/project/")
+        loader = folder / "demo.js"
+        original_loader = loader.read_text()
+        loader.unlink()
+        result = migrate(self.root, "/project/")
+        self.assertEqual(result["retired_mappings"], 1)
+        manifest_path = self.root / "shared-assets/wasm-manifest.json"
+        entry = json.loads(manifest_path.read_text())["binaries"][
+            "v1/html/demo_bg.wasm"
+        ]
+        self.assertTrue(entry["retired"])
+        self.assertEqual(
+            (self.root / entry["path"]).read_bytes(), b"original-wasm"
+        )
+        before = manifest_path.read_bytes()
+        migrate(self.root, "/project/")
+        self.assertEqual(before, manifest_path.read_bytes())
+        # A returning loader can reuse the original immutable payload.
+        loader.write_text(original_loader)
+        self.assertEqual(migrate(self.root, "/project/")["retired_mappings"], 0)
+        self.assertNotIn(
+            "retired",
+            json.loads(manifest_path.read_text())["binaries"][
+                "v1/html/demo_bg.wasm"
+            ],
+        )
+
+    def test_renamed_demo_keeps_old_mapping_and_migrates_new_binary(self):
+        folder = self.demo("v1")
+        migrate(self.root, "/project/")
+        (folder / "demo.js").unlink()
+        (folder / "renamed.js").write_text(
+            "new URL('renamed_bg.wasm', import.meta.url)"
+        )
+        (folder / "renamed_bg.wasm").write_bytes(b"new-wasm")
+        result = migrate(self.root, "/project/")
+        self.assertEqual(result["retired_mappings"], 1)
+        self.assertEqual(result["migrated_binaries"], 1)
+        self.assertEqual(result["retained_shared_binaries"], 2)
+
+    def test_retired_mapping_does_not_allow_incorrect_restored_loader(self):
+        folder = self.demo("v1")
+        migrate(self.root, "/project/")
+        (folder / "demo.js").unlink()
+        migrate(self.root, "/project/")
+        (folder / "demo.js").write_text(
+            "new URL('missing.wasm', import.meta.url)"
+        )
+        with self.assertRaisesRegex(ValueError, "no longer pins"):
+            migrate(self.root, "/project/")
+
+    def test_retired_payload_is_still_checked(self):
+        folder = self.demo("v1")
+        migrate(self.root, "/project/")
+        (folder / "demo.js").unlink()
         migrate(self.root, "/project/")
         next((self.root / "shared-assets").glob("*.wasm")).write_bytes(b"bad")
         with self.assertRaisesRegex(ValueError, "Corrupt shared payload"):
