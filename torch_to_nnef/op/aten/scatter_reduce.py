@@ -16,8 +16,12 @@ from torch_to_nnef.torch_graph.ir_data import PythonConstant
 from torch_to_nnef.utils import torch_version
 
 
-def emit_scatter_reduce(node, op_helper):
-    """Match PyTorch accumulation and trim source to the index shape."""
+def emit_scatter_reduce(node, op_helper, *, index_vector=False):
+    """Prepare tensors for the shared indexed-reduction fragments.
+
+    index_vector selects index_reduce: broadcast one index per source slice
+    and retain its input-dtype accumulation, including for half precision.
+    """
     x_node, dim_node, index_node, source_node, mode_node, self_node = (
         node.inputs
     )
@@ -69,7 +73,42 @@ def emit_scatter_reduce(node, op_helper):
     x = promote_scalar(x, "vector_input")
     index = promote_scalar(index, "vector_index")
     source = promote_scalar(source, "vector_source")
-    index_rank = max(1, index_node.rank)
+    if index_vector:
+        # index_reduce assigns each source slice one destination index.
+        axes = [i for i in range(len(source.shape)) if i != axis]
+        if axes:
+            index = emit(
+                "unsqueeze",
+                [index],
+                "slice_indices",
+                [
+                    index.shape[0] if i == axis else 1
+                    for i in range(len(source.shape))
+                ],
+                index.dtype,
+                {"axes": axes},
+            )
+        source_shape = [
+            resolve_attr_axis_size(op_helper, source_node, i)
+            for i in range(source_node.rank)
+        ] or [1]
+        index = emit(
+            "tract_core_broadcast",
+            [index],
+            "expanded_indices",
+            source.shape,
+            index.dtype,
+            {"shape": source_shape},
+        )
+        index = emit(
+            "tract_core_cast",
+            [index],
+            "integer_indices",
+            index.shape,
+            np.int64,
+            {"to": "i64"},
+        )
+    index_rank = len(index.shape)
 
     # Tract iterates over updates, while PyTorch iterates over indices.
     # Explicit lengths also preserve zero-size index axes.
@@ -124,11 +163,14 @@ def emit_scatter_reduce(node, op_helper):
         )
     )
     # CPU scatter kernels gained float32 accumulation for half in PyTorch 2.1.
+    # index_reduce still accumulates in the input dtype.
     attrs = {
         "axis": axis,
         "include_self": self_node.data,
         "value_dtype": "f32"
-        if dtype == torch.float16 and torch_version() >= "2.1.0"
+        if dtype == torch.float16
+        and not index_vector
+        and torch_version() >= "2.1.0"
         else TORCH_DTYPE_TO_TRACT_STR[dtype],
         "output_dtype": TORCH_DTYPE_TO_TRACT_STR[dtype],
         "index_shape": index_shape,
