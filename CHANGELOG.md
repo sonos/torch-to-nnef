@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+## [0.25.4] - 2026-12-07
+
 ### Added
 
 - **`masked_scatter`** (core): export mask broadcasting and sequential source consumption, including in-place calls, empty tensors, and dynamic shapes, through a reusable NNEF fragment. Complex tensors remain unsupported. ([#471](https://github.com/sonos/torch-to-nnef/pull/471), [#472](https://github.com/sonos/torch-to-nnef/pull/472))
