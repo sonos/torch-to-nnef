@@ -725,7 +725,7 @@ def _rms_norm_sample_st() -> st.SearchStrategy[OpSample]:
         for _ in range(leading_rank):
             leading.append(draw(st.integers(min_value=1, max_value=3)))
         shape = tuple(leading + [norm_size])
-        # Keep inputs away from zero to avoid divide-by-near-zero in RMS.
+        # Include small values, where the default epsilon affects outputs.
         x = draw(
             tensor_st(
                 shape,
@@ -750,9 +750,20 @@ def _norm_specs() -> T.List[OpSpec]:
         ),
         OpSpec(
             name="rms_norm-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(torch.full((1, 2), 0.001),),
+                    module=nn.RMSNorm(2).eval(),
+                ),
+            ),
             aten_ops=("rms_norm",),
             sample_st=_rms_norm_sample_st(),
             tolerance=TractCheckTolerance.ULTRA,
+            xfail_reason=(
+                "the RMSNorm emitter substitutes eps=1e-6 for None instead "
+                "of the input dtype's epsilon; f32 input filled with 0.001 "
+                "produces 0.707107 instead of PyTorch's 0.945245"
+            ),
         ),
     ]
 

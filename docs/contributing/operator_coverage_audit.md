@@ -10,7 +10,7 @@ Existing minimum-version checks remain in place for older targets.
 
 ## Re-enabled property tests
 
-Twenty specs no longer carry expected-failure exclusions:
+Nineteen specs no longer carry expected-failure exclusions:
 
 - Boolean reductions: `any(dim)` and `all(dim)`.
 - Scatter: `scatter_add` and `scatter_reduce` sum, product, minimum,
@@ -18,7 +18,6 @@ Twenty specs no longer carry expected-failure exclusions:
 - Indexed updates: `index_fill`, `index_copy`, `index_add`, and
   `index_put(accumulate=True)`.
 - Floating-point classifiers: `isnan`, `isinf`, `isposinf`, and `isneginf`.
-- `rms_norm`, at its existing numerical tolerance.
 - Nearest-exact 2D interpolation.
 - Grid sampling: bilinear/zeros, nearest/border, and bicubic/reflection.
 
@@ -28,7 +27,7 @@ not establish support for all operator options or dtypes.
 
 ## Remaining failures
 
-Fifteen specs retain executable, strict expected-failure marks:
+Sixteen specs retain executable, strict expected-failure marks:
 
 | Family | Current limitation |
 | --- | --- |
@@ -37,6 +36,7 @@ Fifteen specs retain executable, strict expected-failure marks:
 | `isclose` | Finite versus infinite inputs can compare equal. |
 | `atan2` | Zero/zero yields NaN rather than zero; signed-zero handling is also incomplete. |
 | Native layer/group normalization | Direct ATen node signatures do not match the emitter's unpacking. |
+| RMSNorm | The emitter substitutes `1e-6` for an unspecified epsilon instead of the input dtype's epsilon. An f32 input filled with `0.001` produces `0.707107` instead of PyTorch's `0.945245`. |
 | Linear 1D, bilinear 2D with either corner mode, trilinear 3D, bicubic 2D interpolation | Runtime support exists, but explicit f32 examples exceed the existing 1e-6 tolerance. The exclusions no longer claim the operators are missing. |
 | Complex `sgn` | Squared magnitudes underflow for tiny complex values. |
 
