@@ -23,15 +23,15 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
 
     -  and support from full `aten::`:
 
-    [=406/555 "406/555"]
+    [=407/555 "407/555"]
 
-     (total operators listed as supported by `torch_to_nnef` being 460)
+     (total operators listed as supported by `torch_to_nnef` being 461)
 
     <div class="op-filter-container" markdown="0">
     <form class="op-filter-form">
     <label><input type="radio" name="op-filter-TractNNEF" value="all" checked> All (555)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (406)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (149)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (407)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (148)</label>
     <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (45)</label>
     </form>
     <table class="op-table">
@@ -457,7 +457,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.prelu.html">prelu</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.put.html">put</a></td><td></td><td>✅</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.qr.html">qr</a></td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported cross-ok"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.quantile.html">quantile</a></td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.quantile.html">quantile</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.quantize_per_channel.html">quantize_per_channel</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.quantize_per_tensor.html">quantize_per_tensor</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.quantize_per_tensor_dynamic.html">quantize_per_tensor_dynamic</a></td><td></td><td>❌</td><td>-</td></tr>
