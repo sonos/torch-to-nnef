@@ -3834,6 +3834,34 @@ def _masked_scatter_sample_st(draw):
     )
 
 
+@st.composite
+def _index_reduce_sample_st(draw):
+    shape = draw(shape_st(min_rank=1, max_rank=3, max_dim=4))
+    axis = draw(st.integers(min_value=0, max_value=len(shape) - 1))
+    updates = draw(st.integers(min_value=0, max_value=6))
+    source_shape = list(shape)
+    source_shape[axis] = updates
+    x = draw(tensor_st(shape, torch.float32, domain=Interval(-3, 3)))
+    source = draw(
+        tensor_st(tuple(source_shape), torch.float32, domain=Interval(-3, 3))
+    )
+    index_dtype = draw(st.sampled_from([torch.int32, torch.int64]))
+    index = draw(
+        tensor_st((updates,), index_dtype, domain=Interval(0, shape[axis] - 1))
+    )
+    mode = draw(st.sampled_from(["prod", "amin", "amax", "mean"]))
+    include_self = draw(st.booleans())
+    axis = axis - len(shape) if draw(st.booleans()) else axis
+    return OpSample(
+        inputs=(x, index, source),
+        module=TernaryPrimitive(
+            lambda t, i, s: t.index_reduce(
+                axis, i, s, mode, include_self=include_self
+            )
+        ),
+    )
+
+
 def _scatter_specs() -> T.Tuple[OpSpec, ...]:
     """Writes at runtime-computed positions, including remaining gaps."""
     return (
@@ -3858,17 +3886,12 @@ def _scatter_specs() -> T.Tuple[OpSpec, ...]:
             "indexes the flattened tensor, so a lowering has to reshape "
             "around it; no emitter does",
         ),
-        gap_spec(
-            "index_reduce",
-            index_pair_st(
-                lambda t, s: t.clone().index_reduce_(
-                    0, torch.tensor([0, 1]), s, "amax"
-                ),
-                "index_reduce",
-            ),
-            "no emitter, and the export crashes with a bare TypeError "
-            "instead of naming the operator",
-            stage=NnefGapStage.RAW_ERROR,
+        OpSpec(
+            name="index_reduce",
+            aten_ops=("index_reduce",),
+            sample_st=_index_reduce_sample_st(),
+            tolerance=TractCheckTolerance.APPROXIMATE,
+            dynamic_axes_compatible=True,
         ),
         gap_spec(
             "segment_reduce",
