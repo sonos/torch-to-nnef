@@ -1,0 +1,2 @@
+extension tract_registry tract_onnx;
+# Registry dependency for primitives provided by tract-onnx-opl.

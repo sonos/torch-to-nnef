@@ -590,6 +590,12 @@ def _compute_archive_settings(
 def _log_extensions_and_success(
     active_custom_extensions, inference_target, nnef_exp_file_path: Path
 ) -> None:
+    if "tract_registry tract_onnx" in active_custom_extensions:
+        LOGGER.warning(
+            "This export uses nonzero-based selection and requires the "
+            "tract_onnx registry. Enable --nnef-tract-onnx in the Tract CLI "
+            "or register tract-onnx-opl in your custom runtime."
+        )
     if len(active_custom_extensions) > 0:
         LOGGER.info(
             (
