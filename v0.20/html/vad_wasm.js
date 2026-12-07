@@ -344,7 +344,7 @@ async function __wbg_init(module_or_path) {
     }
 
     if (typeof module_or_path === 'undefined') {
-        module_or_path = new URL('vad_wasm_bg.wasm', import.meta.url);
+        module_or_path = new URL("/torch-to-nnef/shared-assets/724a59a7ac25638805845e7dcc6de5419a9517d3c5b6f4a7f83f5868882b1764.wasm", import.meta.url);
     }
     const imports = __wbg_get_imports();
 
