@@ -92,6 +92,8 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_REPEAT_INTERLEAVE,
     ATEN_SCALAR_TENSOR,
     ATEN_SCALED_DOT_PRODUCT_ATTENTION,
+    ATEN_SCATTER_REDUCE,
+    ATEN_SCATTER_REDUCE_,
     ATEN_SEARCHSORTED,
     ATEN_SELECT,
     ATEN_SIZE_KIND,
@@ -168,6 +170,8 @@ class InputsAlignBetweenAtenAndTorch:
             ATEN_REPEAT_INTERLEAVE: cls.aten_repeat_interleave,
             ATEN_SCALAR_TENSOR: cls.aten_scalar_tensor,
             ATEN_SCALED_DOT_PRODUCT_ATTENTION: cls.aten_scaled_dot_product_attention,  # noqa: E501
+            ATEN_SCATTER_REDUCE: cls.aten_scatter_reduce,
+            ATEN_SCATTER_REDUCE_: cls.aten_scatter_reduce,
             ATEN_TO: cls.aten_to,
             ATEN_TO_COPY: cls.aten_to_copy,
             ATEN_TRIL_INDICES: cls.aten_trilu_indices,
@@ -182,6 +186,14 @@ class InputsAlignBetweenAtenAndTorch:
         to_call = map_align.get(kind)
         if to_call:
             return to_call(args, kwargs)
+        return args, kwargs
+
+    @staticmethod
+    def aten_scatter_reduce(args, kwargs):
+        """The JIT stores the keyword-only include_self flag positionally."""
+        if len(args) == 6:
+            kwargs["include_self"] = args[5]
+            args = args[:5]
         return args, kwargs
 
     @staticmethod

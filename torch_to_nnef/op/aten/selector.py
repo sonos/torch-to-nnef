@@ -12,6 +12,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorTorchNotFoundOp,
 )
 from torch_to_nnef.inference_target import TractNNEF
+from torch_to_nnef.op.aten.scatter_reduce import emit_scatter_reduce
 from torch_to_nnef.op.helper import (
     AtenOpRegistry,
     add_tensor_variable_node_as_nnef_tensor,
@@ -1401,53 +1402,13 @@ def scatter_add(node, op_helper, inference_target, **kwargs):
     )
 
 
-_SCATTER_REDUCE_TORCH_TO_TRACT = {
-    "sum": "add",
-    "prod": "mul",
-    "amax": "max",
-    "amin": "min",
-}
-
-
 @OP_REGISTRY.register()
 def scatter_reduce(node, op_helper, inference_target, **kwargs):
-    """Map PyTorch: 'aten:scatter_reduce' to NNEF.
-
-    Maps torch's reduce mode to tract's `ScatterReduction`. `mean` is
-    not in tract's set ({add, mul, min, max}) so we raise; the same goes
-    for `include_self=False`, since tract always reduces against the
-    pre-existing destination value.
-    """
+    """Reduce indexed updates with optional destination values and means."""
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented(inference_target)
     _check_scatter_reduction_supported(inference_target)
-    (
-        input_node,
-        dim_node,
-        indexes_node,
-        src_node,
-        reduce_node,
-        include_self_node,
-    ) = node.inputs
-    reduce_str = reduce_node.data
-    if reduce_str not in _SCATTER_REDUCE_TORCH_TO_TRACT:
-        raise T2NErrorNotImplemented(
-            f"scatter_reduce: reduce='{reduce_str}' not supported "
-            "(tract has add/mul/min/max only; no mean)"
-        )
-    if include_self_node.data is False:
-        raise T2NErrorNotImplemented(
-            "scatter_reduce: include_self=False not supported by tract"
-        )
-    return _emit_scatter_elements(
-        node,
-        op_helper,
-        input_node,
-        dim_node.data,
-        indexes_node,
-        src_node,
-        reduction=_SCATTER_REDUCE_TORCH_TO_TRACT[reduce_str],
-    )
+    return emit_scatter_reduce(node, op_helper)
 
 
 @OP_REGISTRY.register()
