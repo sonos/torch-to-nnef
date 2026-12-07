@@ -664,11 +664,50 @@ def _order_statistic_sample_st(draw, kth):
     )
 
 
+@st.composite
+def _median_sample_st(draw, dimensioned):
+    rank = draw(st.integers(min_value=1, max_value=3))
+    shape = tuple(
+        draw(st.lists(st.integers(1, 4), min_size=rank, max_size=rank))
+    )
+    dtype = draw(st.sampled_from([torch.float32, torch.float16, torch.int64]))
+    if not dimensioned:
+        x = draw(tensor_st(shape, dtype, domain=Interval(-10, 10)))
+        return OpSample(inputs=(x,), module=UnaryPrimitive(torch.median))
+    count = 1
+    for extent in shape:
+        count *= extent
+    permutation = draw(st.permutations(tuple(range(count))))
+    x = torch.tensor(permutation, dtype=dtype).reshape(shape)
+    axis = draw(st.integers(min_value=0, max_value=rank - 1))
+    keepdim = draw(st.booleans())
+    axis = axis - rank if draw(st.booleans()) else axis
+    return OpSample(
+        inputs=(x,),
+        module=UnaryPrimitive(
+            lambda t: torch.median(t, dim=axis, keepdim=keepdim)
+        ),
+    )
+
+
 def _order_statistic_specs() -> T.Tuple[OpSpec, ...]:
     """Sorting and rank selection, followed by remaining statistical gaps."""
     return (
         # -- order statistics --
-        gap_spec("median", unary_st(torch.median, "median"), REASON_SORT),
+        OpSpec(
+            name="median",
+            aten_ops=("median",),
+            sample_st=_median_sample_st(False),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
+        ),
+        OpSpec(
+            name="median-dim",
+            aten_ops=("median",),
+            sample_st=_median_sample_st(True),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
+        ),
         gap_spec(
             "nanmedian", unary_st(torch.nanmedian, "nanmedian"), REASON_SORT
         ),

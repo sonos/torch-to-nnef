@@ -23,15 +23,15 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
 
     -  and support from full `aten::`:
 
-    [=405/555 "405/555"]
+    [=406/555 "406/555"]
 
-     (total operators listed as supported by `torch_to_nnef` being 459)
+     (total operators listed as supported by `torch_to_nnef` being 460)
 
     <div class="op-filter-container" markdown="0">
     <form class="op-filter-form">
     <label><input type="radio" name="op-filter-TractNNEF" value="all" checked> All (555)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (405)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (150)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (406)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (149)</label>
     <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (45)</label>
     </form>
     <table class="op-table">
@@ -404,7 +404,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.max_pool3d.html">max_pool3d</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported cross-ok"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.max_unpool2d.html">max_unpool2d</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported cross-ok"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.max_unpool3d.html">max_unpool3d</a></td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.median.html">median</a></td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.median.html">median</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.meshgrid.html">meshgrid</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.mish.html">mish</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.mode.html">mode</a></td><td></td><td>❌</td><td>-</td></tr>
