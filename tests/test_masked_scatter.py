@@ -11,7 +11,10 @@ from tests.proptest.comparator import (
 )
 from tests.test_symbolic_window_ops import _check_dynamic
 from torch_to_nnef import TractNNEF, export_model_to_nnef
-from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.exceptions import (
+    T2NErrorIOPytorchTractNotISO,
+    T2NErrorNotImplemented,
+)
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
 
 
@@ -232,6 +235,70 @@ def test_masked_scatter_supported_targets(version):
         TractNNEF(version),
         tolerance=TractCheckTolerance.EXACT,
     )
+
+
+@pytest.mark.parametrize("version", TractNNEF.OFFICIAL_SUPPORTED_VERSIONS)
+def test_masked_scatter_dynamic_supported_targets(tmp_path, request, version):
+    if str(version) == "0.22.1":
+        request.node.add_marker(
+            pytest.mark.xfail(
+                strict=True,
+                raises=T2NErrorIOPytorchTractNotISO,
+                reason="Tract 0.22.1 misinterprets symbolic slice end=0",
+            )
+        )
+    cases = [
+        (
+            torch.zeros(b, s),
+            torch.ones(b, s, dtype=torch.bool),
+            torch.arange(b * s, dtype=torch.float32),
+        )
+        for b, s in [(2, 3), (3, 2)]
+    ]
+    try:
+        _check_dynamic(
+            tmp_path,
+            MaskedScatter(),
+            cases,
+            {
+                "input_0": {0: "B", 1: "S"},
+                "input_1": {0: "B", 1: "S"},
+                "input_2": {0: "N"},
+            },
+            TractNNEF(version),
+        )
+    except T2NErrorIOPytorchTractNotISO as exc:
+        assert "Invalid range 1..0" in str(exc)
+        raise
+
+
+@pytest.mark.parametrize("version", TractNNEF.OFFICIAL_SUPPORTED_VERSIONS)
+@pytest.mark.parametrize("mask", [[True, False, True], [False] * 3, [True] * 3])
+@pytest.mark.xfail(
+    strict=True,
+    raises=ProptestComparatorError,
+    reason="Tract scan propagates full constant counts into its scalar body",
+)
+def test_masked_scatter_constant_input_and_mask(version, mask):
+    class ConstantMaskedScatter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("x", torch.zeros(3))
+            self.register_buffer("mask", torch.tensor(mask))
+
+        def forward(self, source):
+            return self.x.masked_scatter(self.mask, source)
+
+    try:
+        assert_outputs_close_nan_aware(
+            ConstantMaskedScatter(),
+            (torch.arange(3.0),),
+            TractNNEF(version),
+            tolerance=TractCheckTolerance.EXACT,
+        )
+    except ProptestComparatorError as exc:
+        assert "body input 1 is 1,I64 and body output 0 is 4,I64" in str(exc)
+        raise
 
 
 def test_masked_scatter_complex_is_explicitly_unsupported(tmp_path):
