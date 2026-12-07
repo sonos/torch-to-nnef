@@ -72,12 +72,6 @@ PyTorch >= 1.10.0 on Linux and macOS, against the last two major tract releases 
 
 The NeMo ASR add-on requires Python >= 3.11 to use patched Pillow releases.
 
-`TractNNEF.latest()` currently selects the published tract 0.23.11 runtime.
-BF16 export and the newer GGML block-format matmul paths require tract
-0.23.12 or newer. Until that release is published, those features need an
-explicit version target and a compatible locally built tract binary supplied
-through `specific_tract_binary_path`; the default runtime rejects them.
-
 ## Learn more
 
 The full documentation has step by step tutorials (from a first image classifier to LLM export), the export API reference, and the list of supported operators:
