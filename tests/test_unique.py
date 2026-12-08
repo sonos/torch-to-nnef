@@ -6,7 +6,9 @@ import torch
 from tests.counting_helpers import assert_runtime_rejected
 from tests.proptest.comparator import assert_outputs_close_nan_aware
 from torch_to_nnef import TractNNEF, export_model_to_nnef
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target.tract import build_io
+from torch_to_nnef.utils import torch_version
 
 
 def _check_dynamic(tmp_path, model, cases, axes, target):
@@ -119,7 +121,7 @@ def test_unique_special_values(consecutive, dim):
         ],
         dtype=torch.float64,
     )
-    if dim is not None and not consecutive:
+    if not consecutive and (dim is not None or torch_version() < "2.2.0"):
         x = x[~torch.isnan(x)]
     assert_outputs_close_nan_aware(
         Unique(consecutive, dim), (x,), TractNNEF.latest()
@@ -127,7 +129,7 @@ def test_unique_special_values(consecutive, dim):
 
 
 class UniqueSchema(torch.nn.Module):
-    def __init__(self, schema, inverse, counts, output):
+    def __init__(self, schema, inverse, counts, output, sorted_values=False):
         super().__init__()
         self.schema, self.inverse, self.counts, self.output = (
             schema,
@@ -135,13 +137,14 @@ class UniqueSchema(torch.nn.Module):
             counts,
             output,
         )
+        self.sorted_values = sorted_values
 
     def forward(self, x):
         if self.schema == "_unique":
-            result = torch.ops.aten._unique(x, False, self.inverse)
+            result = torch.ops.aten._unique(x, self.sorted_values, self.inverse)
         elif self.schema == "_unique2":
             result = torch.ops.aten._unique2(
-                x, False, self.inverse, self.counts
+                x, self.sorted_values, self.inverse, self.counts
             )
         elif self.schema == "unique_consecutive":
             result = torch.ops.aten.unique_consecutive(
@@ -174,7 +177,9 @@ class UniqueSchema(torch.nn.Module):
 def test_unique_flags(schema, flags):
     for output in range(2 if schema == "_unique" else 3):
         assert_outputs_close_nan_aware(
-            UniqueSchema(schema, *flags, output),
+            UniqueSchema(
+                schema, *flags, output, sorted_values=torch_version() < "2.2.0"
+            ),
             (torch.tensor([3, 1, 1, 2, 3]),),
             TractNNEF.latest(),
         )
@@ -187,3 +192,25 @@ def test_unique_dim_rejects_nan(tmp_path):
         (torch.tensor([[1.0, 2.0], [1.0, 2.0]]),),
         (torch.tensor([[float("nan"), 2.0], [1.0, 2.0]]),),
     )
+
+
+@pytest.mark.skipif(torch_version() >= "2.2.0", reason="legacy CPU unique only")
+def test_unique_legacy_flat_rejects_nan(tmp_path):
+    assert_runtime_rejected(
+        tmp_path,
+        Unique(False, output=0),
+        (torch.tensor([1.0, 2.0]),),
+        (torch.tensor([float("nan"), 2.0]),),
+    )
+
+
+@pytest.mark.skipif(torch_version() >= "2.2.0", reason="legacy CPU unique only")
+@pytest.mark.parametrize("schema", ["_unique", "_unique2"])
+def test_unique_legacy_unsorted_rejected(tmp_path, schema):
+    with pytest.raises(T2NErrorNotImplemented, match="hash-dependent"):
+        export_model_to_nnef(
+            UniqueSchema(schema, True, True, 0),
+            (torch.tensor([3, 1, 1, 2, 3]),),
+            tmp_path / "legacy.nnef.tgz",
+            inference_target=TractNNEF.latest(),
+        )
