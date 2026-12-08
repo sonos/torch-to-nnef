@@ -48,6 +48,66 @@ def test_histc_dynamic(tmp_path, bounds):
     )
 
 
+@pytest.mark.parametrize("upper", [1 + 1e-8, 1 + 5e-8, 1 + 1e-7])
+def test_histc_distinct_bounds_round_to_same_float(upper):
+    assert_outputs_close_nan_aware(
+        Histogram(4, 1, upper),
+        (torch.tensor([1, upper], dtype=torch.float32),),
+        TractNNEF.latest(),
+    )
+
+
+def test_histc_subnormal_explicit_range():
+    assert_outputs_close_nan_aware(
+        Histogram(4, 0, 1e-46),
+        (torch.zeros(2),),
+        TractNNEF.latest(),
+    )
+
+
+@pytest.mark.parametrize(
+    "dtype, power", [(torch.float32, 24), (torch.float64, 53)]
+)
+def test_histc_dynamic_large_constant_range(tmp_path, dtype, power):
+    # Exercise expansion at powers of two, adjacent values, both signs,
+    # and empty input using one exported model. Expected bins depend on
+    # PyTorch's pre/post-2.10 range correction and its dtype rounding.
+    _check_dynamic(
+        tmp_path,
+        Histogram(),
+        [
+            (torch.full((size,), value, dtype=dtype),)
+            for size, value in [
+                (2, 1),
+                (1, 2**power),
+                (3, 2 ** (power + 1)),
+                (2, -(2**power)),
+                (1, 2**power + 2),
+                (0, 0),
+            ]
+            if not (
+                dtype == torch.float64
+                and torch_version() < "2.10.0"
+                and abs(value) > 2**53
+            )
+        ],
+        {"input_0": {0: "S"}},
+        TractNNEF.latest(),
+    )
+
+
+@pytest.mark.skipif(
+    torch_version() >= "2.10.0", reason="range corrected in 2.10"
+)
+def test_histc_rejects_unexpandable_legacy_range(tmp_path):
+    assert_runtime_rejected(
+        tmp_path,
+        Histogram(),
+        (torch.tensor([1.0], dtype=torch.float64),),
+        (torch.tensor([2**54], dtype=torch.float64),),
+    )
+
+
 class BinCount(torch.nn.Module):
     def __init__(self, minlength=0):
         super().__init__()
