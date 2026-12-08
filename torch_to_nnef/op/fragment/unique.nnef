@@ -1,0 +1,125 @@
+extension tract_registry tract_core;
+extension tract_registry tract_onnx;
+
+fragment tract_unique_flat<?>(input: tensor<?>,
+    value_dtype: string, sort_dtype: string, count_symbol: string)
+    -> (values: tensor<?>, inverse: tensor<integer>, counts: tensor<integer>)
+{
+    flat = reshape(input, shape=[-1]);
+    size = tract_core_shape_of(flat);
+    positions = tract_core_range(start=0, end=size, step=1);
+    values, inverse, counts = tract_unique_runs(flat, positions,
+        value_dtype=value_dtype, sort_dtype=sort_dtype, count_symbol=count_symbol);
+}
+
+fragment tract_unique_sorted_flat<?>(input: tensor<?>, value_dtype: string,
+    sort_dtype: string, count_symbol: string)
+    -> (values: tensor<?>, inverse: tensor<integer>, counts: tensor<integer>)
+{
+    flat = reshape(input, shape=[-1]);
+    size = tract_core_shape_of(flat);
+    sorted_values, permutation = tract_core_topk(tract_core_cast(flat, to=sort_dtype), k=size, axis=0, largest=false);
+    sorted = tract_core_dyn_slice(sorted_values, axis=0, start=0, end=size, len=size);
+    order = tract_core_dyn_slice(permutation, axis=0, start=0, end=size, len=size);
+    values, inverse, counts = tract_unique_runs(tract_core_cast(sorted, to=value_dtype), order,
+        value_dtype=value_dtype, sort_dtype=sort_dtype, count_symbol=count_symbol);
+}
+
+fragment tract_unique_runs<?>(x: tensor<?>, order: tensor<integer>,
+    value_dtype: string, sort_dtype: string, count_symbol: string)
+    -> (values: tensor<?>, inverse: tensor<integer>, counts: tensor<integer>)
+{
+    size = tract_core_shape_of(x);
+    zero = tract_core_cast(0, to='i64');
+    one = tract_core_cast(1, to='i64');
+    positions = tract_core_range(start=0, end=size, step=1);
+    dummy = tract_core_cast([0], to=value_dtype);
+    padded = concat([dummy, x], axis=0);
+    previous = tract_core_dyn_slice(padded, axis=0, start=0, end=size, len=size);
+    changed = or(eq(positions, zero), ne(tract_core_cast(x, to=sort_dtype), tract_core_cast(previous, to=sort_dtype)));
+    coords = tract_onnx_non_zero(changed, count_symbol=count_symbol);
+    starts = squeeze(coords, axes=[0]);
+    values = tract_core_gather(x, starts, axis=0);
+    flags = tract_core_cast(changed, to='i64');
+    prefix = tract_cumsum(concat([tract_core_cast([0], to='i64'), flags], axis=0), tract_core_cast([0], to='i64'), axis=0);
+    ids = sub(slice(prefix, axes=[0], begin=[1], end=[0]), one);
+    inverse = tract_core_scatter_elements(positions, order, ids, axis=0, reduction='none');
+    ends_padded = concat([starts, tract_core_cast(size, to='i64')], axis=0);
+    ends = slice(ends_padded, axes=[0], begin=[1], end=[0]);
+    counts = sub(ends, starts);
+}
+
+# Consecutive rows need only adjacent comparisons, O(N*D).
+fragment tract_unique_dim<?>(input: tensor<?>, value_dtype: string,
+    sort_dtype: string, count_symbol: string)
+    -> (values: tensor<?>, inverse: tensor<integer>, counts: tensor<integer>)
+{
+    rows = tract_core_cast(reshape(input, shape=[-1], axis_start=1), to=sort_dtype);
+    size = slice(tract_core_shape_of(input), axes=[0], begin=[0], end=[1]);
+    order = tract_core_range(start=0, end=size, step=1);
+    values, inverse, counts = tract_unique_dim_runs(input, rows, order, count_symbol=count_symbol);
+}
+
+# Portable lexicographic row ordering costs O(N*N*D) temporary storage.
+fragment tract_unique_sorted_dim<?>(input: tensor<?>, value_dtype: string,
+    sort_dtype: string, count_symbol: string)
+    -> (values: tensor<?>, inverse: tensor<integer>, counts: tensor<integer>)
+{
+    rows = tract_core_cast(reshape(input, shape=[-1], axis_start=1), to=sort_dtype);
+    shape = tract_core_shape_of(rows);
+    size = slice(shape, axes=[0], begin=[0], end=[1]);
+    width = slice(shape, axes=[0], begin=[1], end=[2]);
+    zero = tract_core_cast(0, to='i64');
+    pos = tract_core_range(start=0, end=size, step=1);
+    col = tract_core_range(start=0, end=width, step=1);
+    a = unsqueeze(rows, axes=[1]);
+    b = unsqueeze(rows, axes=[0]);
+    both_nan = and(ne(a, a), ne(b, b));
+    same = or(eq(a, b), both_nan);
+    first = min_reduce(select(same,
+        tract_core_cast(width, to='i64'), unsqueeze(col, axes=[0, 1])), axes=[2]);
+    smaller = or(lt(a, b), and(eq(a, a), ne(b, b)));
+    first_smaller = and(eq(unsqueeze(col, axes=[0, 1]), first), smaller);
+    less = squeeze(max_reduce(tract_core_cast(first_smaller, to='i64'), axes=[2]), axes=[2]);
+    tied = squeeze(eq(first, tract_core_cast(width, to='i64')), axes=[2]);
+    # Break range-coordinate propagation across two broadcast axes: Tract
+    # 0.23.11 otherwise creates slices with unbound coordinate symbols.
+    stable_pos = min(pos, tract_core_cast(size, to='i64'));
+    earlier = lt(unsqueeze(stable_pos, axes=[1]), unsqueeze(stable_pos, axes=[0]));
+    precedes = or(ne(less, zero), and(tied, earlier));
+    rank = squeeze(sum_reduce(tract_core_cast(precedes, to='i64'), axes=[0]), axes=[0]);
+    sorted_ranks, permutation = tract_core_topk(rank, k=size, axis=0, largest=false);
+    # PyTorch's row comparator does not define a consistent NaN ordering.
+    # Refuse that case instead of returning a different inverse mapping.
+    nan_flags = concat([reshape(tract_core_cast(ne(rows, rows), to='i64'), shape=[-1]), tract_core_cast([0], to='i64')], axis=0);
+    guard = tract_core_gather(tract_core_cast([0, 1], to='i64'), mul(max_reduce(nan_flags, axes=[0]), tract_core_cast(2, to='i64')), axis=0);
+    order = add(tract_core_dyn_slice(permutation, axis=0, start=0, end=size, len=size), guard);
+    values, inverse, counts = tract_unique_dim_runs(input, rows, order, count_symbol=count_symbol);
+}
+
+fragment tract_unique_dim_runs<?>(input: tensor<?>, rows: tensor<?>,
+    order: tensor<integer>, count_symbol: string)
+    -> (values: tensor<?>, inverse: tensor<integer>, counts: tensor<integer>)
+{
+    shape = tract_core_shape_of(input);
+    size = slice(shape, axes=[0], begin=[0], end=[1]);
+    n = tract_core_cast(size, to='i64');
+    zero = tract_core_cast(0, to='i64');
+    one = tract_core_cast(1, to='i64');
+    positions = tract_core_range(start=0, end=size, step=1);
+    ordered = tract_core_gather(rows, order, axis=0);
+    shifted = pad(ordered, padding=[(1, 0), (0, 0)], border='constant', value=0.0);
+    previous = tract_core_dyn_slice(shifted, axis=0, start=0, end=size, len=size);
+    differences = max_reduce(tract_core_cast(ne(ordered, previous), to='i64'), axes=[1]);
+    changed = or(eq(positions, zero), ne(squeeze(differences, axes=[1]), zero));
+    starts = squeeze(tract_onnx_non_zero(changed, count_symbol=count_symbol), axes=[0]);
+    selected = tract_core_gather(order, starts, axis=0);
+    values = tract_core_gather(input, selected, axis=0);
+    flags = tract_core_cast(changed, to='i64');
+    prefix = tract_cumsum(concat([tract_core_cast([0], to='i64'), flags], axis=0), tract_core_cast([0], to='i64'), axis=0);
+    ids = sub(slice(prefix, axes=[0], begin=[1], end=[0]), one);
+    inverse = tract_core_scatter_elements(positions, order, ids, axis=0, reduction='none');
+    ends_padded = concat([starts, n], axis=0);
+    ends = slice(ends_padded, axes=[0], begin=[1], end=[0]);
+    counts = sub(ends, starts);
+}
