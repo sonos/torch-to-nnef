@@ -9,7 +9,9 @@ from tests.proptest.comparator import (
     assert_outputs_close_nan_aware,
 )
 from tests.test_symbolic_window_ops import _check_dynamic
-from torch_to_nnef import TractNNEF
+from torch_to_nnef import TractNNEF, export_model_to_nnef
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.utils import torch_version
 
 
 class Histogram(torch.nn.Module):
@@ -22,7 +24,7 @@ class Histogram(torch.nn.Module):
 
 
 @pytest.mark.parametrize("bounds", [(0, 0), (-2, 2), (1, 1)])
-@pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("values", [[], [1, 1, 1], [-3, -2, -1, 0, 1, 2, 3]])
 def test_histc(bounds, dtype, values):
     assert_outputs_close_nan_aware(
@@ -90,13 +92,13 @@ def test_bincount_weights(dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("bins", [1, 3])
 def test_histc_boundaries(dtype, bins):
     _check_histc_boundaries(dtype, bins)
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("dtype", [torch.float32])
 def test_histc_ten_bin_boundaries(dtype):
     _check_histc_boundaries(dtype, 10)
 
@@ -120,9 +122,7 @@ def _check_histc_boundaries(dtype, bins):
             edges,
             torch.nextafter(edges, torch.full_like(edges, -float("inf"))),
             torch.nextafter(edges, torch.full_like(edges, float("inf"))),
-            torch.tensor(
-                [float("nan"), float("inf"), -float("inf")], dtype=dtype
-            ),
+            torch.tensor([float("inf"), -float("inf")], dtype=dtype),
         ]
     )
     assert_outputs_close_nan_aware(
@@ -140,6 +140,19 @@ def test_histc_rejects_nonfinite_auto_range(tmp_path, invalid):
     )
 
 
+def test_histc_explicit_range_nan(tmp_path):
+    model = Histogram(lower=-1, upper=1)
+    inputs = (torch.tensor([float("nan"), 0.0]),)
+    if torch_version() < "2.0.0":
+        # 1.x casts NaN to an integer bin index, with platform-dependent
+        # results. Reject it instead of silently adopting 2.x semantics.
+        assert_runtime_rejected(
+            tmp_path, model, (torch.tensor([0.0, 0.0]),), inputs
+        )
+    else:
+        assert_outputs_close_nan_aware(model, inputs, TractNNEF.latest())
+
+
 def test_bincount_rejects_negative(tmp_path):
     assert_runtime_rejected(
         tmp_path, BinCount(), (torch.tensor([0, 1]),), (torch.tensor([-1, 1]),)
@@ -154,3 +167,23 @@ def test_bincount_rejects_weighted_empty(tmp_path):
         (torch.empty(0, dtype=torch.int64), torch.empty(0)),
         {"input_0": {0: "N"}, "input_1": {0: "N"}},
     )
+
+
+@pytest.mark.parametrize("size", [1, 3000])
+def test_histc_rejects_half_accumulation(tmp_path, size):
+    # Older supported PyTorch versions reject Half before export can run.
+    try:
+        torch.histc(torch.empty(0, dtype=torch.float16))
+    except RuntimeError as exc:
+        if "not implemented" in str(exc):
+            pytest.skip("PyTorch CPU histc does not support float16")
+        raise
+    with pytest.raises(
+        T2NErrorNotImplemented, match="histc float16 accumulation"
+    ):
+        export_model_to_nnef(
+            Histogram(),
+            (torch.ones(size, dtype=torch.float16),),
+            tmp_path / "half.nnef.tgz",
+            inference_target=TractNNEF.latest(),
+        )
