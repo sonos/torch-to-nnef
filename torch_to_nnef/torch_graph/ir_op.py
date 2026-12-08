@@ -164,6 +164,8 @@ class InputsAlignBetweenAtenAndTorch:
             ATEN_INDEX_REDUCE: cls.aten_scatter_reduce,
             ATEN_INDEX_REDUCE_: cls.aten_scatter_reduce,
             ATEN_ISIN: cls.aten_isin,
+            "aten::norm": cls.aten_norm,
+            "aten::linalg_matrix_norm": cls.aten_linalg_norm,
             ATEN_LINALG_NORM: cls.aten_linalg_norm,
             ATEN_LINALG_VECTOR_NORM: cls.aten_linalg_norm,
             ATEN_LOGSPACE: cls.aten_logspace,
@@ -405,10 +407,23 @@ class InputsAlignBetweenAtenAndTorch:
         return args, kwargs
 
     @staticmethod
-    def aten_linalg_norm(args, kwargs):
-        # last is likely param: 'out'
-        args = list(args[:4])
+    def aten_norm(args, kwargs):
+        """Lift dtype out of scalar and dimension norm overloads."""
+        if len(args) in (3, 5):
+            kwargs["dtype"] = SCALAR_TYPE_TO_PYTORCH_TYPE[args[-1]]
+            args = args[:-1]
         return args, kwargs
+
+    @staticmethod
+    def aten_linalg_norm(args, kwargs):
+        if len(args) > 4 and args[4] is not None:
+            dtype = args[4]
+            kwargs["dtype"] = (
+                SCALAR_TYPE_TO_PYTORCH_TYPE[dtype]
+                if isinstance(dtype, int)
+                else dtype
+            )
+        return list(args[:4]), kwargs
 
     @staticmethod
     def aten_einsum(args, kwargs):

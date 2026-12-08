@@ -19,7 +19,6 @@ from torch_to_nnef.op.helper import (
     pick_axis,
 )
 from torch_to_nnef.torch_graph import PythonConstant
-from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)
 
@@ -161,6 +160,42 @@ def _fft(
     return ["tract_core"]
 
 
+def _stft_parse_args(node):
+    """Normalize the base and centered schemas, with optional alignment."""
+    args = node.inputs
+    if len(args) not in (8, 9, 10, 11):
+        raise T2NErrorNotImplemented(f"stft schema with {len(args)} inputs")
+    source, n_fft, hop, win_len, window = args[:5]
+    centered_schema = len(args) in (10, 11)
+    if centered_schema:
+        center, pad_mode = args[5].data, args[6].data
+        normalized, onesided, _return_complex = args[7:10]
+        tail = args[10:]
+    else:
+        center, pad_mode = False, "constant"
+        normalized, onesided, _return_complex = args[5:8]
+        tail = args[8:]
+    frame = n_fft.data
+    stride = hop.data if hop.data is not None else frame // 4
+    win_length = win_len.data if win_len.data is not None else frame
+    align = bool(tail and tail[0].data)
+    one_side = onesided.data
+    if one_side is None:
+        one_side = source.dtype not in _COMPLEX_DTYPES
+    return (
+        source,
+        window,
+        frame,
+        stride,
+        win_length,
+        center,
+        pad_mode,
+        normalized.data,
+        one_side,
+        align,
+    )
+
+
 @OP_REGISTRY.register()
 def stft(
     g,
@@ -170,7 +205,6 @@ def stft(
     **kwargs,
 ):
     """Map PyTorch: 'aten:stft' to NNEF."""
-    # NEED SOME FACTOR OUT WITH _FFT and fix to pass window in NNEF-Tools
     # https://github.com/pytorch/pytorch/blob/master/aten/src/ATen/native/SpectralOps.cpp#L826
     if (
         not isinstance(inference_target, TractNNEF)
@@ -184,88 +218,81 @@ def stft(
             "Use tract 0.21.13 or >= 0.22.0 instead.",
             inference_target.version.to_str(),
         )
-    if torch_version() < "2.7.0":
-        (
-            input_node,  # Tensor
-            n_fft_node,  # int,
-            hop_length_node,  # Optional[int] = None
-            win_length_node,  # Optional[int] = None
-            window_node,  # Optional[Tensor] = None
-            normalized_node,  # bool = False
-            onesided_node,  # Optional[bool] = None
-            _,  # return_complex_node Optional[bool] = None
-        ) = node.inputs
-        # is_center = True
-        # pad_kind = "reflect"
+    (
+        input_node,
+        window_node,
+        frame,
+        stride,
+        win_length,
+        center,
+        pad_mode,
+        normalized,
+        onesided,
+        align_to_window,
+    ) = _stft_parse_args(node)
+    real_dtype = (
+        torch.float64
+        if node.outputs[0].dtype in (torch.float64, torch.complex128)
+        else torch.float32
+    )
+    if isinstance(window_node, PythonConstant) and window_node.data is None:
+        window_data = torch.ones(win_length, dtype=real_dtype)
     else:
-        (
-            input_node,  # Tensor
-            n_fft_node,  # int,
-            hop_length_node,  # Optional[int] = None
-            win_length_node,  # Optional[int] = None
-            window_node,  # Optional[Tensor] = None
-            normalized_node,  # bool = False
-            onesided_node,  # Optional[bool] = None
-            center_node,
-            pad_node,
-            *_,  # return_complex_node Optional[bool] = None
-        ) = node.inputs
-        assert center_node.data is True
-        assert pad_node.data is None
-    assert isinstance(n_fft_node.data, int)
-    assert isinstance(hop_length_node.data, int)
-    assert isinstance(win_length_node.data, int) or win_length_node.data is None
-    assert window_node.dtype == torch.float32
-    if win_length_node.data is None:
-        win_length_node.set_data(n_fft_node.data, force_shape=True)
+        if window_node.dtype not in (torch.float32, torch.float64):
+            raise T2NErrorNotImplemented(
+                "stft requires a real float32/64 window"
+            )
+        if window_node.data is None:
+            raise T2NErrorNotImplemented("stft requires a constant window")
+        window_data = window_node.data.to(dtype=real_dtype)
+    window_tensor = get_or_add_tensor_variable_in_nnef(
+        g,
+        PythonConstant(
+            name=f"{node.outputs[0].export_name}_stft_window", data=window_data
+        ),
+        name_to_tensor,
+    )
     nnef_tensor = get_or_add_tensor_variable_in_nnef(
         g, input_node, name_to_tensor
     )
-    if input_node.dtype in [torch.float32, torch.float64]:
-        if input_node.shape[-1] == 1:
-            output_nnef_tensor = nnef_tensor
-        else:
-            output_nnef_tensor = add_single_output_op(
-                g,
-                node,
-                name_to_tensor,
-                "unsqueeze",
-                inputs=nnef_tensor,
-                attrs={"axes": [pick_axis(input_node, -1) + 1]},
-                pass_quantization_params=True,
-                output_tensor_name_suffix="complex_cast_unsqueze",
-            )
-
-        output_nnef_tensor = add_single_output_op(
+    # Tract's window and interleaved complex input must share a real dtype.
+    nnef_tensor = add_single_output_op(
+        g,
+        node,
+        name_to_tensor,
+        "tract_core_cast",
+        inputs=nnef_tensor,
+        attrs={"to": "f64" if real_dtype == torch.float64 else "f32"},
+        output_tensor_name_suffix="stft_input_cast",
+    )
+    dim = pick_axis(input_node, -1)
+    padding = (
+        frame // 2
+        if center
+        else ((frame - win_length) // 2 if align_to_window else 0)
+    )
+    if padding:
+        if pad_mode not in ("constant", "reflect", "replicate"):
+            raise T2NErrorNotImplemented(f"stft pad_mode={pad_mode!r}")
+        pads = [(0, 0)] * input_node.rank
+        pads[dim] = (padding, padding)
+        nnef_tensor = add_single_output_op(
             g,
             node,
             name_to_tensor,
-            nnef_op_type="pad",
-            inputs=output_nnef_tensor,
-            attrs={
-                "padding": [(0, 0)] * input_node.rank + [(0, 1)],
-                "value": 0.0,
-            },
-            output_tensor_name_suffix="complex_cast_pad",
+            "pad",
+            inputs=nnef_tensor,
+            attrs={"padding": pads, "border": pad_mode, "value": 0.0},
+            output_tensor_name_suffix="stft_center_pad",
         )
-        casted_complex_input_tensor = output_nnef_tensor
-    elif input_node.dtype not in [torch.complex64, torch.complex128]:
-        raise T2NErrorNotImplemented(
-            f"complex type not supported: {input_node.dtype}"
+    if input_node.dtype in (torch.float32, torch.float64):
+        casted_complex_input_tensor = _real_to_complex_pad(
+            g, node, name_to_tensor, input_node, nnef_tensor, "stft_complex"
         )
-    else:
+    elif input_node.dtype in _COMPLEX_DTYPES:
         casted_complex_input_tensor = nnef_tensor
-    dim = pick_axis(input_node, -1)
-
-    if window_node.data is None:
-        window_node.set_data(torch.ones(win_length_node.data), force_shape=True)
-
-    window_tensor = get_or_add_tensor_variable_in_nnef(
-        g, window_node, name_to_tensor
-    )
-    frame = n_fft_node.data
-    stride = hop_length_node.data
-    # n_fft_node not exposed ?
+    else:
+        raise T2NErrorNotImplemented(f"stft input dtype={input_node.dtype}")
     output_nnef_tensor = add_single_output_op(
         g,
         node,
@@ -280,12 +307,12 @@ def stft(
         },
         output_tensor_name_suffix="core_op",
     )
-    if onesided_node.data is None or onesided_node.data:
+    if onesided:
         # Slice the n_fft axis to keep only the one-sided spectrum.
         # tract_core_stft inserts the frame axis at `dim + 1`, so the
         # n_fft axis sits there; the trailing axis (== rank - 1) is the
         # complex (re/im) pair and must not be sliced.
-        onesided_max_idx = (n_fft_node.data >> 1) + 1
+        onesided_max_idx = (frame >> 1) + 1
         output_nnef_tensor = add_single_output_op(
             g,
             node,
@@ -309,7 +336,7 @@ def stft(
     )
 
     suffix_outname = ""
-    if normalized_node.data:
+    if normalized:
         suffix_outname = "_prenorm"
     output_nnef_tensor = add_single_output_op(
         g,
@@ -322,12 +349,13 @@ def stft(
         output_tensor_name_suffix=suffix_outname,
     )
 
-    if normalized_node.data:
+    if normalized:
         # multiplied by (frame_length)−0.5
         multiplier = get_or_add_tensor_variable_in_nnef(
             g,
             PythonConstant(
-                name=f"{output_nnef_tensor.name}_frame_length", data=frame**-0.5
+                name=f"{output_nnef_tensor.name}_frame_length",
+                data=torch.tensor(frame**-0.5, dtype=real_dtype),
             ),
             name_to_tensor,
         )
