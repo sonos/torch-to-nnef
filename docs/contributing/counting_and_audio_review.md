@@ -39,8 +39,11 @@ this does not establish pulse/streaming support for data-dependent lengths.
   rejects an input that becomes empty.
 - PyTorch's sorted row comparator does not provide a consistent NaN ordering.
   Sorted dimension-wise uniqueness rejects NaNs rather than silently changing
-  the value order and inverse mapping. Flat uniqueness and consecutive
-  uniqueness retain their tested NaN behavior.
+  the value order and inverse mapping. Consecutive uniqueness retains its
+  tested NaN behavior. Flat unique exports from PyTorch >= 2.2 also support
+  NaNs; older CPU kernels use a hash table, so those exports reject NaNs and
+  require `sorted=True`. Their optional inverse output is retained when only
+  counts are requested, matching the legacy ATen kernel.
 - Histc follows the exporting PyTorch version's arithmetic order and rounds
   intermediate results to the input dtype. Tract 0.23.11 nevertheless rewrites
   floating division into reciprocal multiplication. This can change float64
