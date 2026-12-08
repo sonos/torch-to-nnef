@@ -13,12 +13,19 @@ fragment tract_unique_flat<?>(input: tensor<?>,
 }
 
 fragment tract_unique_sorted_flat<?>(input: tensor<?>, value_dtype: string,
-    sort_dtype: string, count_symbol: string)
+    sort_dtype: string, count_symbol: string, reject_nan: logical)
     -> (values: tensor<?>, inverse: tensor<integer>, counts: tensor<integer>)
 {
     flat = reshape(input, shape=[-1]);
     size = tract_core_shape_of(flat);
-    sorted_values, permutation = tract_core_topk(tract_core_cast(flat, to=sort_dtype), k=size, axis=0, largest=false);
+    # Pre-2.2 CPU unique has a hash-based NaN inverse mapping. Reject it.
+    comparable = tract_core_cast(flat, to=sort_dtype);
+    nan_flags = concat([tract_core_cast(ne(comparable, comparable), to='i64'), tract_core_cast([0], to='i64')], axis=0);
+    invalid = and(reject_nan, ne(max_reduce(nan_flags, axes=[0]), tract_core_cast(0, to='i64')));
+    guard = tract_core_gather(tract_core_cast([0, 1], to='i64'), mul(tract_core_cast(invalid, to='i64'), tract_core_cast(2, to='i64')), axis=0);
+    positions = tract_core_range(start=0, end=size, step=1);
+    checked = tract_core_gather(comparable, add(positions, guard), axis=0);
+    sorted_values, permutation = tract_core_topk(checked, k=size, axis=0, largest=false);
     sorted = tract_core_dyn_slice(sorted_values, axis=0, start=0, end=size, len=size);
     order = tract_core_dyn_slice(permutation, axis=0, start=0, end=size, len=size);
     values, inverse, counts = tract_unique_runs(tract_core_cast(sorted, to=value_dtype), order,

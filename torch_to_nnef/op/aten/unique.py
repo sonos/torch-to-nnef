@@ -11,6 +11,7 @@ from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.aten.order_statistics import _write_output
 from torch_to_nnef.op.helper import AtenOpRegistry
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
+from torch_to_nnef.utils import torch_version
 
 OP_REGISTRY = AtenOpRegistry()
 
@@ -34,6 +35,15 @@ def unique(node, op_helper, inference_target, **kwargs):
     source = node.inputs[0]
     if source.dtype.is_complex:
         raise T2NErrorNotImplemented("unique does not support complex tensors")
+    legacy_flat = (
+        node.kind in ("aten::_unique", "aten::_unique2")
+        and torch_version() < "2.2.0"
+    )
+    if legacy_flat and not node.inputs[1].data:
+        raise T2NErrorNotImplemented(
+            "unique sorted=False before PyTorch 2.2 uses a hash-dependent "
+            "order; use sorted=True"
+        )
     consecutive = node.kind in (
         "aten::unique_consecutive",
         "aten::unique_dim_consecutive",
@@ -50,6 +60,10 @@ def unique(node, op_helper, inference_target, **kwargs):
         v.data
         for v in node.inputs[flag_offset : flag_offset + len(node.outputs) - 1]
     ]
+    # The legacy flat kernel also returns its inverse when only counts
+    # were requested: it computes both through the same hash table.
+    if legacy_flat and len(enabled) == 3 and enabled[2]:
+        enabled[1] = True
     # ATen's CPU dimension kernels return inverse/counts even when their
     # public API flags are false (the Python API merely hides the tensors).
     if dim is not None:
@@ -83,6 +97,8 @@ def unique(node, op_helper, inference_target, **kwargs):
         else TORCH_DTYPE_TO_TRACT_STR[source.dtype],
         "count_symbol": f"{base}_unique_count",
     }
+    if dim is None and not consecutive:
+        attrs["reject_nan"] = legacy_flat
     op_helper.cast_and_add_nnef_operation(
         type="tract_unique_"
         + ("" if consecutive else "sorted_")
