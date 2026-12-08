@@ -20,13 +20,12 @@ from ..shapes import (
     ternary_broadcast_shapes_st,
 )
 from ._common import NnefGapStage, OpSample, OpSpec, _unary_sample_st
+from ._counting import membership_st
 from ._gap_common import (
     REASON_SERIES,
-    REASON_SORT,
     binary_st,
     gap_spec,
     int_binary_st,
-    isin_st,
     unary_st,
 )
 
@@ -1787,7 +1786,13 @@ def _predicate_and_cast_specs() -> T.Tuple[OpSpec, ...]:
             "trivially true for the real dtypes tract runs, but no emitter "
             "folds it to a constant",
         ),
-        gap_spec("isin", isin_st(), REASON_SORT),
+        OpSpec(
+            name="isin",
+            aten_ops=("isin",),
+            sample_st=membership_st(),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
+        ),
         # -- dtype / range --
         gap_spec(
             "chalf",

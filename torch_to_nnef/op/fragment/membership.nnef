@@ -1,0 +1,17 @@
+extension tract_registry tract_core;
+
+fragment tract_isin<?>(elements: tensor<?>, tests: tensor<?>, axis: integer,
+    invert: logical, value_dtype: string, leading_axes: integer[]) -> (output: tensor<logical>)
+{
+    x = tract_core_cast(elements, to=value_dtype);
+    flat = tract_core_cast(reshape(tests, shape=[-1]), to=value_dtype);
+    size = tract_core_shape_of(flat);
+    padded = concat([flat, tract_core_cast([0], to=value_dtype)], axis=0);
+    positions = tract_core_range(start=0, end=add(size, 1), step=1);
+    real = lt(positions, tract_core_cast(size, to='i64'));
+    equal = and(eq(unsqueeze(x, axes=[axis]), unsqueeze(padded, axes=leading_axes)), unsqueeze(real, axes=leading_axes));
+    found = ne(max_reduce(tract_core_cast(equal, to='i64'), axes=[axis]),
+        tract_core_cast(0, to='i64'));
+    result = squeeze(found, axes=[axis]);
+    output = select(invert, not(result), result);
+}

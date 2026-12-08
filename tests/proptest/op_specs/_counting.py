@@ -56,3 +56,24 @@ def unique_st(draw, *, consecutive, with_dim):
             partial(fn, dim=dim, return_inverse=True, return_counts=True)
         ),
     )
+
+
+@st.composite
+def membership_st(draw):
+    shape = tuple(
+        draw(st.integers(1, 4)) for _ in range(draw(st.integers(0, 3)))
+    )
+    dtype = draw(st.sampled_from([torch.int64, torch.float32, torch.float64]))
+    x = draw(tensor_st(shape, dtype, finite=True, domain=Interval(-3, 3)))
+    y = draw(
+        tensor_st(
+            (draw(st.integers(0, 8)),),
+            dtype,
+            finite=True,
+            domain=Interval(-3, 3),
+        )
+    )
+    return OpSample(
+        (x, y),
+        GapModule(partial(torch.isin, invert=draw(st.booleans())), "isin"),
+    )
