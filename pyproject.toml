@@ -445,14 +445,26 @@ commands = [
 # proptest_nightly: nightly profile (200 examples), run on demand / scheduled
 [tool.tox.env.proptest]
 basepython = ["python3.13"]
-deps = ["--index-url=https://download.pytorch.org/whl/cpu", "torch==2.6.*"]
-set_env = { T2N_HYP_PROFILE = "ci" }
+deps = [
+    "--index-url=https://download.pytorch.org/whl/cpu",
+    "--extra-index-url=https://pypi.org/simple",
+    "torch==2.6.*",
+    "pytest-xdist>=3.8,<4",
+]
+# Bound nested numerical thread pools while two pytest processes run.
+set_env = { T2N_HYP_PROFILE = "ci", T2N_PROPTEST_THREADS = "1", OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1" }
+# Populate the shared CLI cache before workers can race its download.
+commands_pre = [["python", "-c", "from torch_to_nnef import TractNNEF; TractNNEF.latest()"]]
 commands = [
     [
         "pytest",
         "-m",
         "proptest",
         "-v",
+        "-n",
+        "2",
+        "--dist=worksteal",
+        "--durations=20",
         "--hypothesis-show-statistics",
         "tests/test_primitive_proptest.py",
     ],
