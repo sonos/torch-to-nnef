@@ -1,5 +1,7 @@
 """Membership comparison with a zero-safe reduction over the test set."""
 
+import logging
+
 import torch
 
 from torch_to_nnef.dtypes import TORCH_DTYPE_TO_TRACT_STR
@@ -8,6 +10,7 @@ from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import AtenOpRegistry
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
 
+LOGGER = logging.getLogger(__name__)
 OP_REGISTRY = AtenOpRegistry()
 
 
@@ -16,6 +19,14 @@ def isin(node, op_helper, inference_target, **kwargs):
     """Test membership without relying on the assume_unique hint."""
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented("isin requires TractNNEF")
+    LOGGER.warning(
+        "Exporting isin (%s) uses O(N*M) pairwise comparison time and "
+        "temporary storage, where N and M are the element and test-set "
+        "sizes. Large runtime inputs may be slow or exhaust memory. "
+        "Benchmark your maximum input sizes; consider a native Tract "
+        "implementation for large sets.",
+        node.outputs[0].export_name,
+    )
     elements, tests, _, invert = node.inputs
 
     def example(value):

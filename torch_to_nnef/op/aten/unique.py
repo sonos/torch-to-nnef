@@ -1,5 +1,7 @@
 """Consecutive runs and sorted unique values with runtime output extents."""
 
+import logging
+
 import nnef
 import numpy as np
 import torch
@@ -13,6 +15,7 @@ from torch_to_nnef.op.helper import AtenOpRegistry
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
 from torch_to_nnef.utils import torch_version
 
+LOGGER = logging.getLogger(__name__)
 OP_REGISTRY = AtenOpRegistry()
 
 
@@ -53,6 +56,16 @@ def unique(node, op_helper, inference_target, **kwargs):
     )
     if node.kind in ("aten::unique_dim", "aten::unique_dim_consecutive"):
         dim = node.inputs[1].data
+    if dim is not None and not consecutive:
+        LOGGER.warning(
+            "Exporting dimension-wise unique (%s) uses O(N*N*D) pairwise "
+            "row comparison time and temporary storage, where N is the "
+            "size of the selected dimension and D is the number of values "
+            "per slice. Large runtime inputs may be slow or exhaust "
+            "memory. Benchmark your maximum input sizes; consider a "
+            "native Tract implementation for large row sets.",
+            node.outputs[0].export_name,
+        )
     flag_offset = {"aten::unique_consecutive": 1, "aten::unique_dim": 3}.get(
         node.kind, 2
     )
