@@ -23,7 +23,7 @@ from torch_to_nnef.op.helper import (
     get_or_add_tensor_variable_in_nnef,
     weight_bias_and_output_tensor,
 )
-from torch_to_nnef.tensor import OpaqueTensorRef
+from torch_to_nnef.tensor import OpaqueTensorRef, QTensor
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.quant.qtract import QTensorTractDat
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
@@ -256,6 +256,94 @@ def _convolution_mode(
     )
 
 
+def _runtime_deconv_kernel(g, weight, groups, name):
+    """Convert PyTorch [G*I, O, ...] to Tract [G*O, I, ...]."""
+    groups = groups or 1
+    channels, outputs, *spatial = weight.shape
+    shape = [groups, channels // groups, outputs] + spatial
+    axes = [0, 2, 1] + list(range(3, len(shape)))
+    steps = [
+        ("reshape", {"shape": shape}, shape),
+        ("transpose", {"axes": axes}, [shape[i] for i in axes]),
+        (
+            "reshape",
+            {"shape": [groups * outputs, channels // groups] + spatial},
+            [groups * outputs, channels // groups] + spatial,
+        ),
+    ]
+    for index, (op, attrs, output_shape) in enumerate(steps):
+        output = NTensor(
+            graph=g,
+            name=f"{name}_kernel_{index}",
+            dtype=weight.dtype,
+            shape=output_shape,
+        )
+        NOperation(
+            graph=g, type=op, inputs=(weight,), outputs=(output,), attribs=attrs
+        )
+        weight = output
+    return weight
+
+
+def _decode_deconv_kernel(g, weight_ref, dtype, name):
+    """Keep packed weights on disk and decode before permuting block axes."""
+    # Packed block axes cannot be permuted as ordinary tensor axes.
+    # Keep the original compressed variable; decode rows in Tract
+    # before applying the PyTorch-to-deconv layout conversion.
+    original_shape = list(weight_ref.shape)
+    flat_shape = [original_shape[0], int(np.prod(original_shape[1:]))]
+    packed = NTensor(
+        graph=g,
+        name=f"{name}_kernel_packed_rows",
+        dtype=weight_ref.dtype,
+        shape=flat_shape,
+    )
+    NOperation(
+        graph=g,
+        type="reshape",
+        inputs=(weight_ref,),
+        outputs=(packed,),
+        attribs={"shape": flat_shape},
+    )
+    indices = NTensor(
+        graph=g,
+        name=f"{name}_kernel_rows",
+        dtype=np.int64,
+        shape=[weight_ref.shape[0]],
+        data=np.arange(weight_ref.shape[0], dtype=np.int64),
+    )
+    decoded = NTensor(
+        graph=g,
+        name=f"{name}_kernel_decoded",
+        dtype=weight_ref.dtype,
+        shape=flat_shape,
+    )
+    NOperation(
+        graph=g,
+        type="tract_core_gather",
+        inputs=(packed, indices),
+        outputs=(decoded,),
+        attribs={
+            "axis": 0,
+            "datum_type": TORCH_DTYPE_TO_TRACT_STR[dtype],
+        },
+    )
+    weight_ref = NTensor(
+        graph=g,
+        name=f"{name}_kernel_unpacked",
+        dtype=decoded.dtype,
+        shape=original_shape,
+    )
+    NOperation(
+        graph=g,
+        type="reshape",
+        inputs=(decoded,),
+        outputs=(weight_ref,),
+        attribs={"shape": original_shape},
+    )
+    return weight_ref
+
+
 def _emit_conv(
     g,
     node,
@@ -278,9 +366,10 @@ def _emit_conv(
     Shared body of `aten::_convolution` and `aten::conv_transpose{1,2,3}d`.
     Emits `deconv` for `transposed=True`, else `conv`. Transposed convs
     need a weight repack: torch stores
-    `(in_channels, out_channels // groups, *spatial)`; NNEF's `deconv`
-    expects `(in_channels // groups, out_channels, *spatial)`. The
-    grouped-then-transposed reshape is in-place on `weight_node.data`.
+    `(in_channels, out_channels // groups, *spatial)`; Tract expects
+    `(out_channels, in_channels // groups, *spatial)`.
+    Floating constant kernels are repacked at export. Runtime and packed
+    kernels use graph ops; packed variables retain their compressed bytes.
 
     PyTorch's transposed conv has an `output_padding` parameter that
     extends the output by up to `stride-1` on the "after" side, used to
@@ -295,11 +384,20 @@ def _emit_conv(
     mismatch propagates into downstream shape inference (typically
     surfaced by a `reshape` whose static target no longer matches).
     """
-    # TODO: problem with conv on qtensor for weight or bias
-    # since these params can now be dynamic
-    # >> all following code need to happen in the graph
-    # >> TODAY THIS IS THE CASE for all OPS of THIS KIND
-    if transposed and isinstance(inference_target, TractNNEF):
+    weight_data = weight_node.data
+    if isinstance(weight_data, OpaqueTensorRef):
+        weight_data = weight_data.opaque_tensor
+    weight_type = (
+        weight_data.offloaded_tensor_type
+        if isinstance(weight_data, OffloadedTensor)
+        else type(weight_data)
+    )
+    graph_kernel = weight_data is None or issubclass(weight_type, QTensor)
+    if (
+        transposed
+        and isinstance(inference_target, TractNNEF)
+        and not graph_kernel
+    ):
         if groups is not None:
             # torch weight shape:
             # (in_channels, out_channels/ groups, kernel_size[0],kernel_size[1])
@@ -328,6 +426,15 @@ def _emit_conv(
         name_to_tensor,
         null_ref,
     )
+
+    if transposed and isinstance(inference_target, TractNNEF) and graph_kernel:
+        if issubclass(weight_type, QTensor):
+            weight_ref = _decode_deconv_kernel(
+                g, weight_ref, weight_node.dtype, node.outputs[0].export_name
+            )
+        weight_ref = _runtime_deconv_kernel(
+            g, weight_ref, groups, node.outputs[0].export_name
+        )
 
     nnef_padding = []
     for axis, pad in enumerate(padding):
@@ -358,7 +465,7 @@ def _emit_conv(
                 pad_after -= op
         nnef_padding.append((pad_before, pad_after))
 
-    return _emit_conv_op_with_optional_f32_accumulation(
+    extensions = _emit_conv_op_with_optional_f32_accumulation(
         g,
         node,
         name_to_tensor,
@@ -377,6 +484,10 @@ def _emit_conv(
         },
         null_ref=null_ref,
     )
+
+    if transposed and issubclass(weight_type, QTensor):
+        extensions = list(dict.fromkeys(extensions + ["tract_core"]))
+    return extensions
 
 
 @OP_REGISTRY.register()
