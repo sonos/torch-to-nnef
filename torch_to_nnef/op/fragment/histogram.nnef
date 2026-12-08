@@ -1,0 +1,70 @@
+extension tract_registry tract_core;
+
+fragment tract_histc<?>(input: tensor<?>, lower: tensor<?>, upper: tensor<?>,
+    bins: integer, output_dtype: string) -> (output: tensor<?>)
+{
+    x = tract_core_cast(reshape(input, shape=[-1]), to='f64');
+    # Padding makes extrema defined even for empty input. Infinities are
+    # replaced by zero only in the empty case, before expanding a point range.
+    n = tract_core_shape_of(x);
+    zero_f = tract_core_cast(0.0, to='f64');
+    one_f = tract_core_cast(1.0, to='f64');
+    lower_f = tract_core_cast(lower, to='f64');
+    upper_f = tract_core_cast(upper, to='f64');
+    low_pad = concat([x, tract_core_cast([inf], to='f64')], axis=0);
+    high_pad = concat([x, tract_core_cast([-inf], to='f64')], axis=0);
+    lo_data = select(eq(n, [0]), zero_f, min_reduce(low_pad, axes=[0]));
+    hi_data = select(eq(n, [0]), zero_f, max_reduce(high_pad, axes=[0]));
+    lo0 = select(eq(lower, upper), lo_data, lower_f);
+    hi0 = select(eq(lower, upper), hi_data, upper_f);
+    lo = select(eq(lo0, hi0), sub(lo0, one_f), lo0);
+    hi = select(eq(lo0, hi0), add(hi0, one_f), hi0);
+    has_nan = max_reduce(concat([tract_core_cast(ne(x, x), to='i64'), tract_core_cast([0], to='i64')], axis=0), axes=[0]);
+    invalid_range = or(or(ne(lo, lo), ne(hi, hi)), or(eq(abs(lo), tract_core_cast(inf, to='f64')), eq(abs(hi), tract_core_cast(inf, to='f64'))));
+    invalid = and(eq(lower, upper), or(invalid_range, ne(has_nan, tract_core_cast(0, to='i64'))));
+    # Gather fails on an invalid automatic range instead of silently counting
+    # NaN/Inf input as zeros. Its value is zero for every valid invocation.
+    guard = tract_core_gather(tract_core_cast([0, 1], to='i64'), mul(tract_core_cast(invalid, to='i64'), tract_core_cast(2, to='i64')), axis=0);
+    valid = and(ge(x, lo), le(x, hi));
+    safe = select(valid, x, lo);
+    # Match the CPU kernel's subtract, multiply, divide order, rounding
+    # each step to the input dtype (especially important at bin edges).
+    delta = tract_core_cast(sub(safe, lo), to=output_dtype);
+    span = tract_core_cast(sub(hi, lo), to=output_dtype);
+    bin_factor = tract_core_cast(tract_core_cast([bins], to=output_dtype), to='f64');
+    scaled = tract_core_cast(mul(tract_core_cast(delta, to='f64'), bin_factor), to=output_dtype);
+    ratio = tract_core_cast(div(tract_core_cast(scaled, to='f64'), tract_core_cast(span, to='f64')), to=output_dtype);
+    positions = floor(tract_core_cast(ratio, to='f64'));
+    indices = tract_core_cast(min(positions, tract_core_cast([bins - 1], to='f64')), to='i64');
+    increments = tract_core_cast(valid, to='i64');
+    zero = tract_core_cast(0, to='i64');
+    initial = tract_core_broadcast(zero, shape=[bins]);
+    counts = tract_core_scatter_elements(initial, indices, increments,
+        axis=0, reduction='add');
+    output = tract_core_cast(add(counts, guard), to=output_dtype);
+}
+
+fragment tract_bincount<?>(input: tensor<integer>, weights: tensor<?>,
+    minlength: integer, output_dtype: string, weighted: logical) -> (output: tensor<?>)
+{
+    x = tract_core_cast(input, to='i64');
+    zero = tract_core_cast(0, to='i64');
+    one = tract_core_cast(1, to='i64');
+    padded = concat([x, tract_core_cast([-1], to='i64')], axis=0);
+    length = max(add(max_reduce(padded, axes=[0]), one),
+        tract_core_cast([minlength], to='i64'));
+    domain = tract_core_range(start=zero, end=length, step=one);
+    initial = tract_core_cast(min(domain, zero), to=output_dtype);
+    # Broadcast a scalar unit weight for unweighted input without tying
+    # the number of updates to its traced shape.
+    updates = select(eq(x, x), tract_core_cast(weights, to=output_dtype),
+        tract_core_cast(0, to=output_dtype));
+    indices = select(lt(x, zero), length, x);
+    # A weighted empty input switches PyTorch's result dtype to i64. A typed
+    # graph cannot switch dtype at runtime, so fail rather than misrepresent it.
+    empty_weighted = and(weighted, lt(max_reduce(padded, axes=[0]), zero));
+    guard = tract_core_gather(tract_core_cast([0, 1], to=output_dtype), mul(tract_core_cast(empty_weighted, to='i64'), tract_core_cast(2, to='i64')), axis=0);
+    counts = tract_core_scatter_elements(initial, indices, updates,
+        axis=0, reduction='add');
+    output = add(counts, guard);
+}

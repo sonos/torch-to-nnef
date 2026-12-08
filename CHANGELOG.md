@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Added
+
+- **`histc` and `bincount`** (core): add fixed-bin histograms and runtime-sized integer counts, optional weights, and dynamic input shapes on Tract >= 0.23.11. Weighted bincount requires nonempty input. Float64 histogram bin-edge rounding retains a strict expected-failure test.
+
 ## [0.25.4] - 2026-12-07
 
 ### Added

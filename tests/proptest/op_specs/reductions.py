@@ -21,6 +21,7 @@ from ._common import (
     OpSample,
     OpSpec,
 )
+from ._counting import bincount_st, histc_st
 from ._gap_common import (
     REASON_DATA_BINS,
     REASON_SORT,
@@ -783,20 +784,18 @@ def _histogram_specs() -> T.Tuple[OpSpec, ...]:
     """
     return (
         # -- histograms and counting --
-        gap_spec(
-            "bincount",
-            vector_st(
-                torch.bincount,
-                "bincount",
-                dtype=torch.int64,
-                domain=Interval(0, 6),
-            ),
-            "output length is `max(input) + 1`, so it is data-dependent",
+        OpSpec(
+            name="bincount",
+            aten_ops=("bincount",),
+            sample_st=bincount_st(),
+            dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "histc",
-            vector_st(lambda x: torch.histc(x, bins=4), "histc"),
-            REASON_DATA_BINS,
+        OpSpec(
+            name="histc",
+            aten_ops=("histc",),
+            sample_st=histc_st(),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         gap_spec(
             "histogram",

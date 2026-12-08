@@ -23,15 +23,15 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
 
     -  and support from full `aten::`:
 
-    [=413/555 "413/555"]
+    [=415/555 "415/555"]
 
-     (total operators listed as supported by `torch_to_nnef` being 467)
+     (total operators listed as supported by `torch_to_nnef` being 469)
 
     <div class="op-filter-container" markdown="0">
     <form class="op-filter-form">
     <label><input type="radio" name="op-filter-TractNNEF" value="all" checked> All (555)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (413)</label>
-    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (142)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="supported"> Supported only (415)</label>
+    <label><input type="radio" name="op-filter-TractNNEF" value="unsupported"> Unsupported only (140)</label>
     <label><input type="radio" name="op-filter-TractNNEF" value="cross-gap"> Gap vs ONNX (40)</label>
     </form>
     <table class="op-table">
@@ -202,7 +202,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.bilinear.html">bilinear</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.binary_cross_entropy.html">binary_cross_entropy</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.binary_cross_entropy_with_logits.html">binary_cross_entropy_with_logits</a></td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.bincount.html">bincount</a></td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.bincount.html">bincount</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.binomial.html">binomial</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.bitwise_left_shift.html">bitwise_left_shift</a></td><td></td><td>✅</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.bitwise_right_shift.html">bitwise_right_shift</a></td><td></td><td>✅</td><td>-</td></tr>
@@ -312,7 +312,7 @@ We also exclude a long tail of identifiers that the `aten::*` source-grep picks 
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.hardswish.html">hardswish</a></td><td></td><td>✅</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.heaviside.html">heaviside</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.functional.hinge_embedding_loss.html">hinge_embedding_loss</a></td><td></td><td>❌</td><td>-</td></tr>
-    <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.histc.html">histc</a></td><td></td><td>❌</td><td>-</td></tr>
+    <tr class="op-row supported"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.histc.html">histc</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.histogram.html">histogram</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row unsupported"><td>❌</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.histogramdd.html">histogramdd</a></td><td></td><td>❌</td><td>-</td></tr>
     <tr class="op-row supported cross-ok"><td>✅</td><td><a href="https://docs.pytorch.org/docs/2.13/generated/torch.hsplit.html">hsplit</a></td><td></td><td>❌</td><td>-</td></tr>
