@@ -8,4 +8,6 @@ source .venv/bin/activate
 
 echo "[vad/silero-jit] Exporting silero_vad.jit to NNEF..."
 python export.py
-echo "[vad/silero-jit] Done. See generated .nnef.tgz."
+echo "[vad/silero-jit] Checking streaming parity and measuring runtime..."
+python streaming.py --benchmark --report streaming_report.json
+echo "[vad/silero-jit] Done. See generated .nnef.tgz and streaming_report.json."
