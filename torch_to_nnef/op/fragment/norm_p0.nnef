@@ -1,0 +1,4 @@
+fragment norm_p0(input: tensor<scalar>, axes: integer[]) -> (output: tensor<scalar>)
+{
+    output = sum_reduce(select(ne(input, 0.0), 1.0, 0.0), axes=axes);
+}

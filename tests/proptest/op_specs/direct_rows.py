@@ -1047,13 +1047,14 @@ def _linear_algebra_specs() -> T.Tuple[OpSpec, ...]:
             ),
             tolerance=approx,
         ),
-        gap_spec(
-            "norm",
-            _fixed_unary_float_st(lambda x: torch.ops.aten.norm.Scalar(x, 2.0)),
-            "the direct `aten::norm` row reaches a registered emitter, but "
-            "the current exporter crashes before producing NNEF",
-            stage=NnefGapStage.RAW_ERROR,
-            emitter_registered=True,
+        OpSpec(
+            name="norm",
+            aten_ops=("norm",),
+            sample_st=_fixed_unary_float_st(
+                lambda x: torch.ops.aten.norm.Scalar(x, 2.0)
+            ),
+            tolerance=approx,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="trapz",
@@ -1305,13 +1306,12 @@ def _recurrent_module_sample_st(factory) -> st.SearchStrategy[OpSample]:
 
 def _spectral_specs() -> T.Tuple[OpSpec, ...]:
     return (
-        gap_spec(
-            "stft",
-            _stft_sample_st(),
-            "the direct `aten::stft` row reaches a registered emitter, but "
-            "the current exporter crashes before producing NNEF",
-            stage=NnefGapStage.RAW_ERROR,
-            emitter_registered=True,
+        OpSpec(
+            name="stft",
+            aten_ops=("stft",),
+            sample_st=_stft_sample_st(),
+            tolerance=TractCheckTolerance.SUPER,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="istft",

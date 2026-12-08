@@ -1,9 +1,11 @@
 import math
 
+import torch
 from nnef_tools.model import Tensor as NTensor
 
 from torch_to_nnef.dtypes import (
     HALF_PRECISION_DTYPES,
+    SCALAR_TYPE_TO_PYTORCH_TYPE,
     TORCH_DTYPE_TO_TRACT_STR,
 )
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
@@ -236,6 +238,48 @@ def instance_norm(node, op_helper, **kwargs):
     return ["instance_norm"]
 
 
+def _norm_parse_args(node):
+    """Read scalar, dimension, dtype, and linalg norm overloads."""
+    args = node.inputs
+    source = args[0]
+    dtype_node = None
+    if node.kind == "aten::frobenius_norm":
+        _, dims, keep = args
+        order, dims, keepdim = 2, dims.data, keep.data
+    elif node.kind == "aten::norm" and len(args) in (2, 3):
+        order, dims, keepdim = args[1].data, None, False
+        dtype_node = args[2] if len(args) == 3 else None
+    else:
+        _, order_node, dims_node, keep_node, *tail = args
+        order, dims, keepdim = order_node.data, dims_node.data, keep_node.data
+        dtype_node = tail[0] if tail else None
+    if node.kind in ("aten::linalg_norm", "aten::linalg_matrix_norm"):
+        matrix = node.kind == "aten::linalg_matrix_norm" or (
+            (dims is None and source.rank == 2)
+            or (dims is not None and len(dims) == 2)
+        )
+        if matrix and order not in (None, "fro"):
+            raise T2NErrorNotImplemented(
+                f"matrix norm with ord={order!r} is not supported "
+                "(only Frobenius)"
+            )
+    if order in (None, "fro"):
+        order = 2
+    if not isinstance(order, (int, float)):
+        raise T2NErrorNotImplemented(f"norm order={order!r}")
+    axes = (
+        list(range(source.rank))
+        if not dims or source.rank == 0
+        else [pick_axis(source, dim) for dim in dims]
+    )
+    dtype = source.dtype
+    if dtype_node is not None and dtype_node.data is not None:
+        dtype = dtype_node.data
+        if isinstance(dtype, int):
+            dtype = SCALAR_TYPE_TO_PYTORCH_TYPE[dtype]
+    return source, float(order), axes, keepdim, dtype
+
+
 @OP_REGISTRY.register(
     [
         "norm",
@@ -246,78 +290,52 @@ def instance_norm(node, op_helper, **kwargs):
     ]
 )
 def norm(g, node, name_to_tensor, inference_target, **kwargs):
-    """NOTE this is only the normed vector."""
-    if node.kind in ["aten::linalg_vector_norm", "aten::linalg_norm"]:
-        # new in PyTorch 2.0
-        input_node, p_node, axes_node, keep_dim_node, _ = node.inputs
-    elif node.kind == "aten::linalg_matrix_norm":
-        # signature: (input, ord_str, dims, keepdim, dtype)
-        # Only the Frobenius norm is supported here; nuclear / spectral
-        # need SVD which tract doesn't expose.
-        input_node, ord_node, axes_node, keep_dim_node, _dtype_node = (
-            node.inputs
-        )
-        if ord_node.data != "fro":
-            raise T2NErrorNotImplemented(
-                f"linalg_matrix_norm with ord={ord_node.data!r} not "
-                "supported (only 'fro' currently)"
-            )
-        p_node = PythonConstant(name=f"{node.outputs[0].name}_p_node", data=2)
-    elif node.kind == "aten::frobenius_norm":
-        input_node, axes_node, keep_dim_node = node.inputs
-        p_node = PythonConstant(name=f"{node.outputs[0].name}_p_node", data=2)
-    else:
-        input_node, p_node, axes_node, keep_dim_node = node.inputs
-    if p_node.data is None:
-        p_node.set_data(2)
-
+    """Normalize vector/Frobenius norm schemas, axes, and computation dtype."""
+    input_node, order, axes, keepdim, dtype = _norm_parse_args(node)
     input_tensor = get_or_add_tensor_variable_in_nnef(
         g, input_node, name_to_tensor
     )
+    if input_node.dtype.is_complex:
+        raise T2NErrorNotImplemented("complex norm is not supported")
+    custom_fragments = []
     upcast_f32 = (
-        p_node.data != 1
+        order != 1
         and isinstance(inference_target, TractNNEF)
         and inference_target.force_norm_in_f32
-        and input_node.dtype in HALF_PRECISION_DTYPES
+        and dtype in HALF_PRECISION_DTYPES
     )
-    custom_fragments = []
-    if upcast_f32:
+    compute_dtype = torch.float32 if upcast_f32 else dtype
+    if compute_dtype != input_node.dtype:
+        if not isinstance(inference_target, TractNNEF):
+            raise T2NErrorNotImplemented("norm dtype conversion requires Tract")
         input_tensor = add_single_output_op(
             g,
             node,
             name_to_tensor,
             "tract_core_cast",
             inputs=input_tensor,
-            attrs={"to": "f32"},
-            output_tensor_name_suffix="_ucast_f32",
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[compute_dtype]},
+            output_tensor_name_suffix="norm_cast",
         )
         custom_fragments.append("tract_core")
-
-    use_norm_spe_norm = p_node.data in [1, 2]
-    order = float(p_node.data)
-    custom_fragment_name = (
-        f"norm_p{p_node.data}" if use_norm_spe_norm else "norm_pn"
-    )
-    attrs = {"axes": [pick_axis(input_node, dim) for dim in axes_node.data]}
-    if not use_norm_spe_norm:
-        assert isinstance(p_node.data, (float, int))
-        attrs["ord"] = order
-    if order == math.inf:
-        custom_fragment_name = "norm_pinf"
-        del attrs["ord"]
+    attrs = {"axes": axes}
+    if order in (0, 1, 2):
+        fragment = f"norm_p{int(order)}"
+    elif order == math.inf:
+        fragment = "norm_pinf"
     elif order == -math.inf:
-        custom_fragment_name = "norm_neg_inf"
-        del attrs["ord"]
+        fragment = "norm_neg_inf"
+    else:
+        fragment = "norm_pn"
+        attrs["ord"] = order
     out = add_single_output_op(
         g,
         node,
         name_to_tensor,
-        custom_fragment_name,
+        fragment,
         inputs=input_tensor,
         attrs=attrs,
-        output_tensor_name_suffix="_norm"
-        if (not keep_dim_node.data or upcast_f32)
-        else "",
+        output_tensor_name_suffix="norm" if (not keepdim or upcast_f32) else "",
     )
     if upcast_f32:
         out = add_single_output_op(
@@ -326,24 +344,24 @@ def norm(g, node, name_to_tensor, inference_target, **kwargs):
             name_to_tensor,
             "tract_core_cast",
             inputs=out,
-            attrs={"to": _downcast_dtype_str(node, input_node)},
-            output_tensor_name_suffix=""
-            if keep_dim_node.data
-            else f"_downcast_{_downcast_dtype_str(node, input_node)}",
+            attrs={"to": TORCH_DTYPE_TO_TRACT_STR[dtype]},
+            output_tensor_name_suffix=(
+                f"_downcast_{TORCH_DTYPE_TO_TRACT_STR[dtype]}"
+                if not keepdim
+                else ""
+            ),
         )
-    if not keep_dim_node.data:
+    if not keepdim:
         add_single_output_op(
             g,
             node,
             name_to_tensor,
             "squeeze",
             inputs=out,
-            attrs={
-                "axes": [pick_axis(input_node, dim) for dim in axes_node.data]
-            },
+            attrs={"axes": axes},
             pass_quantization_params=True,
         )
-    return [custom_fragment_name]
+    return [fragment] + custom_fragments
 
 
 @OP_REGISTRY.register(["layer_norm", "native_layer_norm"])
