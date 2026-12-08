@@ -31,15 +31,14 @@ from ._common import (
     OpSpec,
     _unary_sample_st,
 )
+from ._counting import unique_st
 from ._gap_common import (
-    REASON_DATA_DEPENDENT,
     REASON_LAYOUT,
     as_strided_st,
     gap_spec,
     index_pair_st,
     mask_st,
     nonzero_st,
-    rows_st,
     segment_st,
     small_int_st,
 )
@@ -3774,23 +3773,33 @@ def _data_dependent_extent_specs() -> T.Tuple[OpSpec, ...]:
             tolerance=TractCheckTolerance.EXACT,
             dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "unique_dim",
-            rows_st(lambda t: torch.unique(t, dim=0), "unique_dim"),
-            REASON_DATA_DEPENDENT,
+        OpSpec(
+            name="unique_dim",
+            aten_ops=("unique_dim",),
+            sample_st=unique_st(consecutive=False, with_dim=True),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "unique_consecutive",
-            small_int_st(torch.unique_consecutive, "unique_consecutive", hi=2),
-            REASON_DATA_DEPENDENT,
+        OpSpec(
+            name="unique_consecutive",
+            aten_ops=("unique_consecutive",),
+            sample_st=unique_st(consecutive=True, with_dim=False),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
-        gap_spec(
-            "unique_dim_consecutive",
-            rows_st(
-                lambda t: torch.unique_consecutive(t, dim=0),
-                "unique_dim_consecutive",
-            ),
-            REASON_DATA_DEPENDENT,
+        OpSpec(
+            name="unique_dim_consecutive",
+            aten_ops=("unique_dim_consecutive",),
+            sample_st=unique_st(consecutive=True, with_dim=True),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
+        ),
+        OpSpec(
+            name="unique",
+            aten_ops=("_unique2",),
+            sample_st=unique_st(consecutive=False, with_dim=False),
+            tolerance=TractCheckTolerance.EXACT,
+            dynamic_axes_compatible=True,
         ),
         gap_spec(
             "combinations",

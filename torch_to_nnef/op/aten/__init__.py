@@ -35,6 +35,7 @@ from torch_to_nnef.op.aten import (
     split,
     tensor_build,
     unary,
+    unique,
 )
 from torch_to_nnef.op.helper import OpHelper
 
@@ -67,6 +68,7 @@ aten_ops_registry = reduce(
             split,
             tensor_build,
             unary,
+            unique,
             attn,
         ]
     ],

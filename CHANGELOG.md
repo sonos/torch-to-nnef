@@ -6,6 +6,7 @@
 ### Added
 
 - **`histc` and `bincount`** (core): add fixed-bin float32/float64 histograms and runtime-sized integer counts, optional weights, and dynamic input shapes on Tract >= 0.23.11. Float16 histc is rejected because its thread-dependent accumulation cannot be reproduced by this lowering; PyTorch 1.x exports also reject NaN inputs. Weighted bincount requires nonempty input. Float64 histogram bin-edge rounding retains a strict expected-failure test.
+- **Unique variants** (core): add flat and dimension-wise `unique` and `unique_consecutive`, including direct ATen variants, inverse indices, counts, and runtime output lengths. Requires Tract >= 0.23.11 and the `tract_onnx` registry. Sorted row uniqueness rejects NaNs and uses O(N²D) temporary storage. Before PyTorch 2.2, flat unique requires `sorted=True` and rejects NaNs because the legacy hash-based behavior differs.
 
 ## [0.25.4] - 2026-12-07
 

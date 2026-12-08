@@ -40,3 +40,19 @@ def bincount_st(draw):
         )
     fn = partial(torch.bincount, minlength=draw(st.integers(0, 12)))
     return OpSample(inputs, GapModule(fn, "bincount"))
+
+
+@st.composite
+def unique_st(draw, *, consecutive, with_dim):
+    rank = draw(st.integers(1, 3))
+    shape = tuple(draw(st.integers(1, 4)) for _ in range(rank))
+    dtype = draw(st.sampled_from([torch.int64, torch.float32, torch.bool]))
+    x = draw(tensor_st(shape, dtype, finite=True, domain=Interval(0, 3)))
+    dim = draw(st.integers(-rank, rank - 1)) if with_dim else None
+    fn = torch.unique_consecutive if consecutive else torch.unique
+    return OpSample(
+        (x,),
+        UnaryPrimitive(
+            partial(fn, dim=dim, return_inverse=True, return_counts=True)
+        ),
+    )
