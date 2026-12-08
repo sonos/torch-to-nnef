@@ -1,0 +1,42 @@
+"""Joint samples for runtime counting, uniqueness, and membership."""
+
+from functools import partial
+
+import torch
+from hypothesis import strategies as st
+
+from ...wrapper import UnaryPrimitive
+from ..inputs import Interval, tensor_st
+from ._common import OpSample
+from ._gap_common import GapModule
+
+
+@st.composite
+def histc_st(draw):
+    dtype = draw(st.sampled_from([torch.float32, torch.float64]))
+    size = draw(st.integers(0, 20))
+    x = draw(tensor_st((size,), dtype, finite=True, domain=Interval(-5, 5)))
+    lo, hi = draw(st.sampled_from([(0, 0), (-2, 2), (1, 1), (-0.1, 0.3)]))
+    bins = draw(st.integers(1, 12))
+    return OpSample(
+        (x,), UnaryPrimitive(partial(torch.histc, bins=bins, min=lo, max=hi))
+    )
+
+
+@st.composite
+def bincount_st(draw):
+    weighted = draw(st.booleans())
+    size = draw(st.integers(1 if weighted else 0, 16))
+    x = draw(tensor_st((size,), torch.int64, domain=Interval(0, 8)))
+    inputs = (x,)
+    if weighted:
+        dtype = draw(
+            st.sampled_from([torch.float32, torch.float64, torch.int64])
+        )
+        inputs += (
+            draw(
+                tensor_st((size,), dtype, finite=True, domain=Interval(-3, 3))
+            ),
+        )
+    fn = partial(torch.bincount, minlength=draw(st.integers(0, 12)))
+    return OpSample(inputs, GapModule(fn, "bincount"))
