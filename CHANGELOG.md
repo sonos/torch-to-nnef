@@ -7,6 +7,7 @@
 
 - **`histc` and `bincount`** (core): add fixed-bin histograms and runtime-sized integer counts, optional weights, and dynamic input shapes on Tract >= 0.23.11. Weighted bincount requires nonempty input. Float64 histogram bin-edge rounding retains a strict expected-failure test.
 - **Unique variants** (core): add flat and dimension-wise `unique` and `unique_consecutive`, including direct ATen variants, inverse indices, counts, and runtime output lengths. Requires Tract >= 0.23.11 and the `tract_onnx` registry. Sorted row uniqueness rejects NaNs and uses O(N²D) temporary storage.
+- **`isin`** (core): add tensor/scalar membership, inversion, dtype promotion, empty sets, and dynamic input shapes using pairwise comparison. See [coverage and audio review](docs/contributing/counting_and_audio_review.md) for costs, limits, and recommended audio follow-ups.
 
 ## [0.25.4] - 2026-12-07
 
