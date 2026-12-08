@@ -24,7 +24,19 @@ def isin(node, op_helper, inference_target, **kwargs):
         return torch.empty(() if value.rank == 0 else (1,), dtype=value.dtype)
 
     dtype = torch.result_type(example(elements), example(tests))
-    tensors = op_helper.data_nodes_to_nnef_tensors([elements, tests])
+    # Construct Python scalars in the promoted dtype before serialization.
+    # The generic scalar conversion uses float32, irreversibly rounding a
+    # Python float even when it will be compared against float64 elements.
+    operands = [
+        PythonConstant(
+            name=f"{node.outputs[0].export_name}_operand_{i}",
+            data=torch.tensor(value.data, dtype=dtype),
+        )
+        if isinstance(value, PythonConstant)
+        else value
+        for i, value in enumerate((elements, tests))
+    ]
+    tensors = op_helper.data_nodes_to_nnef_tensors(operands)
     op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "tract_isin",

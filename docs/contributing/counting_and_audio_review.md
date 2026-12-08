@@ -1,13 +1,13 @@
 # Counting operators and audio review
 
 Reviewed on 2026-12-08 against Tract 0.23.11. The new operators were exercised
-with PyTorch 2.6.0 and 2.14.1; the existing audio suite used PyTorch 2.6.0.
+with PyTorch 1.13.1, 2.6.0, and 2.14.1; the existing audio suite used PyTorch 2.6.0.
 
 ## Implemented scope
 
 | Operator | Behavior | Cost and limits |
 | --- | --- | --- |
-| `histc` | Fixed bin count, runtime input length and values, explicit or automatic range, empty input, equal-bound expansion, inclusive last bin | O(N + bins). Float16/32/64; constant bin count and range arguments. Automatic ranges containing NaN/Inf fail. |
+| `histc` | Fixed bin count, runtime input length and values, explicit or automatic range, empty input, equal-bound expansion, inclusive last bin | O(N + bins). Float32/64; constant bin count and range arguments. Automatic ranges containing NaN/Inf fail. Exports from PyTorch 1.x reject NaNs even with explicit bounds. |
 | `bincount` | Runtime `max(input)+1`, `minlength`, optional weights, empty unweighted input | O(N + output length). Negative indices fail. Weighted input must be nonempty. |
 | `unique_consecutive` | Adjacent deduplication, flat or along an axis, inverse indices and counts | O(N) flat or O(ND) for N rows of D elements. No sorting. |
 | `_unique`, `_unique2`, `unique_dim` | Sorted unique values/rows, inverse indices and counts; backs `torch.unique` | Flat form uses TopK sorting. Row form uses O(N²D) pairwise comparisons and temporary storage. Sorted row form rejects NaNs. |
@@ -22,6 +22,17 @@ this does not establish pulse/streaming support for data-dependent lengths.
 
 ### Deliberate restrictions and known numerical issue
 
+- Float16 histc is rejected. PyTorch accumulates rounded thread-local counts:
+  3,000 identical half-precision inputs yield 2,048 with one CPU thread but
+  3,000 with four threads. Integer accumulation followed by a cast cannot
+  reproduce that behavior. Cast inputs to float32 before histc to use this
+  translation with well-defined counts for that example.
+- PyTorch 1.x histogram kernels divide before multiplying by the bin count;
+  the export preserves that order. They also convert NaNs into integer indices
+  with platform-dependent results, so those exports reject NaN inputs instead
+  of silently adopting the newer behavior. PyTorch 2.x exports ignore NaNs
+  with explicit bounds. See the [1.13 CPU kernel](https://github.com/pytorch/pytorch/blob/v1.13.1/aten/src/ATen/native/cpu/HistogramKernel.cpp)
+  and [2.0 CPU kernel](https://github.com/pytorch/pytorch/blob/v2.0.0/aten/src/ATen/native/cpu/HistogramKernel.cpp).
 - PyTorch returns integer output for an empty weighted bincount but floating
   output for nonempty weighted input. A typed graph cannot change its output
   dtype between runs. Empty weighted traces are rejected, and a runtime guard
@@ -30,7 +41,7 @@ this does not establish pulse/streaming support for data-dependent lengths.
   Sorted dimension-wise uniqueness rejects NaNs rather than silently changing
   the value order and inverse mapping. Flat uniqueness and consecutive
   uniqueness retain their tested NaN behavior.
-- Histc follows the CPU kernel's subtract, multiply, divide order and rounds
+- Histc follows the exporting PyTorch version's arithmetic order and rounds
   intermediate results to the input dtype. Tract 0.23.11 nevertheless rewrites
   floating division into reciprocal multiplication. This can change float64
   counts for values within an ULP of a bin boundary. The ten-bin regression in
@@ -46,12 +57,14 @@ The support table records the new registered translations. Existing ONNX
 measurements were preserved; the expanded property strategies have not been
 remeasured through ONNX.
 
-Validation: 155 focused cases passed on each PyTorch version, with the same
-strict float64 histogram expected failure. The CI property sweep passed 15
-static/dynamic cases (25 generated examples per case), with one unrelated
-filtered case skipped. The support-gap catalog passed 575 checks (141 skips),
-and all eight selected trace-attribution checks passed. A broader attribution
-run hit two unrelated removals in PyTorch 2.14 (`torch.cholesky` and `torch.qr`).
+Validation covers focused operator tests, static/dynamic CI property cases,
+the support-gap catalog, and trace attribution. The float64 histogram boundary
+case remains a strict expected failure. Float16 rejection tests are skipped
+on PyTorch 1.13 because its own CPU kernel rejects Half before export can run.
+Scalar membership regressions compare float64 values one ULP apart with
+Python scalars in both argument orders, including inversion. A broader
+attribution run hit two unrelated removals in PyTorch 2.14 (`torch.cholesky`
+and `torch.qr`).
 
 ## Audio findings
 

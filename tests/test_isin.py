@@ -57,12 +57,17 @@ def test_isin_special(invert, assume_unique):
 
 
 class ScalarIsIn(torch.nn.Module):
-    def __init__(self, tensor_first):
+    def __init__(self, tensor_first, value=2.5, invert=False):
         super().__init__()
         self.tensor_first = tensor_first
+        self.value, self.invert = value, invert
 
     def forward(self, x):
-        return torch.isin(x, 2.5) if self.tensor_first else torch.isin(2.5, x)
+        return (
+            torch.isin(x, self.value, invert=self.invert)
+            if self.tensor_first
+            else torch.isin(self.value, x, invert=self.invert)
+        )
 
 
 @pytest.mark.parametrize("tensor_first", [False, True])
@@ -85,3 +90,14 @@ def test_isin_scalar_tensor_promotion(x_dtype, y_dtype):
         torch.tensor(2**25, dtype=y_dtype),
     )
     assert_outputs_close_nan_aware(IsIn(), (x, y), TractNNEF.latest())
+
+
+@pytest.mark.parametrize("tensor_first", [False, True])
+@pytest.mark.parametrize("invert", [False, True])
+@pytest.mark.parametrize("element", [1.0, 1.0000000000000002])
+def test_isin_python_scalar_preserves_f64(tensor_first, invert, element):
+    assert_outputs_close_nan_aware(
+        ScalarIsIn(tensor_first, value=1.0000000000000002, invert=invert),
+        (torch.tensor([element], dtype=torch.float64),),
+        TractNNEF.latest(),
+    )
