@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,11 @@ def pytest_configure(config):
     )
     logging.getLogger("torch_to_nnef").setLevel(logging.WARNING)
     register_profiles()
+    if threads := os.environ.get("T2N_PROPTEST_THREADS"):
+        import torch  # pylint: disable=import-outside-toplevel
+
+        torch.set_num_threads(int(threads))
+        torch.set_num_interop_threads(int(threads))
 
 
 def pytest_addoption(parser):
