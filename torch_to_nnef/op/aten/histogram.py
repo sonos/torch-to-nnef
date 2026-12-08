@@ -7,6 +7,7 @@ from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import AtenOpRegistry
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
+from torch_to_nnef.utils import torch_version
 
 OP_REGISTRY = AtenOpRegistry()
 
@@ -20,7 +21,13 @@ def histc(node, op_helper, inference_target, **kwargs):
     ):
         raise T2NErrorNotImplemented("histc requires Tract >= 0.23.11")
     source, bins, lower, upper = node.inputs
-    if source.dtype not in (torch.float16, torch.float32, torch.float64):
+    if source.dtype == torch.float16:
+        raise T2NErrorNotImplemented(
+            "histc float16 accumulation depends on PyTorch's thread-local "
+            "rounding and cannot be reproduced by integer accumulation; "
+            "cast the input to float32 before histc"
+        )
+    if source.dtype not in (torch.float32, torch.float64):
         raise T2NErrorNotImplemented(f"histc does not support {source.dtype}")
     op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -38,6 +45,7 @@ def histc(node, op_helper, inference_target, **kwargs):
         attrs={
             "bins": bins.data,
             "output_dtype": TORCH_DTYPE_TO_TRACT_STR[source.dtype],
+            "legacy": torch_version() < "2.0.0",
         },
         maybe_cast_align_tract=False,
         force_consistent_inputs_shapes=False,

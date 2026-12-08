@@ -13,7 +13,7 @@ from ._gap_common import GapModule
 
 @st.composite
 def histc_st(draw):
-    dtype = draw(st.sampled_from([torch.float16, torch.float32, torch.float64]))
+    dtype = draw(st.sampled_from([torch.float32, torch.float64]))
     size = draw(st.integers(0, 20))
     x = draw(tensor_st((size,), dtype, finite=True, domain=Interval(-5, 5)))
     lo, hi = draw(st.sampled_from([(0, 0), (-2, 2), (1, 1), (-0.1, 0.3)]))
