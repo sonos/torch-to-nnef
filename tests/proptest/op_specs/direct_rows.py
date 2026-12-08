@@ -19,8 +19,7 @@ from torch_to_nnef.inference_target.tract import TractCheckTolerance
 from ...wrapper import BinaryPrimitive, TernaryPrimitive, UnaryPrimitive
 from ..inputs import Interval, tensor_st
 from ..shapes import shape_st
-from ._common import NnefGapStage, OpSample, OpSpec
-from ._gap_common import gap_spec
+from ._common import OpSample, OpSpec
 
 _DEFAULT_FLOAT_DOMAIN = Interval(-3.0, 3.0)
 
@@ -848,27 +847,23 @@ def _conv_pool_specs() -> T.Tuple[OpSpec, ...]:
             sample_st=_adaptive_max_pool3d_sample_st(),
             tolerance=exact,
         ),
-        gap_spec(
-            "conv_transpose1d",
-            _conv_transpose_sample_st(1),
-            "the direct ATen transposed-convolution row reaches a registered "
-            "emitter, but the current exporter crashes before producing NNEF",
-            stage=NnefGapStage.RAW_ERROR,
-            emitter_registered=True,
+        OpSpec(
+            name="conv_transpose1d",
+            aten_ops=("conv_transpose1d",),
+            sample_st=_conv_transpose_sample_st(1),
+            tolerance=approx,
         ),
-        gap_spec(
-            "conv_transpose2d",
-            _conv_transpose_sample_st(2),
-            "same direct ATen crash as `conv_transpose1d`",
-            stage=NnefGapStage.RAW_ERROR,
-            emitter_registered=True,
+        OpSpec(
+            name="conv_transpose2d",
+            aten_ops=("conv_transpose2d",),
+            sample_st=_conv_transpose_sample_st(2),
+            tolerance=approx,
         ),
-        gap_spec(
-            "conv_transpose3d",
-            _conv_transpose_sample_st(3),
-            "same direct ATen crash as `conv_transpose1d`",
-            stage=NnefGapStage.RAW_ERROR,
-            emitter_registered=True,
+        OpSpec(
+            name="conv_transpose3d",
+            aten_ops=("conv_transpose3d",),
+            sample_st=_conv_transpose_sample_st(3),
+            tolerance=approx,
         ),
         OpSpec(
             name="grid_sampler_3d",
@@ -936,8 +931,23 @@ def _conv_transpose_sample_st(rank: int) -> st.SearchStrategy[OpSample]:
     def _draw(draw) -> OpSample:
         spatial = (5,) * rank
         kernel = (3,) * rank
-        x = draw(tensor_st((1, 2, *spatial), torch.float32, finite=True))
-        weight = draw(tensor_st((2, 3, *kernel), torch.float32, finite=True))
+        # Bound products and overlapping sums to avoid float32 overflow.
+        x = draw(
+            tensor_st(
+                (1, 2, *spatial),
+                torch.float32,
+                finite=True,
+                domain=_DEFAULT_FLOAT_DOMAIN,
+            )
+        )
+        weight = draw(
+            tensor_st(
+                (2, 3, *kernel),
+                torch.float32,
+                finite=True,
+                domain=_DEFAULT_FLOAT_DOMAIN,
+            )
+        )
         fn = {
             1: torch.ops.aten.conv_transpose1d.default,
             2: torch.ops.aten.conv_transpose2d.input,
