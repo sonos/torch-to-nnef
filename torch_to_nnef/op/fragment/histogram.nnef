@@ -1,11 +1,12 @@
 extension tract_registry tract_core;
 
 fragment tract_histc<?>(input: tensor<?>, lower: tensor<?>, upper: tensor<?>,
-    bins: integer, output_dtype: string, legacy: logical) -> (output: tensor<?>)
+    range_limits: tensor<?>, bins: integer, output_dtype: string,
+    legacy: logical, correct_range: logical, epsilon: scalar) -> (output: tensor<?>)
 {
     x = tract_core_cast(reshape(input, shape=[-1]), to='f64');
     # Padding makes extrema defined even for empty input. Infinities are
-    # replaced by zero only in the empty case, before expanding a point range.
+    # replaced by the explicit bounds for empty input before range expansion.
     n = tract_core_shape_of(x);
     zero_f = tract_core_cast(0.0, to='f64');
     one_f = tract_core_cast(1.0, to='f64');
@@ -13,14 +14,31 @@ fragment tract_histc<?>(input: tensor<?>, lower: tensor<?>, upper: tensor<?>,
     upper_f = tract_core_cast(upper, to='f64');
     low_pad = concat([x, tract_core_cast([inf], to='f64')], axis=0);
     high_pad = concat([x, tract_core_cast([-inf], to='f64')], axis=0);
-    lo_data = select(eq(n, [0]), zero_f, min_reduce(low_pad, axes=[0]));
-    hi_data = select(eq(n, [0]), zero_f, max_reduce(high_pad, axes=[0]));
+    # Use a positive-size comparison: Tract can fold symbolic n == 0 away.
+    lo_data = select(gt(n, [0]), min_reduce(low_pad, axes=[0]), lower_f);
+    hi_data = select(gt(n, [0]), max_reduce(high_pad, axes=[0]), upper_f);
     lo0 = select(eq(lower, upper), lo_data, lower_f);
     hi0 = select(eq(lower, upper), hi_data, upper_f);
-    lo = select(eq(lo0, hi0), sub(lo0, one_f), lo0);
-    hi = select(eq(lo0, hi0), add(hi0, one_f), hi0);
+    # PyTorch 2.10+ expands by at least one representable step. Above
+    # 2**mantissa_bits, +/-1 alone may round back to the original value.
+    magnitude = abs(lo0);
+    power = max_reduce(select(ge(magnitude, range_limits), range_limits, zero_f), axes=[0]);
+    step = mul(power, tract_core_cast(epsilon, to='f64'));
+    half_step = mul(step, tract_core_cast(0.5, to='f64'));
+    lower_step = select(and(gt(lo0, zero_f), eq(magnitude, power)), half_step, step);
+    upper_step = select(and(lt(lo0, zero_f), eq(magnitude, power)), half_step, step);
+    finite_limit = mul(max_reduce(range_limits, axes=[0]), sub(tract_core_cast(2, to='f64'), tract_core_cast(epsilon, to='f64')));
+    lo_step = max(neg(finite_limit), sub(lo0, lower_step));
+    hi_step = min(finite_limit, add(hi0, upper_step));
+    lo_expanded = select(correct_range, min(sub(lo0, one_f), lo_step), sub(lo0, one_f));
+    hi_expanded = select(correct_range, max(add(hi0, one_f), hi_step), add(hi0, one_f));
+    # Range selection and expansion use doubles; bin edges then use the
+    # input dtype, just like PyTorch's linspace-backed histogram kernel.
+    lo = tract_core_cast(tract_core_cast(select(eq(lo0, hi0), lo_expanded, lo0), to=output_dtype), to='f64');
+    hi = tract_core_cast(tract_core_cast(select(eq(lo0, hi0), hi_expanded, hi0), to=output_dtype), to='f64');
     has_nan = max_reduce(concat([tract_core_cast(ne(x, x), to='i64'), tract_core_cast([0], to='i64')], axis=0), axes=[0]);
-    invalid_range = or(or(ne(lo, lo), ne(hi, hi)), or(eq(abs(lo), tract_core_cast(inf, to='f64')), eq(abs(hi), tract_core_cast(inf, to='f64'))));
+    collapsed_expansion = and(eq(lo0, hi0), ge(lo_expanded, hi_expanded));
+    invalid_range = or(collapsed_expansion, or(or(ne(lo, lo), ne(hi, hi)), or(eq(abs(lo), tract_core_cast(inf, to='f64')), eq(abs(hi), tract_core_cast(inf, to='f64')))));
     nan_input = ne(has_nan, tract_core_cast(0, to='i64'));
     invalid = or(and(legacy, nan_input), and(eq(lower, upper), or(invalid_range, nan_input)));
     # Reject invalid automatic ranges and 1.x NaN inputs (whose integer
@@ -37,7 +55,8 @@ fragment tract_histc<?>(input: tensor<?>, lower: tensor<?>, upper: tensor<?>,
     ratio = tract_core_cast(div(tract_core_cast(scaled, to='f64'), tract_core_cast(span, to='f64')), to=output_dtype);
     fraction = tract_core_cast(div(tract_core_cast(delta, to='f64'), tract_core_cast(span, to='f64')), to=output_dtype);
     legacy_ratio = tract_core_cast(mul(tract_core_cast(fraction, to='f64'), bin_factor), to=output_dtype);
-    positions = floor(tract_core_cast(select(legacy, legacy_ratio, ratio), to='f64'));
+    # Distinct double bounds can collapse to one input-dtype edge.
+    positions = select(eq(span, tract_core_cast(0, to=output_dtype)), zero_f, floor(tract_core_cast(select(legacy, legacy_ratio, ratio), to='f64')));
     indices = tract_core_cast(min(positions, tract_core_cast([bins - 1], to='f64')), to='i64');
     increments = tract_core_cast(valid, to='i64');
     zero = tract_core_cast(0, to='i64');

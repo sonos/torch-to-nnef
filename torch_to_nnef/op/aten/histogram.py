@@ -37,15 +37,31 @@ def histc(node, op_helper, inference_target, **kwargs):
             op_helper.get_or_add_tensor_variable_in_nnef(
                 PythonConstant(
                     name=f"{node.outputs[0].export_name}_{name}",
-                    data=torch.tensor(value.data, dtype=source.dtype),
+                    data=torch.tensor(value.data, dtype=torch.float64),
                 )
             )
             for name, value in (("lower", lower), ("upper", upper))
+        ]
+        + [
+            op_helper.get_or_add_tensor_variable_in_nnef(
+                PythonConstant(
+                    name=f"{node.outputs[0].export_name}_range_limits",
+                    # Exact powers avoid logarithm rounding at powers of two.
+                    data=torch.tensor(
+                        [2.0**e for e in range(24, 128)]
+                        if source.dtype == torch.float32
+                        else [2.0**e for e in range(53, 1024)],
+                        dtype=torch.float64,
+                    ),
+                )
+            )
         ],
         attrs={
             "bins": bins.data,
             "output_dtype": TORCH_DTYPE_TO_TRACT_STR[source.dtype],
             "legacy": torch_version() < "2.0.0",
+            "correct_range": torch_version() >= "2.10.0",
+            "epsilon": torch.finfo(source.dtype).eps,
         },
         maybe_cast_align_tract=False,
         force_consistent_inputs_shapes=False,
