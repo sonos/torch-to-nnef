@@ -53,6 +53,7 @@ def observe_nnef_gap(
     model: nn.Module,
     inputs: T.Tuple[torch.Tensor, ...],
     inference_target: TractNNEF,
+    frontend: str = "jit",
 ) -> T.Optional[NnefGapStage]:
     """Export and run one example, returning the stage that failed.
 
@@ -106,6 +107,7 @@ def observe_nnef_gap(
                 log_level=log.ERROR,
                 inference_target=inference_target,
                 allow_same_io_names=True,
+                frontend=frontend,
             )
         except T2NErrorMissingOpEmitter:
             return NnefGapStage.NO_EMITTER
@@ -132,6 +134,7 @@ def assert_nnef_gap(
     model: nn.Module,
     inputs: T.Tuple[torch.Tensor, ...],
     inference_target: TractNNEF,
+    frontend: str = "jit",
 ) -> None:
     """Assert one drawn example fails exactly where the spec says it does.
 
@@ -139,7 +142,7 @@ def assert_nnef_gap(
         NnefGapMismatch: when the pipeline succeeds, or fails at a stage
             other than the declared one.
     """
-    observed = observe_nnef_gap(model, inputs, inference_target)
+    observed = observe_nnef_gap(model, inputs, inference_target, frontend)
     if observed == gap.stage:
         return
     tracked = f" (tracked by {gap.tracked_by})" if gap.tracked_by else ""

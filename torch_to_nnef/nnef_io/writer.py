@@ -20,6 +20,7 @@ Also some minimal adaptation like code style have been done be pythonic.
 
 import contextlib
 import gc
+import json
 import logging
 import os
 import shutil
@@ -399,6 +400,7 @@ class Writer:
         annotate_shapes=False,
         inference_target: T.Optional[InferenceTarget] = None,
         archive_format: T.Optional[str] = None,
+        export_contract=None,
     ):
         if inference_target is None:
             inference_target = KhronosNNEF.latest()
@@ -411,6 +413,7 @@ class Writer:
         self._inference_target = inference_target
         # archive_format: one of None|'tar'|'tgz'
         self._archive_format = archive_format
+        self._export_contract = export_contract
 
     def _write_tensors_from_operators(self, graph, folder):
         for op in graph.operations:
@@ -493,6 +496,13 @@ class Writer:
 
     def _emit_graph_files(self, graph, folder: str) -> None:
         self._write_tensors_from_operators(graph, folder)
+        if self._export_contract is not None:
+            with open(
+                os.path.join(folder, "export_contract.json"),
+                "w",
+                encoding="utf8",
+            ) as file:
+                json.dump(self._export_contract, file, indent=2)
 
         fragments = "".join(text for _, text in self._fragments.items())
         if self._generate_custom_fragments:

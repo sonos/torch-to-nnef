@@ -187,6 +187,7 @@ def assert_outputs_close_nan_aware(
     inputs: T.Tuple[torch.Tensor, ...],
     inference_target: TractNNEF,
     tolerance: TractCheckTolerance = TractCheckTolerance.APPROXIMATE,
+    frontend: str = "jit",
 ) -> None:
     """Assert that tract's outputs match PyTorch's reference, NaN-aware.
 
@@ -197,6 +198,7 @@ def assert_outputs_close_nan_aware(
             `check_io=False` is used internally.
         tolerance: tolerance level for the numeric comparison. Mapped to
             (rtol, atol) per dtype via :mod:`tests.proptest.dtypes`.
+        frontend: capture frontend, either "jit" or "torch_export".
 
     Raises:
         T2NErrorInvalidArgument: when `inference_target` is not a
@@ -235,6 +237,7 @@ def assert_outputs_close_nan_aware(
             log_level=log.WARNING,
             inference_target=target,
             allow_same_io_names=True,
+            frontend=frontend,
         )
         run_tract(
             target.tract_cli.run_save_outputs_cmd_str(

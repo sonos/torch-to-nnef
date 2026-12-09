@@ -237,3 +237,37 @@ Also please follow the same prefix naming convention for your PR name and commit
 
     :tada: You made it !
     Congratulation and thank you so much for your contribution
+
+
+## Exercise both capture frontends
+
+The primitive property driver uses the same operator registry, strategies,
+explicit regression samples, and numerical tolerances for JIT and the
+experimental `torch_export` frontend. A new operator needs one property
+specification; both frontends collect it automatically.
+
+```sh
+pytest tests/test_primitive_proptest.py --proptest-frontend=both
+pytest tests/test_primitive_proptest.py --proptest-frontend=jit
+pytest tests/test_primitive_proptest.py --proptest-frontend=torch_export
+```
+
+The default is `both`. Test IDs contain the frontend and operator name.
+PyTorch older than 2.6 skips export cases. CI runs `proptest` (JIT) and
+`proptest_export` in separate jobs, each with two workers and the same
+25-example Hypothesis profile. The nightly environment exercises both.
+
+Existing expected failures remain strict and exception-specific. The native
+layer/group norm arity failures are JIT-only because the export adapter
+normalizes those operators. New export failures are not automatically marked
+expected: they remain visible while the frontend is experimental.
+
+Declared NNEF gaps are exercised through both frontends too. If export moves a
+failure to another stage, or its decomposition closes a gap, the test fails so
+that the discrepancy is investigated rather than inheriting a misleading JIT
+support claim. Dynamic cases retain each spec's existing opt-in policy; export
+may reject shape specialization that JIT accepts. These failures are also
+visible, not silently redirected to JIT.
+
+Frontend-specific shape-contract, storage, and state tests remain in
+`tests/test_export_frontend.py`. The operator driver does not replace them.

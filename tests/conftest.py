@@ -22,6 +22,12 @@ def pytest_configure(config):
 
 def pytest_addoption(parser):
     parser.addoption(
+        "--proptest-frontend",
+        choices=("jit", "torch_export", "both"),
+        default="both",
+        help="capture frontend(s) for primitive property tests",
+    )
+    parser.addoption(
         "--run-experimental",
         action="store_true",
         default=False,

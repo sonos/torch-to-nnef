@@ -1,0 +1,105 @@
+"""Host-side validation of experimental export shape contracts.
+
+Tract's symbolic assertions are optimizer assumptions, not runtime guards.
+Call validate_export_inputs before executing a dynamically shaped artifact.
+"""
+
+import json
+import operator
+import tarfile
+from functools import reduce
+from pathlib import Path
+
+from torch_to_nnef.exceptions import T2NErrorInvalidArgument
+
+CONTRACT_FILE = "export_contract.json"
+
+
+def _evaluate(expr, symbols):
+    if isinstance(expr, (int, bool)):
+        return expr
+    if isinstance(expr, str):
+        return symbols[expr]
+    operations = {
+        "add": lambda *xs: sum(xs),
+        "mul": lambda *xs: reduce(operator.mul, xs, 1),
+        "eq": operator.eq,
+        "ne": operator.ne,
+        "lt": operator.lt,
+        "le": operator.le,
+        "gt": operator.gt,
+        "ge": operator.ge,
+        "and": lambda *xs: all(xs),
+    }
+    return operations[expr[0]](*(_evaluate(x, symbols) for x in expr[1:]))
+
+
+def validate_export_inputs(artifact, inputs):
+    """Validate flattened named/positional tensors against the saved contract.
+
+    This checks shape/dtype/constraints without executing the model. It accepts
+    PyTorch tensors or NumPy arrays. Returns the resolved shape symbols.
+    Raises T2NErrorInvalidArgument for a missing/invalid contract or bad inputs.
+    Does not extract archive files or evaluate Python/SymPy strings.
+    """
+    path = Path(artifact)
+    try:
+        if path.is_dir():
+            contract = json.loads((path / CONTRACT_FILE).read_text())
+        else:
+            with tarfile.open(path) as archive:
+                member = archive.getmember(CONTRACT_FILE)
+                if member.size > 4 * 1024 * 1024:
+                    raise ValueError("shape contract exceeds 4 MiB")
+                contract = json.load(archive.extractfile(member))
+        if contract["version"] != 1:
+            raise ValueError("unknown shape contract version")
+        specs = contract["inputs"]
+        if not isinstance(inputs, dict):
+            inputs = dict(zip([x["name"] for x in specs], inputs, strict=True))
+        if set(inputs) != {x["name"] for x in specs}:
+            raise ValueError("input names do not match the export contract")
+        symbols = {}
+        for spec in specs:
+            tensor = inputs[spec["name"]]
+            shape = tuple(tensor.shape)
+            if str(tensor.dtype).removeprefix("torch.") != spec["dtype"]:
+                raise ValueError(
+                    f"{spec['name']}: expected dtype {spec['dtype']}"
+                )
+            if len(shape) != len(spec["shape"]):
+                raise ValueError(f"{spec['name']}: wrong rank")
+            for axis, (size, dim) in enumerate(
+                zip(shape, spec["shape"], strict=True)
+            ):
+                size = int(size)
+                if isinstance(dim, int):
+                    if size != dim:
+                        raise ValueError(
+                            f"{spec['name']}[{axis}]: expected {dim}, got "
+                            f"{size}"
+                        )
+                else:
+                    quotient, remainder = divmod(
+                        size - dim["offset"], dim["scale"]
+                    )
+                    if remainder:
+                        raise ValueError(
+                            f"{spec['name']}[{axis}]: violates derived "
+                            f"dimension"
+                        )
+                    symbol = dim["symbol"]
+                    if symbols.setdefault(symbol, quotient) != quotient:
+                        raise ValueError(
+                            f"inconsistent values for shared symbol {symbol}"
+                        )
+        for condition in contract["constraints"]:
+            if not _evaluate(condition, symbols):
+                raise ValueError(
+                    f"shape constraint failed: {condition}; values={symbols}"
+                )
+        return symbols
+    except (OSError, KeyError, ValueError, TypeError, tarfile.TarError) as exc:
+        raise T2NErrorInvalidArgument(
+            f"Invalid export inputs/contract: {exc}"
+        ) from exc

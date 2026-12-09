@@ -9,7 +9,7 @@ within the spec's strategy.
 Run with::
 
     pytest tests/test_primitive_proptest.py -m proptest -v \
-        --hypothesis-show-statistics
+        --hypothesis-show-statistics --proptest-frontend=both
 """
 
 import pytest
@@ -17,6 +17,7 @@ import torch
 from hypothesis import example, given
 
 from torch_to_nnef.inference_target import TractNNEF
+from torch_to_nnef.utils import torch_version
 
 from .proptest.comparator import (
     ProptestComparatorError,
@@ -29,28 +30,48 @@ from .wrapper import BinaryPrimitive
 pytestmark = pytest.mark.proptest
 
 
-def _spec_params():
-    """Execute known failures and fail CI when their exclusion goes stale."""
-    return [
-        pytest.param(
-            spec,
-            id=spec.name,
-            marks=(
-                pytest.mark.xfail(
-                    reason=spec.xfail_reason,
-                    raises=spec.xfail_raises,
-                    strict=True,
+def pytest_generate_tests(metafunc):
+    """One registry, selectable capture frontends, frontend-specific IDs."""
+    if "frontend" not in metafunc.fixturenames:
+        return
+    selected = metafunc.config.getoption("proptest_frontend")
+    frontends = ("jit", "torch_export") if selected == "both" else (selected,)
+    params = []
+    for spec in REGISTRY:
+        for frontend in frontends:
+            marks = []
+            if frontend == "torch_export" and torch_version() < "2.6.0":
+                marks.append(
+                    pytest.mark.skip(reason="torch_export needs torch >= 2.6")
                 )
-                if spec.xfail_reason is not None
-                else ()
-            ),
-        )
-        for spec in REGISTRY
-    ]
+            # Native norm tuple outputs are normalized by the export adapter.
+            # Their legacy emitter arity failures apply only to JIT.
+            jit_only_failure = spec.name in (
+                "native_layer_norm-xfail",
+                "native_group_norm-xfail",
+            )
+            if spec.xfail_reason is not None and not (
+                frontend == "torch_export" and jit_only_failure
+            ):
+                marks.append(
+                    pytest.mark.xfail(
+                        reason=spec.xfail_reason,
+                        raises=spec.xfail_raises,
+                        strict=True,
+                    )
+                )
+            params.append(
+                pytest.param(
+                    spec,
+                    frontend,
+                    id=f"{frontend}-{spec.name}",
+                    marks=marks,
+                )
+            )
+    metafunc.parametrize(("spec", "frontend"), params)
 
 
-@pytest.mark.parametrize("spec", _spec_params())
-def test_op_property(spec: OpSpec) -> None:
+def test_op_property(spec: OpSpec, frontend: str) -> None:
     """Run hypothesis examples against tract for one op spec."""
     target = TractNNEF.latest()
 
@@ -67,6 +88,7 @@ def test_op_property(spec: OpSpec) -> None:
                 model=sample.module,
                 inputs=sample.inputs,
                 inference_target=target,
+                frontend=frontend,
             )
 
         _inner_gap()
@@ -79,6 +101,7 @@ def test_op_property(spec: OpSpec) -> None:
             inputs=sample.inputs,
             inference_target=target,
             tolerance=spec.tolerance,
+            frontend=frontend,
         )
 
     for sample in spec.regression_samples:
@@ -128,8 +151,7 @@ def _dynamic_axes_for_inputs(inputs):
     return config
 
 
-@pytest.mark.parametrize("spec", _spec_params())
-def test_op_property_dynamic(spec: OpSpec) -> None:
+def test_op_property_dynamic(spec: OpSpec, frontend: str) -> None:
     """Same as `test_op_property` but with axis 0 marked dynamic.
 
     Specs opt in via `dynamic_axes_compatible=True`. The default is
@@ -157,6 +179,7 @@ def test_op_property_dynamic(spec: OpSpec) -> None:
             inputs=sample.inputs,
             inference_target=target,
             tolerance=spec.tolerance,
+            frontend=frontend,
         )
 
     _inner()

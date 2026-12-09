@@ -1,0 +1,435 @@
+"""Experimental torch.export capture adapter for the existing TorchOp/Data IR.
+
+This module constructs IR only. NNEF lowering remains in the shared emitters.
+No capture or adapter failure falls back to JIT.
+"""
+
+import logging
+import operator
+
+import torch
+
+from torch_to_nnef.dtypes import SCALAR_TYPE_TO_PYTORCH_TYPE
+from torch_to_nnef.exceptions import (
+    T2NErrorNotImplemented,
+)
+from torch_to_nnef.torch_graph.export_shapes import (
+    ExportShapeContract,
+    export_shape_spec,
+)
+from torch_to_nnef.torch_graph.ir_data import (
+    FixedTensorList,
+    PythonConstant,
+    TensorVariable,
+)
+from torch_to_nnef.torch_graph.ir_graph import TorchModuleIRGraph
+from torch_to_nnef.torch_graph.ir_naming import (
+    apply_nnef_variable_naming_scheme,
+)
+from torch_to_nnef.torch_graph.ir_op import TorchOp
+from torch_to_nnef.utils import torch_version
+
+LOGGER = logging.getLogger(__name__)
+_DTYPE_IDS = {
+    value: key for key, value in enumerate(SCALAR_TYPE_TO_PYTORCH_TYPE)
+}
+
+
+class ExportIRGraph(TorchModuleIRGraph):
+    """Use existing IR graph operations without constructing a JIT tracer."""
+
+    def __init__(self):
+        super().__init__(torch_module_tracer=None, is_root_module=True)
+
+    def printall(self):
+        LOGGER.error(
+            "torch.export IR: inputs=%s; outputs=%s; ops=%s",
+            [x.name for x in self.inputs],
+            [x.name for x in self.outputs],
+            [(op.kind, [x.name for x in op.outputs]) for op in self.op_nodes],
+        )
+
+
+class _CaptureWrapper(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, *args):
+        return self.model(*args)
+
+
+class ExportIRBuilder:
+    """Convert FX values and schema-ordered ATen calls into existing IR."""
+
+    def __init__(self, program, args, input_names, output_names, contract):
+        self.program = program
+        self.args = args
+        self.input_names = input_names
+        self.output_names = output_names
+        self.graph = ExportIRGraph()
+        self.values = {}
+        self.graph.shape_contract = contract
+        self.symbol_values = contract.values.copy()
+        self.counter = 0
+
+    def add(self, data):
+        self.graph.data_nodes.append(data)
+        return data
+
+    def constant(self, value):
+        self.counter += 1
+        name = f"export_constant_{self.counter}"
+        if isinstance(value, torch.dtype):
+            value = _DTYPE_IDS[value]
+        if isinstance(value, torch.Tensor):
+            return self.add(
+                TensorVariable(name, value, list(value.shape), value.dtype)
+            )
+        return self.add(PythonConstant(name, value))
+
+    def resolve(self, value):
+        if isinstance(value, torch.fx.Node):
+            return self.values[value]
+        if isinstance(value, (tuple, list)):
+            items = [self.resolve(x) for x in value]
+            if all(isinstance(x, PythonConstant) for x in items):
+                return self.constant([x.data for x in items])
+            self.counter += 1
+            return self.add(
+                FixedTensorList(f"export_list_{self.counter}", items)
+            )
+        return self.constant(value)
+
+    def shape(self, value):
+        result = []
+        for dim in value.shape:
+            if isinstance(dim, int):
+                result.append(dim)
+            else:
+                expression = dim.node.expr.subs(self.symbol_values)
+                if expression.free_symbols:
+                    result.append(None)
+                else:
+                    result.append(int(expression))
+        return result
+
+    def output_value(self, name, value):
+        if isinstance(value, torch.Tensor):
+            return self.add(
+                TensorVariable(name, None, self.shape(value), value.dtype)
+            )
+        if isinstance(value, (tuple, list)):
+            return tuple(
+                self.output_value(f"{name}_{i}", x) for i, x in enumerate(value)
+            )
+        if isinstance(value, (torch.SymInt, torch.SymFloat, torch.SymBool)):
+            dtype = (
+                torch.int64
+                if isinstance(value, torch.SymInt)
+                else torch.float32
+            )
+            if isinstance(value, torch.SymBool):
+                dtype = torch.bool
+            return self.add(TensorVariable(name, None, [1], dtype))
+        return self.constant(value)
+
+    def placeholder(self, node, spec, user_index):
+        kind = spec.kind.name
+        if kind == "USER_INPUT":
+            value = self.args[user_index]
+            if not isinstance(value, torch.Tensor):
+                raise T2NErrorNotImplemented(
+                    "torch_export requires flattened tensor inputs"
+                )
+            for dim, actual in zip(
+                node.meta["val"].shape, value.shape, strict=True
+            ):
+                if isinstance(dim, torch.SymInt) and dim.node.expr.is_Symbol:
+                    self.symbol_values[dim.node.expr] = int(actual)
+            data = self.add(
+                TensorVariable(
+                    self.input_names[user_index],
+                    None,
+                    list(value.shape),
+                    value.dtype,
+                )
+            )
+            self.graph.inputs.append(data)
+            user_index += 1
+        elif kind in ("PARAMETER", "BUFFER", "CONSTANT_TENSOR"):
+            source = self.program.state_dict
+            if spec.target not in source:
+                source = self.program.constants
+            value = source[spec.target]
+            name = spec.target.removeprefix("model.")
+            data = self.add(
+                TensorVariable(
+                    name,
+                    value,
+                    list(value.shape),
+                    value.dtype,
+                    module_attr=True,
+                )
+            )
+        else:
+            raise T2NErrorNotImplemented(f"torch_export input kind {kind}")
+        self.values[node] = data
+        return user_index
+
+    def call(self, node):
+        if node.target is operator.getitem:
+            source = self.resolve(node.args[0])
+            if not isinstance(source, (tuple, list)):
+                raise T2NErrorNotImplemented(
+                    f"torch_export getitem on {type(source).__name__}"
+                )
+            self.values[node] = source[node.args[1]]
+            return
+        scalar_ops = {
+            operator.add: "add",
+            operator.sub: "sub",
+            operator.mul: "mul",
+            operator.floordiv: "floor_divide",
+            operator.truediv: "div",
+            operator.mod: "remainder",
+            operator.eq: "eq",
+            operator.ne: "ne",
+            operator.lt: "lt",
+            operator.le: "le",
+            operator.gt: "gt",
+            operator.ge: "ge",
+        }
+        if node.target in scalar_ops:
+            value = self.output_value(node.name, node.meta["val"])
+            self.values[node] = value
+            self.graph.op_nodes.append(
+                TorchOp(
+                    "aten::" + scalar_ops[node.target],
+                    "",
+                    [self.resolve(x) for x in node.args],
+                    [value],
+                    "",
+                    node.target,
+                    None,
+                )
+            )
+            return
+        if str(node.target) == "aten._assert_scalar.default":
+            condition = node.args[0]
+            if isinstance(condition, torch.fx.Node):
+                condition = condition.meta["val"]
+            self.graph.shape_contract.assert_shape(condition)
+            self.values[node] = self.constant(None)
+            return
+        schema = getattr(node.target, "_schema", None)
+        if schema is None:
+            raise T2NErrorNotImplemented(f"torch_export target {node.target}")
+        kind = schema.name
+        raw = {}
+        for index, arg in enumerate(schema.arguments):
+            if index < len(node.args):
+                raw[arg.name] = node.args[index]
+            elif arg.name in node.kwargs:
+                raw[arg.name] = node.kwargs[arg.name]
+            elif arg.has_default_value():
+                raw[arg.name] = arg.default_value
+            else:
+                raise T2NErrorNotImplemented(
+                    f"torch_export missing {kind}.{arg.name}"
+                )
+        if kind == "aten::_assert_tensor_metadata":
+            value = node.args[0].meta["val"]
+            for key, actual in (
+                ("dtype", value.dtype),
+                ("layout", value.layout),
+                ("size", list(value.shape)),
+                ("stride", list(value.stride())),
+            ):
+                expected = raw.get(key)
+                if expected is not None and expected != actual:
+                    raise T2NErrorNotImplemented(
+                        f"Unproven tensor metadata assertion: {key}"
+                    )
+            # Device is a capture placement, not an NNEF execution constraint.
+            self.values[node] = self.constant(None)
+            return
+        inputs = [self.resolve(x) for x in raw.values()]
+        value = self.output_value(node.name, node.meta.get("val"))
+        outputs = list(value) if isinstance(value, tuple) else [value]
+        self.values[node] = value
+        if kind in ("aten::clone", "aten::contiguous", "aten::ones"):
+            inputs = inputs[:1]
+        elif kind == "aten::elu" or kind == "aten::expand":
+            inputs = inputs[:2]
+        elif kind == "aten::arange":
+            inputs = [
+                self.resolve(raw.get(k, default))
+                for k, default in (
+                    ("start", 0),
+                    ("end", None),
+                    ("step", 1),
+                    ("dtype", None),
+                )
+            ]
+        elif kind == "aten::sym_size":
+            kind = "aten::size"
+        elif kind == "aten::convolution":
+            kind = "aten::_convolution"
+            inputs += [self.constant(False) for _ in range(4)]
+        self.graph.op_nodes.append(
+            TorchOp(
+                kind=kind,
+                module_path="",
+                inputs=inputs,
+                outputs=outputs,
+                scope="",
+                op_ref=node.target,
+                call_name=None,
+            )
+        )
+
+    def build(self):
+        # Side effects are not ordinary model outputs. Never silently omit them.
+        for spec in self.program.graph_signature.output_specs:
+            if spec.kind.name != "USER_OUTPUT":
+                raise T2NErrorNotImplemented(
+                    f"torch_export output kind {spec.kind.name}; "
+                    f"use explicit state inputs/outputs"
+                )
+        # Assertions are validated against the contract before pruning their
+        # scalar-only dependency chains. Those chains are not model outputs.
+        needed = set()
+
+        def require(node):
+            if node in needed:
+                return
+            needed.add(node)
+            for parent in node.all_input_nodes:
+                require(parent)
+
+        for node in self.program.graph.nodes:
+            if str(node.target) == "aten._assert_scalar.default":
+                condition = node.args[0]
+                self.graph.shape_contract.assert_shape(
+                    condition.meta["val"]
+                    if isinstance(condition, torch.fx.Node)
+                    else condition
+                )
+            elif node.op == "output" or node.is_impure():
+                require(node)
+        specs = iter(self.program.graph_signature.input_specs)
+        user_index = 0
+        for node in self.program.graph.nodes:
+            try:
+                if node.op == "placeholder":
+                    user_index = self.placeholder(node, next(specs), user_index)
+                elif node.op == "call_function":
+                    if node in needed:
+                        self.call(node)
+                elif node.op == "output":
+                    values = [self.resolve(x) for x in node.args[0]]
+                    if not all(isinstance(x, TensorVariable) for x in values):
+                        raise T2NErrorNotImplemented(
+                            "torch_export requires tensor outputs"
+                        )
+                    # Preserve duplicate, constant and identity outputs.
+                    for name, value in zip(
+                        self.output_names, values, strict=True
+                    ):
+                        out = self.add(
+                            TensorVariable(name, None, value.shape, value.dtype)
+                        )
+                        self.graph.op_nodes.append(
+                            TorchOp(
+                                "aten::clone",
+                                "",
+                                [value],
+                                [out],
+                                "",
+                                torch.clone,
+                                None,
+                            )
+                        )
+                        self.graph.outputs.append(out)
+                else:
+                    raise T2NErrorNotImplemented(
+                        f"torch_export FX node kind {node.op}"
+                    )
+            except Exception as exc:
+                raise T2NErrorNotImplemented(
+                    f"torch_export adapter failed at {node.name} "
+                    f"({node.target}): {exc}"
+                ) from exc
+        return self.graph
+
+
+def capture_export_ir(
+    model,
+    args,
+    input_names,
+    output_names,
+    inference_target,
+    *,
+    dynamic_shapes=None,
+    naming_scheme="natural_verbose",
+):
+    """Capture without JIT fallback, then reuse the existing IR and emitters."""
+    if torch_version() < "2.6.0":
+        raise T2NErrorNotImplemented(
+            "torch_export frontend requires PyTorch >= 2.6"
+        )
+    if isinstance(model, torch.jit.ScriptModule):
+        raise T2NErrorNotImplemented(
+            "torch_export requires an eager nn.Module, not TorchScript"
+        )
+    requested_axes = getattr(inference_target, "dynamic_axes", None) or {}
+    capture_shapes = export_shape_spec(
+        args, input_names, requested_axes, dynamic_shapes
+    )
+    try:
+        program = torch.export.export(
+            _CaptureWrapper(model),
+            tuple(args),
+            strict=False,
+            dynamic_shapes=capture_shapes,
+        )
+    except Exception as exc:
+        raise T2NErrorNotImplemented(
+            f"torch_export capture failed (no JIT fallback): {exc}"
+        ) from exc
+    # Functionalize local mutation and decompose only native norm variants
+    # whose tuple outputs cannot use the high-level shared norm emitters.
+    # Avoid the default table, which expands other high-level operators.
+    from torch._decomp import get_decompositions
+
+    native_norms = [
+        torch.ops.aten.native_layer_norm.default,
+        torch.ops.aten.native_group_norm.default,
+    ]
+    decompositions = get_decompositions(native_norms)
+    decompositions[torch.ops.aten.native_group_norm.default] = (
+        _native_group_norm
+    )
+    program = program.run_decompositions(decompositions)
+    contract = ExportShapeContract(program, args, input_names, requested_axes)
+    graph = ExportIRBuilder(
+        program, args, input_names, output_names, contract
+    ).build()
+    apply_nnef_variable_naming_scheme(graph, naming_scheme)
+    return graph
+
+
+def _native_group_norm(x, weight, bias, n, c, spatial, groups, eps):
+    """Functional group norm with all three outputs and no strided views."""
+    grouped = x.reshape(n, groups, -1)
+    mean = grouped.mean(dim=-1, keepdim=True)
+    centered = grouped - mean
+    rstd = (centered.square().mean(dim=-1, keepdim=True) + eps).rsqrt()
+    result = (centered * rstd).reshape(x.shape)
+    parameter_shape = [1, c] + [1] * (x.ndim - 2)
+    if weight is not None:
+        result = result * weight.reshape(parameter_shape)
+    if bias is not None:
+        result = result + bias.reshape(parameter_shape)
+    return result, mean.reshape(n, groups), rstd.reshape(n, groups)

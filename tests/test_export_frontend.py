@@ -1,0 +1,300 @@
+"""Qualification of the experimental capture path through shared lowering."""
+
+import pytest
+import torch
+
+from torch_to_nnef import TractNNEF, export_model_to_nnef
+from torch_to_nnef.utils import torch_version
+
+pytestmark = pytest.mark.skipif(
+    torch_version() < "2.6.0", reason="torch.export frontend requires 2.6"
+)
+
+
+class Arithmetic(torch.nn.Module):
+    def forward(self, x, y):
+        return torch.add(x, y, alpha=2).relu(), (x - y).sum(dim=-1)
+
+
+class Outputs(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("constant", torch.tensor([2.0, 3.0]))
+
+    def forward(self, x):
+        return x, x, self.constant
+
+
+class Attention(torch.nn.Module):
+    def forward(self, q, k, v):
+        return torch.nn.functional.scaled_dot_product_attention(q, k, v)
+
+
+@pytest.mark.parametrize(
+    "model,args",
+    [
+        (torch.nn.Linear(4, 3), (torch.randn(2, 4),)),
+        (Arithmetic(), (torch.randn(2, 4), torch.randn(2, 4))),
+        (Outputs(), (torch.randn(2, 4),)),
+        (
+            torch.nn.Sequential(
+                torch.nn.Conv2d(3, 4, 3),
+                torch.nn.ReLU(),
+                torch.nn.AdaptiveAvgPool2d(1),
+                torch.nn.Flatten(),
+                torch.nn.Linear(4, 2),
+            ),
+            (torch.randn(2, 3, 8, 8),),
+        ),
+        (torch.nn.LayerNorm(4), (torch.randn(2, 4),)),
+        (torch.nn.GroupNorm(2, 4), (torch.randn(2, 4, 5),)),
+        (Attention(), tuple(torch.randn(1, 2, 3, 4) for _ in range(3))),
+    ],
+)
+def test_export_static(tmp_path, model, args):
+    export_model_to_nnef(
+        model.eval(),
+        args,
+        tmp_path / "model.nnef.tgz",
+        TractNNEF.latest(),
+        frontend="torch_export",
+    )
+
+
+class DynamicReshape(torch.nn.Module):
+    def forward(self, x):
+        return x.reshape(x.shape[0], -1).sum(dim=-1)
+
+
+class Cache(torch.nn.Module):
+    def forward(self, x, past):
+        state = torch.cat((past, x), dim=1)
+        return state, state.sum(dim=1)
+
+
+def run_cases(tmp_path, model, cases, *, axes=None, shapes=None):
+    import numpy as np
+
+    target = TractNNEF.latest().with_dynamic_axes(axes or {})
+    names = [f"input_{i}" for i in range(len(cases[0]))]
+    with torch.no_grad():
+        first = model(*cases[0])
+    outnames = [
+        f"output_{i}"
+        for i in range(len(first) if isinstance(first, tuple) else 1)
+    ]
+    path = export_model_to_nnef(
+        model.eval(),
+        cases[0],
+        tmp_path / "model.nnef.tgz",
+        target,
+        input_names=names,
+        output_names=outnames,
+        frontend="torch_export",
+        export_dynamic_shapes=shapes,
+    )
+    for case in cases:
+        with torch.no_grad():
+            outputs = model(*case)
+        if isinstance(outputs, torch.Tensor):
+            outputs = (outputs,)
+        np.savez(
+            tmp_path / "inputs.npz",
+            **{k: v.numpy() for k, v in zip(names, case, strict=True)},
+        )
+        np.savez(
+            tmp_path / "outputs.npz",
+            **{k: v.numpy() for k, v in zip(outnames, outputs, strict=True)},
+        )
+        from torch_to_nnef import validate_export_inputs
+
+        validate_export_inputs(path, case)
+        target.tract_cli.assert_io(
+            path,
+            tmp_path / "inputs.npz",
+            tmp_path / "outputs.npz",
+            check_tolerance=target.check_io_tolerance,
+        )
+    return path
+
+
+def test_dynamic_axes(tmp_path):
+    run_cases(
+        tmp_path,
+        DynamicReshape(),
+        [(torch.randn(n, 3, 4),) for n in (3, 5, 1)],
+        axes={"input_0": {0: "B"}},
+    )
+
+
+def test_cache_shapes(tmp_path):
+    run_cases(
+        tmp_path,
+        Cache(),
+        [
+            (torch.randn(2, s, 4), torch.randn(2, p, 4))
+            for s, p in ((3, 2), (1, 5), (4, 0))
+        ],
+        axes={"input_0": {1: "S"}, "input_1": {1: "P"}},
+    )
+
+
+def test_derived_shape(tmp_path):
+    length = torch.export.Dim("chunks", min=2, max=8)
+    path = run_cases(
+        tmp_path,
+        DynamicReshape(),
+        [(torch.randn(n, 3, 4),) for n in (4, 6, 8)],
+        shapes=({0: 2 * length},),
+    )
+    import tarfile
+
+    with tarfile.open(path) as archive:
+        graph = archive.extractfile("graph.nnef").read().decode()
+    assert "tract_assert" in graph
+
+
+@pytest.mark.parametrize("frontend", ["jit", "torch_export"])
+def test_output_aliases_shared_lowering(tmp_path, frontend):
+    export_model_to_nnef(
+        Outputs(),
+        (torch.randn(2, 4),),
+        tmp_path / "aliases.nnef.tgz",
+        TractNNEF.latest(),
+        frontend=frontend,
+    )
+
+
+def test_packed_linear(tmp_path):
+    from tests.test_qtensor import check_tensor_in_nnef_archive
+    from torch_to_nnef.nnef_io.tensor import DatBinHeader
+    from torch_to_nnef.tensor.quant import (
+        fp_to_tract_q4_0_with_min_max_calibration,
+    )
+
+    torch.manual_seed(0)
+    model = torch.nn.Linear(32, 4).eval()
+    model.weight = torch.nn.Parameter(
+        fp_to_tract_q4_0_with_min_max_calibration(model.weight.detach()),
+        requires_grad=False,
+    )
+    target = TractNNEF.latest()
+    from torch_to_nnef.inference_target.tract import TractCheckTolerance
+
+    target.check_io_tolerance = TractCheckTolerance.SUPER
+    path = export_model_to_nnef(
+        model,
+        (torch.randn(2, 32),),
+        tmp_path / "packed.nnef.tgz",
+        target,
+        frontend="torch_export",
+    )
+    check_tensor_in_nnef_archive(
+        target, path, {"weight": {"dtype": DatBinHeader.TractCustomTypes.Q40}}
+    )
+
+
+def test_invalid_shape_rejected_by_host(tmp_path):
+    import numpy as np
+
+    length = torch.export.Dim("length", min=2, max=6)
+    path = run_cases(
+        tmp_path,
+        DynamicReshape(),
+        [(torch.randn(3, 3, 4),)],
+        shapes=({0: length},),
+    )
+    np.savez(tmp_path / "bad.npz", input_0=np.ones((7, 3, 4), dtype=np.float32))
+    from torch_to_nnef import validate_export_inputs
+    from torch_to_nnef.exceptions import T2NErrorInvalidArgument
+
+    with pytest.raises(T2NErrorInvalidArgument, match="constraint failed"):
+        validate_export_inputs(path, (np.ones((7, 3, 4), dtype=np.float32),))
+
+
+class LocalMutation(torch.nn.Module):
+    def forward(self, x):
+        y = x.clone()
+        y.add_(2)
+        return y.relu_()
+
+
+class InputMutation(torch.nn.Module):
+    def forward(self, x):
+        return x.add_(1)
+
+
+class StatefulAudio(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = torch.nn.Conv1d(2, 3, 3)
+
+    def forward(self, chunk, history):
+        signal = torch.cat((history, chunk), dim=-1)
+        return self.conv(signal).tanh(), signal[:, :, -2:]
+
+
+def test_local_mutation(tmp_path):
+    run_cases(tmp_path, LocalMutation(), [(torch.randn(2, 4),)])
+
+
+def test_input_mutation_rejected(tmp_path):
+    from torch_to_nnef.exceptions import T2NErrorNotImplemented
+
+    with pytest.raises(T2NErrorNotImplemented, match="USER_INPUT_MUTATION"):
+        export_model_to_nnef(
+            InputMutation(),
+            (torch.randn(2, 4),),
+            tmp_path / "mutation.nnef",
+            TractNNEF.latest(),
+            frontend="torch_export",
+        )
+
+
+def test_stateful_audio(tmp_path):
+    run_cases(
+        tmp_path,
+        StatefulAudio().eval(),
+        [(torch.randn(1, 2, n), torch.randn(1, 2, 2)) for n in (4, 8, 1)],
+        axes={"input_0": {2: "T"}},
+    )
+
+
+def test_derived_shape_validation(tmp_path):
+    from torch_to_nnef import validate_export_inputs
+    from torch_to_nnef.exceptions import T2NErrorInvalidArgument
+
+    path = run_cases(
+        tmp_path,
+        DynamicReshape(),
+        [(torch.randn(6, 3, 4),)],
+        shapes=({0: 2 * torch.export.Dim("half", min=2, max=6)},),
+    )
+    for value, message in [
+        (torch.randn(5, 3, 4), "derived dimension"),
+        (torch.randn(6, 3), "rank"),
+        (torch.randn(6, 3, 4).double(), "dtype"),
+        (torch.randn(6, 4, 4), "expected 3"),
+    ]:
+        with pytest.raises(T2NErrorInvalidArgument, match=message):
+            validate_export_inputs(path, (value,))
+
+
+def test_offloaded_linear(tmp_path):
+    from torch_to_nnef.tensor.offload import OffloadedTensor
+
+    model = torch.nn.Linear(8, 4).eval()
+    model.weight = torch.nn.Parameter(
+        OffloadedTensor.from_original_tensor(
+            model.weight.detach(), "weight", offload_dir=tmp_path
+        ),
+        requires_grad=False,
+    )
+    export_model_to_nnef(
+        model,
+        (torch.randn(2, 8),),
+        tmp_path / "offload.nnef.tgz",
+        TractNNEF.latest(),
+        frontend="torch_export",
+        skip_eager_forward=True,
+    )
