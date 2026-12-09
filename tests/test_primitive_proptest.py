@@ -16,6 +16,7 @@ import pytest
 import torch
 from hypothesis import example, given
 
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.utils import torch_version
 
@@ -35,12 +36,12 @@ def pytest_generate_tests(metafunc):
     if "frontend" not in metafunc.fixturenames:
         return
     selected = metafunc.config.getoption("proptest_frontend")
-    frontends = ("jit", "torch_export") if selected == "both" else (selected,)
+    frontends = tuple(Frontend) if selected == "both" else (Frontend(selected),)
     params = []
     for spec in REGISTRY:
         for frontend in frontends:
             marks = []
-            if frontend == "torch_export" and torch_version() < "2.6.0":
+            if frontend == Frontend.TORCH_EXPORT and torch_version() < "2.6.0":
                 marks.append(
                     pytest.mark.skip(reason="torch_export needs torch >= 2.6")
                 )
@@ -51,7 +52,7 @@ def pytest_generate_tests(metafunc):
                 "native_group_norm-xfail",
             )
             if spec.xfail_reason is not None and not (
-                frontend == "torch_export" and jit_only_failure
+                frontend == Frontend.TORCH_EXPORT and jit_only_failure
             ):
                 marks.append(
                     pytest.mark.xfail(
@@ -64,14 +65,14 @@ def pytest_generate_tests(metafunc):
                 pytest.param(
                     spec,
                     frontend,
-                    id=f"{frontend}-{spec.name}",
+                    id=f"{frontend.value}-{spec.name}",
                     marks=marks,
                 )
             )
     metafunc.parametrize(("spec", "frontend"), params)
 
 
-def test_op_property(spec: OpSpec, frontend: str) -> None:
+def test_op_property(spec: OpSpec, frontend: Frontend) -> None:
     """Run hypothesis examples against tract for one op spec."""
     target = TractNNEF.latest()
 
@@ -151,7 +152,7 @@ def _dynamic_axes_for_inputs(inputs):
     return config
 
 
-def test_op_property_dynamic(spec: OpSpec, frontend: str) -> None:
+def test_op_property_dynamic(spec: OpSpec, frontend: Frontend) -> None:
     """Same as `test_op_property` but with axis 0 marked dynamic.
 
     Specs opt in via `dynamic_axes_compatible=True`. The default is

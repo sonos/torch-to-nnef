@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from torch_to_nnef import TractNNEF, export_model_to_nnef
+from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.utils import torch_version
 
 pytestmark = pytest.mark.skipif(
@@ -57,7 +57,7 @@ def test_export_static(tmp_path, model, args):
         args,
         tmp_path / "model.nnef.tgz",
         TractNNEF.latest(),
-        frontend="torch_export",
+        frontend=Frontend.TORCH_EXPORT,
     )
 
 
@@ -90,7 +90,7 @@ def run_cases(tmp_path, model, cases, *, axes=None, shapes=None):
         target,
         input_names=names,
         output_names=outnames,
-        frontend="torch_export",
+        frontend=Frontend.TORCH_EXPORT,
         export_dynamic_shapes=shapes,
     )
     for case in cases:
@@ -154,7 +154,9 @@ def test_derived_shape(tmp_path):
     assert "tract_assert" in graph
 
 
-@pytest.mark.parametrize("frontend", ["jit", "torch_export"])
+@pytest.mark.parametrize(
+    "frontend", [Frontend.JIT, Frontend.TORCH_EXPORT, "jit", "torch_export"]
+)
 def test_output_aliases_shared_lowering(tmp_path, frontend):
     export_model_to_nnef(
         Outputs(),
@@ -187,7 +189,7 @@ def test_packed_linear(tmp_path):
         (torch.randn(2, 32),),
         tmp_path / "packed.nnef.tgz",
         target,
-        frontend="torch_export",
+        frontend=Frontend.TORCH_EXPORT,
     )
     check_tensor_in_nnef_archive(
         target, path, {"weight": {"dtype": DatBinHeader.TractCustomTypes.Q40}}
@@ -247,7 +249,7 @@ def test_input_mutation_rejected(tmp_path):
             (torch.randn(2, 4),),
             tmp_path / "mutation.nnef",
             TractNNEF.latest(),
-            frontend="torch_export",
+            frontend=Frontend.TORCH_EXPORT,
         )
 
 
@@ -295,6 +297,6 @@ def test_offloaded_linear(tmp_path):
         (torch.randn(2, 8),),
         tmp_path / "offload.nnef.tgz",
         TractNNEF.latest(),
-        frontend="torch_export",
+        frontend=Frontend.TORCH_EXPORT,
         skip_eager_forward=True,
     )

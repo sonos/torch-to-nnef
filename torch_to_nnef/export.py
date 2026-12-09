@@ -18,6 +18,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target import InferenceTarget
 from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION, TractNNEF
 from torch_to_nnef.log import set_lib_log_level
@@ -177,7 +178,7 @@ def export_model_to_nnef(
     discover_extra_entrypoints: bool = False,
     strict_extra_imports: bool = False,
     skip_eager_forward: bool = False,
-    frontend: str = "jit",
+    frontend: T.Union[Frontend, str] = Frontend.JIT,
     export_dynamic_shapes=None,
 ) -> Path:
     """Main entrypoint of this library.
@@ -289,9 +290,9 @@ def export_model_to_nnef(
             Some libs like 'nvidia/nemo' use this pattern.
             (note that it only make sense if it's a no operation)
 
-        frontend: str (default: "jit")
-            Use "torch_export" to opt into the experimental PyTorch >= 2.6
-            capture adapter. It shares the existing IR and lowering, rejects
+        frontend: Frontend or str (default: Frontend.JIT)
+            Use Frontend.TORCH_EXPORT for the experimental capture adapter
+            (PyTorch >= 2.6). It shares the existing IR and lowering, rejects
             unsupported capture, and never falls back to JIT.
 
         export_dynamic_shapes: optional tuple
@@ -375,9 +376,13 @@ def export_model_to_nnef(
         True
 
     """
-    if frontend not in ("jit", "torch_export"):
-        raise T2NErrorInvalidArgument(f"Unknown frontend: {frontend!r}")
-    if frontend == "jit" and export_dynamic_shapes is not None:
+    try:
+        frontend = Frontend(frontend)
+    except (ValueError, TypeError) as exc:
+        raise T2NErrorInvalidArgument(
+            f"Unknown frontend: {frontend!r}"
+        ) from exc
+    if frontend == Frontend.JIT and export_dynamic_shapes is not None:
         raise T2NErrorInvalidArgument(
             "export_dynamic_shapes requires frontend='torch_export'"
         )
@@ -401,7 +406,7 @@ def export_model_to_nnef(
     # successful export and a `ModuleNotFoundError`. Opt out via
     # `auto_harden_jit=False` to drive the chain manually.
     if (
-        frontend == "jit"
+        frontend == Frontend.JIT
         and auto_harden_jit
         and isinstance(model, torch.jit.ScriptModule)
     ):
@@ -563,14 +568,14 @@ def _build_nnef_graph_and_fragments(
     input_names: T.Optional[T.List[str]],
     output_names: T.Optional[T.List[str]],
     custom_extensions: T.Optional[T.List[str]],
-    frontend="jit",
+    frontend: Frontend = Frontend.JIT,
     export_dynamic_shapes=None,
 ):
     """Build the NNEF graph, collect active extensions and fragments."""
     inference_target.pre_trace(model, input_names, output_names)
 
     ir_graph = None
-    if frontend == "torch_export":
+    if frontend == Frontend.TORCH_EXPORT:
         # Import lazily: the JIT path remains usable on old PyTorch releases.
         from torch_to_nnef.torch_graph.export_frontend import capture_export_ir
 
@@ -613,8 +618,8 @@ def _build_nnef_graph_and_fragments(
         nnef_graph.export_contract = ir_graph.shape_contract.manifest()
         if ir_graph.shape_contract.axes:
             LOGGER.warning(
-                "Experimental torch_export: validate_export_inputs must be called "
-                "before runtime execution; tract_assert is not a runtime guard. "
+                "Experimental torch_export: call validate_export_inputs "
+                "before execution; tract_assert is not a runtime guard. "
                 "The shape contract is stored in export_contract.json."
             )
     if custom_extensions is not None:

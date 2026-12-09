@@ -41,6 +41,7 @@ from torch_to_nnef.dtypes import (
 )
 from torch_to_nnef.exceptions import T2NErrorInvalidArgument
 from torch_to_nnef.export import export_model_to_nnef
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.inference_target.tract import (
     TractCheckTolerance,
@@ -187,7 +188,7 @@ def assert_outputs_close_nan_aware(
     inputs: T.Tuple[torch.Tensor, ...],
     inference_target: TractNNEF,
     tolerance: TractCheckTolerance = TractCheckTolerance.APPROXIMATE,
-    frontend: str = "jit",
+    frontend: Frontend = Frontend.JIT,
 ) -> None:
     """Assert that tract's outputs match PyTorch's reference, NaN-aware.
 

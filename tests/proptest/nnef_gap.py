@@ -33,6 +33,7 @@ from torch import nn
 
 from torch_to_nnef.exceptions import T2NError, T2NErrorMissingOpEmitter
 from torch_to_nnef.export import export_model_to_nnef
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.inference_target.tract import build_io
 from torch_to_nnef.log import log
@@ -53,7 +54,7 @@ def observe_nnef_gap(
     model: nn.Module,
     inputs: T.Tuple[torch.Tensor, ...],
     inference_target: TractNNEF,
-    frontend: str = "jit",
+    frontend: Frontend = Frontend.JIT,
 ) -> T.Optional[NnefGapStage]:
     """Export and run one example, returning the stage that failed.
 
@@ -134,7 +135,7 @@ def assert_nnef_gap(
     model: nn.Module,
     inputs: T.Tuple[torch.Tensor, ...],
     inference_target: TractNNEF,
-    frontend: str = "jit",
+    frontend: Frontend = Frontend.JIT,
 ) -> None:
     """Assert one drawn example fails exactly where the spec says it does.
 

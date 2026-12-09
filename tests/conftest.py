@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.proptest.conftest_helpers import register_profiles
+from torch_to_nnef.frontend import Frontend
 
 
 def pytest_configure(config):
@@ -23,7 +24,7 @@ def pytest_configure(config):
 def pytest_addoption(parser):
     parser.addoption(
         "--proptest-frontend",
-        choices=("jit", "torch_export", "both"),
+        choices=(*[frontend.value for frontend in Frontend], "both"),
         default="both",
         help="capture frontend(s) for primitive property tests",
     )
