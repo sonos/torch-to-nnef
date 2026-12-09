@@ -1331,7 +1331,15 @@ def _recent_elementwise_specs() -> T.List[OpSpec]:
             sample_st=_binary_broadcast_sample_st(
                 torch.copysign, domain=_BINARY_FINITE_DOMAIN
             ),
-            # Same -0.0 caveat as signbit; our generator avoids -0.0.
+            regression_samples=(
+                lambda: OpSample(
+                    inputs=(
+                        torch.tensor([1.0, -2.0]),
+                        torch.tensor([-0.0, 0.0]),
+                    ),
+                    module=BinaryPrimitive(torch.copysign),
+                ),
+            ),
             tolerance=EXACT,
         ),
         OpSpec(

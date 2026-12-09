@@ -257,8 +257,8 @@ def test_stateful_audio(tmp_path):
     run_cases(
         tmp_path,
         StatefulAudio().eval(),
-        [(torch.randn(1, 2, n), torch.randn(1, 2, 2)) for n in (4, 8, 1)],
-        axes={"input_0": {2: "T"}},
+        [(torch.randn(1, 2, n), torch.randn(1, 2, 2)) for n in (4, 8, 2)],
+        shapes=({2: torch.export.Dim("T", min=2, max=4096)}, None),
     )
 
 
@@ -282,21 +282,43 @@ def test_derived_shape_validation(tmp_path):
             validate_export_inputs(path, (value,))
 
 
-def test_offloaded_linear(tmp_path):
+def test_offloaded_linear(tmp_path, monkeypatch):
+    import numpy as np
+
     from torch_to_nnef.tensor.offload import OffloadedTensor
 
     model = torch.nn.Linear(8, 4).eval()
+    inputs = torch.randn(2, 8)
+    expected = model(inputs).detach().numpy()
     model.weight = torch.nn.Parameter(
         OffloadedTensor.from_original_tensor(
             model.weight.detach(), "weight", offload_dir=tmp_path
         ),
         requires_grad=False,
     )
-    export_model_to_nnef(
-        model,
-        (torch.randn(2, 8),),
-        tmp_path / "offload.nnef.tgz",
-        TractNNEF.latest(),
-        frontend=Frontend.TORCH_EXPORT,
-        skip_eager_forward=True,
+    target = TractNNEF.latest()
+    # Skipping eager inference provides metadata only, not reference values.
+    # Validate independently against the reference captured before offloading.
+    target.check_io = False
+
+    def forbid_reload(*args, **kwargs):
+        raise AssertionError("capture/serialization must not reload weights")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(OffloadedTensor, "reload", forbid_reload)
+        path = export_model_to_nnef(
+            model,
+            (inputs,),
+            tmp_path / "offload.nnef.tgz",
+            target,
+            frontend=Frontend.TORCH_EXPORT,
+            skip_eager_forward=True,
+        )
+    np.savez(tmp_path / "in.npz", input_0=inputs.numpy())
+    np.savez(tmp_path / "out.npz", output_0=expected)
+    target.tract_cli.assert_io(
+        path,
+        tmp_path / "in.npz",
+        tmp_path / "out.npz",
+        check_tolerance=target.check_io_tolerance,
     )

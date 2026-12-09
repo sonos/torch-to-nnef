@@ -262,12 +262,19 @@ layer/group norm arity failures are JIT-only because the export adapter
 normalizes those operators. New export failures are not automatically marked
 expected: they remain visible while the frontend is experimental.
 
-Declared NNEF gaps are exercised through both frontends too. If export moves a
+Declared NNEF gaps are exercised through both frontends too.
+`tests/proptest/frontend_specs.py` records the separately measured capture
+stages and gaps closed by export decomposition; a stage change or unexpected
+success still fails the test. If export moves a
 failure to another stage, or its decomposition closes a gap, the test fails so
 that the discrepancy is investigated rather than inheriting a misleading JIT
-support claim. Dynamic cases retain each spec's existing opt-in policy; export
-may reject shape specialization that JIT accepts. These failures are also
-visible, not silently redirected to JIT.
+support claim. Dynamic cases retain each spec's existing opt-in policy. Export property tests
+use `Dim.AUTO` to infer a valid contract for arbitrary generated inputs,
+including broadcast dimensions of size 1 and intrinsically fixed axes. These
+cases test inferred contracts, not a promise that every requested axis stays
+dynamic. The saved contract is validated before runtime execution. Dedicated
+frontend tests exercise explicit bounded dimensions at multiple runtime sizes.
+Unsupported explicit dynamic requests still fail rather than falling back to JIT.
 
 Frontend-specific shape-contract, storage, and state tests remain in
 `tests/test_export_frontend.py`. The operator driver does not replace them.

@@ -6,6 +6,7 @@ No capture or adapter failure falls back to JIT.
 
 import logging
 import operator
+from contextlib import nullcontext
 
 import torch
 
@@ -13,10 +14,12 @@ from torch_to_nnef.dtypes import SCALAR_TYPE_TO_PYTORCH_TYPE
 from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.tensor import OpaqueTensorRef
 from torch_to_nnef.torch_graph.export_shapes import (
     ExportShapeContract,
     export_shape_spec,
 )
+from torch_to_nnef.torch_graph.export_weights import fake_model_weights
 from torch_to_nnef.torch_graph.ir_data import (
     FixedTensorList,
     PythonConstant,
@@ -178,6 +181,8 @@ class ExportIRBuilder:
         return user_index
 
     def call(self, node):
+        # Dispatch mirrors FX/ATen node categories.
+        # pylint: disable=too-many-branches
         if node.target is operator.getitem:
             source = self.resolve(node.args[0])
             if not isinstance(source, (tuple, list)):
@@ -215,6 +220,18 @@ class ExportIRBuilder:
                 )
             )
             return
+        if str(node.target) == "aten.sym_constrain_range_for_size.default":
+            if (
+                node.kwargs.get("min") not in (None, 0)
+                or node.kwargs.get("max") is not None
+            ):
+                raise T2NErrorNotImplemented(
+                    "Non-default symbolic size constraint"
+                )
+            # A tensor extent is intrinsically a nonnegative size. The
+            # ExportedProgram range is metadata, not an ordinary ATen op.
+            self.values[node] = self.constant(None)
+            return
         if str(node.target) == "aten._assert_scalar.default":
             condition = node.args[0]
             if isinstance(condition, torch.fx.Node):
@@ -226,6 +243,10 @@ class ExportIRBuilder:
         if schema is None:
             raise T2NErrorNotImplemented(f"torch_export target {node.target}")
         kind = schema.name
+        kind = {
+            "aten::_unsafe_view": "aten::view",
+            "aten::_conj_physical": "aten::conj_physical",
+        }.get(kind, kind)
         raw = {}
         for index, arg in enumerate(schema.arguments):
             if index < len(node.args):
@@ -239,18 +260,7 @@ class ExportIRBuilder:
                     f"torch_export missing {kind}.{arg.name}"
                 )
         if kind == "aten::_assert_tensor_metadata":
-            value = node.args[0].meta["val"]
-            for key, actual in (
-                ("dtype", value.dtype),
-                ("layout", value.layout),
-                ("size", list(value.shape)),
-                ("stride", list(value.stride())),
-            ):
-                expected = raw.get(key)
-                if expected is not None and expected != actual:
-                    raise T2NErrorNotImplemented(
-                        f"Unproven tensor metadata assertion: {key}"
-                    )
+            self._assert_metadata(node, raw)
             # Device is a capture placement, not an NNEF execution constraint.
             self.values[node] = self.constant(None)
             return
@@ -258,9 +268,37 @@ class ExportIRBuilder:
         value = self.output_value(node.name, node.meta.get("val"))
         outputs = list(value) if isinstance(value, tuple) else [value]
         self.values[node] = value
+        kind, inputs = self._normalize_call(kind, raw, inputs)
+        self.graph.op_nodes.append(
+            TorchOp(
+                kind=kind,
+                module_path="",
+                inputs=inputs,
+                outputs=outputs,
+                scope="",
+                op_ref=node.target,
+                call_name=None,
+            )
+        )
+
+    def _assert_metadata(self, node, raw):
+        value = node.args[0].meta["val"]
+        for key, actual in (
+            ("dtype", value.dtype),
+            ("layout", value.layout),
+            ("size", list(value.shape)),
+            ("stride", list(value.stride())),
+        ):
+            expected = raw.get(key)
+            if expected is not None and expected != actual:
+                raise T2NErrorNotImplemented(
+                    f"Unproven tensor metadata assertion: {key}"
+                )
+
+    def _normalize_call(self, kind, raw, inputs):
         if kind in ("aten::clone", "aten::contiguous", "aten::ones"):
             inputs = inputs[:1]
-        elif kind == "aten::elu" or kind == "aten::expand":
+        elif kind in ("aten::elu", "aten::expand"):
             inputs = inputs[:2]
         elif kind == "aten::arange":
             inputs = [
@@ -277,26 +315,9 @@ class ExportIRBuilder:
         elif kind == "aten::convolution":
             kind = "aten::_convolution"
             inputs += [self.constant(False) for _ in range(4)]
-        self.graph.op_nodes.append(
-            TorchOp(
-                kind=kind,
-                module_path="",
-                inputs=inputs,
-                outputs=outputs,
-                scope="",
-                op_ref=node.target,
-                call_name=None,
-            )
-        )
+        return kind, inputs
 
-    def build(self):
-        # Side effects are not ordinary model outputs. Never silently omit them.
-        for spec in self.program.graph_signature.output_specs:
-            if spec.kind.name != "USER_OUTPUT":
-                raise T2NErrorNotImplemented(
-                    f"torch_export output kind {spec.kind.name}; "
-                    f"use explicit state inputs/outputs"
-                )
+    def _required_nodes(self):
         # Assertions are validated against the contract before pruning their
         # scalar-only dependency chains. Those chains are not model outputs.
         needed = set()
@@ -318,6 +339,17 @@ class ExportIRBuilder:
                 )
             elif node.op == "output" or node.is_impure():
                 require(node)
+        return needed
+
+    def build(self):
+        # Side effects are not ordinary model outputs. Never silently omit them.
+        for spec in self.program.graph_signature.output_specs:
+            if spec.kind.name != "USER_OUTPUT":
+                raise T2NErrorNotImplemented(
+                    f"torch_export output kind {spec.kind.name}; "
+                    f"use explicit state inputs/outputs"
+                )
+        needed = self._required_nodes()
         specs = iter(self.program.graph_signature.input_specs)
         user_index = 0
         for node in self.program.graph.nodes:
@@ -388,12 +420,20 @@ def capture_export_ir(
         args, input_names, requested_axes, dynamic_shapes
     )
     try:
-        program = torch.export.export(
-            _CaptureWrapper(model),
-            tuple(args),
-            strict=False,
-            dynamic_shapes=capture_shapes,
+        wrapper = _CaptureWrapper(model)
+        opaque = any(isinstance(p, OpaqueTensorRef) for p in model.parameters())
+        context = (
+            fake_model_weights(wrapper, args)
+            if opaque
+            else nullcontext((args, {}))
         )
+        with context as (capture_args, originals):
+            program = torch.export.export(
+                wrapper,
+                tuple(capture_args),
+                strict=False,
+                dynamic_shapes=capture_shapes,
+            )
     except Exception as exc:
         raise T2NErrorNotImplemented(
             f"torch_export capture failed (no JIT fallback): {exc}"
@@ -401,9 +441,12 @@ def capture_export_ir(
     # Functionalize local mutation and decompose only native norm variants
     # whose tuple outputs cannot use the high-level shared norm emitters.
     # Avoid the default table, which expands other high-level operators.
+
+    # pylint: disable-next=import-outside-toplevel
     from torch._decomp import get_decompositions
 
     native_norms = [
+        torch.ops.aten._native_batch_norm_legit_no_training.default,
         torch.ops.aten.native_layer_norm.default,
         torch.ops.aten.native_group_norm.default,
     ]
@@ -411,7 +454,11 @@ def capture_export_ir(
     decompositions[torch.ops.aten.native_group_norm.default] = (
         _native_group_norm
     )
+    decompositions[
+        torch.ops.aten._native_batch_norm_legit_no_training.default
+    ] = _native_batch_norm_eval
     program = program.run_decompositions(decompositions)
+    program.state_dict.update(originals)
     contract = ExportShapeContract(program, args, input_names, requested_axes)
     graph = ExportIRBuilder(
         program, args, input_names, output_names, contract
@@ -433,3 +480,15 @@ def _native_group_norm(x, weight, bias, n, c, spatial, groups, eps):
     if bias is not None:
         result = result + bias.reshape(parameter_shape)
     return result, mean.reshape(n, groups), rstd.reshape(n, groups)
+
+
+def _native_batch_norm_eval(x, weight, bias, mean, variance, momentum, eps):
+    """Eval batch norm without invoking the mutable native batch norm op."""
+    shape = [1, x.shape[1]] + [1] * (x.ndim - 2)
+    result = (x - mean.reshape(shape)) * (variance + eps).rsqrt().reshape(shape)
+    if weight is not None:
+        result = result * weight.reshape(shape)
+    if bias is not None:
+        result = result + bias.reshape(shape)
+    empty = x.new_empty((0,))
+    return result, empty, empty

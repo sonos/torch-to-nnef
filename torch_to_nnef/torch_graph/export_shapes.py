@@ -57,6 +57,7 @@ def export_shape_spec(args, names, dynamic_axes, explicit):
 
 def expression_text(expression, symbols):
     """Print integer polynomials and comparisons supported by Tract."""
+    # pylint: disable=too-many-return-statements
     import sympy  # pylint: disable=import-outside-toplevel
 
     if expression is sympy.true:
@@ -107,7 +108,7 @@ def expression_text(expression, symbols):
 
 
 def expression_ast(expression, symbols):
-    import sympy
+    import sympy  # pylint: disable=import-outside-toplevel
 
     if expression in (sympy.true, sympy.false):
         return bool(expression)
@@ -140,7 +141,6 @@ class ExportShapeContract:
     """Preserve input expressions, shared symbols and shape constraints."""
 
     def __init__(self, program, args, names, requested_axes):
-        import sympy  # pylint: disable=import-outside-toplevel
 
         self.symbols = {}
         self.values = {}
@@ -168,9 +168,17 @@ class ExportShapeContract:
                         dim.node.expr,
                         preferred or f"export_{len(self.symbols)}",
                     )
+        self._input_expressions(user_nodes, args, names, requested_axes)
+        self._manifest_inputs(user_nodes, args, names)
+        self._bounds()
+
+    def _input_expressions(self, user_nodes, args, names, requested_axes):
         for node, actual, name in zip(user_nodes, args, names, strict=True):
             for axis, dim in enumerate(node.meta["val"].shape):
-                if not isinstance(dim, torch.SymInt):
+                if (
+                    not isinstance(dim, torch.SymInt)
+                    or dim.node.expr.is_Integer
+                ):
                     # If capture specialized an explicitly dynamic axis, fail.
                     if axis in requested_axes.get(name, {}):
                         raise T2NErrorNotImplemented(
@@ -183,24 +191,29 @@ class ExportShapeContract:
                         symbol, f"export_{len(self.symbols)}"
                     )
                 self.input_exprs.append((name, axis, expr))
-                solved = sympy.solve(
-                    expr - int(actual.shape[axis]),
-                    list(expr.free_symbols),
-                    dict=True,
-                )
-                if len(solved) == 1:
-                    for symbol, value in solved[0].items():
-                        if value.is_Integer:
-                            previous = self.values.setdefault(
-                                symbol, int(value)
-                            )
-                            if previous != int(value):
-                                raise T2NErrorInvalidArgument(
-                                    "Inconsistent symbolic example dimensions"
-                                )
+                self._bind_example(expr, int(actual.shape[axis]))
                 self.axes.setdefault(name, {})[axis] = expression_text(
                     expr, self.symbols
                 )
+
+    def _bind_example(self, expr, actual):
+        import sympy  # pylint: disable=import-outside-toplevel
+
+        solved = sympy.solve(
+            expr - actual,
+            list(expr.free_symbols),
+            dict=True,
+        )
+        if len(solved) == 1:
+            for symbol, value in solved[0].items():
+                if value.is_Integer:
+                    previous = self.values.setdefault(symbol, int(value))
+                    if previous != int(value):
+                        raise T2NErrorInvalidArgument(
+                            "Inconsistent symbolic example dimensions"
+                        )
+
+    def _manifest_inputs(self, user_nodes, args, names):
         for node, actual, name in zip(user_nodes, args, names, strict=True):
             dims = []
             for dim in node.meta["val"].shape:
@@ -208,6 +221,9 @@ class ExportShapeContract:
                     dims.append(dim)
                     continue
                 expr = dim.node.expr
+                if expr.is_Integer:
+                    dims.append(int(expr))
+                    continue
                 if len(expr.free_symbols) != 1:
                     raise T2NErrorNotImplemented(
                         f"Host validation needs affine input dimensions: {expr}"
@@ -237,7 +253,11 @@ class ExportShapeContract:
                     "shape": dims,
                 }
             )
-        for symbol, bounds in program.range_constraints.items():
+
+    def _bounds(self):
+        import sympy  # pylint: disable=import-outside-toplevel
+
+        for symbol, bounds in self.range_constraints.items():
             if not symbol.free_symbols.issubset(self.symbols):
                 # Data-dependent output ranges do not constrain user inputs.
                 continue
@@ -267,6 +287,7 @@ class ExportShapeContract:
             else sympy.sympify(condition)
         )
         if not expression.free_symbols.issubset(self.symbols):
+            # pylint: disable-next=import-outside-toplevel
             from torch.utils._sympy.value_ranges import bound_sympy
 
             proven = bound_sympy(expression, self.range_constraints)

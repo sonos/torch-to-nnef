@@ -4,6 +4,7 @@ import logging as log
 import os
 import typing as T
 from collections.abc import KeysView, ValuesView
+from copy import copy
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 
@@ -463,7 +464,14 @@ def export_model_to_nnef(
     _import_extra_modules(mods_to_import, strict_extra_imports)
 
     # Run forward once to capture outputs under safe modes
-    outs = _infer_outputs_via_forward(model, args, skip_eager_forward)
+    if frontend == Frontend.TORCH_EXPORT and skip_eager_forward:
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.torch_graph.export_weights import fake_model_weights
+
+        with fake_model_weights(model, ensure_tuple_io(args)) as (fake_args, _):
+            outs = _infer_outputs_via_forward(model, fake_args, False)
+    else:
+        outs = _infer_outputs_via_forward(model, args, skip_eager_forward)
     # Ensure inputs are normalized to a tuple before IO unfolding. Without this,
     # passing a single Tensor input can lead to incorrect flattening (empty IO).
     args = ensure_tuple_io(args)
@@ -577,6 +585,7 @@ def _build_nnef_graph_and_fragments(
     ir_graph = None
     if frontend == Frontend.TORCH_EXPORT:
         # Import lazily: the JIT path remains usable on old PyTorch releases.
+        # pylint: disable-next=import-outside-toplevel
         from torch_to_nnef.torch_graph.export_frontend import capture_export_ir
 
         ir_graph = capture_export_ir(
@@ -590,8 +599,6 @@ def _build_nnef_graph_and_fragments(
         )
 
     if ir_graph is not None:
-        from copy import copy
-
         inference_target = copy(inference_target)
         inference_target.dynamic_axes = ir_graph.shape_contract.axes
 

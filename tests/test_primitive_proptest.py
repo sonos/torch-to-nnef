@@ -16,6 +16,7 @@ import pytest
 import torch
 from hypothesis import example, given
 
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.utils import torch_version
@@ -24,6 +25,7 @@ from .proptest.comparator import (
     ProptestComparatorError,
     assert_outputs_close_nan_aware,
 )
+from .proptest.frontend_specs import frontend_spec
 from .proptest.nnef_gap import assert_nnef_gap
 from .proptest.op_specs import REGISTRY, OpSample, OpSpec
 from .wrapper import BinaryPrimitive
@@ -45,6 +47,22 @@ def pytest_generate_tests(metafunc):
                 marks.append(
                     pytest.mark.skip(reason="torch_export needs torch >= 2.6")
                 )
+            if (
+                frontend == Frontend.TORCH_EXPORT
+                and torch_version() < "2.7.0"
+                and metafunc.function.__name__ == "test_op_property_dynamic"
+                and spec.name in ("stft", "fft_rfftn", "fft_irfftn")
+            ):
+                marks.append(
+                    pytest.mark.xfail(
+                        strict=True,
+                        raises=pytest.RaisesExc(
+                            T2NErrorNotImplemented,
+                            match=r"torch_export capture failed .*aten\._fft_",
+                        ),
+                        reason="PyTorch 2.6 lacks symbolic FFT fake kernels (#15)",
+                    )
+                )
             # Native norm tuple outputs are normalized by the export adapter.
             # Their legacy emitter arity failures apply only to JIT.
             jit_only_failure = spec.name in (
@@ -63,7 +81,7 @@ def pytest_generate_tests(metafunc):
                 )
             params.append(
                 pytest.param(
-                    spec,
+                    frontend_spec(spec, frontend),
                     frontend,
                     id=f"{frontend.value}-{spec.name}",
                     marks=marks,
@@ -172,15 +190,27 @@ def test_op_property_dynamic(spec: OpSpec, frontend: Frontend) -> None:
 
     @given(sample=spec.sample_st)
     def _inner(sample: OpSample) -> None:
-        target = base_target.with_dynamic_axes(
-            _dynamic_axes_for_inputs(sample.inputs)
-        )
+        shapes = None
+        if frontend == Frontend.TORCH_EXPORT:
+            # Infer a valid contract: arbitrary draws include broadcast size 1
+            # and intrinsically fixed axes. Explicit Dim rejection is tested
+            # separately; AUTO must not be presented as a fully dynamic axis.
+            target = base_target
+            shapes = tuple(
+                {0: torch.export.Dim.AUTO} if x.ndim else None
+                for x in sample.inputs
+            )
+        else:
+            target = base_target.with_dynamic_axes(
+                _dynamic_axes_for_inputs(sample.inputs)
+            )
         assert_outputs_close_nan_aware(
             model=sample.module,
             inputs=sample.inputs,
             inference_target=target,
             tolerance=spec.tolerance,
             frontend=frontend,
+            export_dynamic_shapes=shapes,
         )
 
     _inner()

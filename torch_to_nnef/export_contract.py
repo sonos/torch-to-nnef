@@ -61,38 +61,7 @@ def validate_export_inputs(artifact, inputs):
             raise ValueError("input names do not match the export contract")
         symbols = {}
         for spec in specs:
-            tensor = inputs[spec["name"]]
-            shape = tuple(tensor.shape)
-            if str(tensor.dtype).removeprefix("torch.") != spec["dtype"]:
-                raise ValueError(
-                    f"{spec['name']}: expected dtype {spec['dtype']}"
-                )
-            if len(shape) != len(spec["shape"]):
-                raise ValueError(f"{spec['name']}: wrong rank")
-            for axis, (size, dim) in enumerate(
-                zip(shape, spec["shape"], strict=True)
-            ):
-                size = int(size)
-                if isinstance(dim, int):
-                    if size != dim:
-                        raise ValueError(
-                            f"{spec['name']}[{axis}]: expected {dim}, got "
-                            f"{size}"
-                        )
-                else:
-                    quotient, remainder = divmod(
-                        size - dim["offset"], dim["scale"]
-                    )
-                    if remainder:
-                        raise ValueError(
-                            f"{spec['name']}[{axis}]: violates derived "
-                            f"dimension"
-                        )
-                    symbol = dim["symbol"]
-                    if symbols.setdefault(symbol, quotient) != quotient:
-                        raise ValueError(
-                            f"inconsistent values for shared symbol {symbol}"
-                        )
+            _validate_tensor(inputs[spec["name"]], spec, symbols)
         for condition in contract["constraints"]:
             if not _evaluate(condition, symbols):
                 raise ValueError(
@@ -103,3 +72,29 @@ def validate_export_inputs(artifact, inputs):
         raise T2NErrorInvalidArgument(
             f"Invalid export inputs/contract: {exc}"
         ) from exc
+
+
+def _validate_tensor(tensor, spec, symbols):
+    shape = tuple(tensor.shape)
+    if str(tensor.dtype).removeprefix("torch.") != spec["dtype"]:
+        raise ValueError(f"{spec['name']}: expected dtype {spec['dtype']}")
+    if len(shape) != len(spec["shape"]):
+        raise ValueError(f"{spec['name']}: wrong rank")
+    for axis, (size, dim) in enumerate(zip(shape, spec["shape"], strict=True)):
+        size = int(size)
+        if isinstance(dim, int):
+            if size != dim:
+                raise ValueError(
+                    f"{spec['name']}[{axis}]: expected {dim}, got {size}"
+                )
+        else:
+            quotient, remainder = divmod(size - dim["offset"], dim["scale"])
+            if remainder:
+                raise ValueError(
+                    f"{spec['name']}[{axis}]: violates derived dimension"
+                )
+            symbol = dim["symbol"]
+            if symbols.setdefault(symbol, quotient) != quotient:
+                raise ValueError(
+                    f"inconsistent values for shared symbol {symbol}"
+                )
