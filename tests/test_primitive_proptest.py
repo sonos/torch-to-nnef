@@ -60,7 +60,7 @@ def pytest_generate_tests(metafunc):
                             T2NErrorNotImplemented,
                             match=r"torch_export capture failed .*aten\._fft_",
                         ),
-                        reason="PyTorch 2.6 lacks symbolic FFT fake kernels (#15)",
+                        reason="PyTorch 2.6 symbolic FFT capture gap (#15)",
                     )
                 )
             # Native norm tuple outputs are normalized by the export adapter.
