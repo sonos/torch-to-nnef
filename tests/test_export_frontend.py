@@ -72,7 +72,15 @@ class Cache(torch.nn.Module):
         return state, state.sum(dim=1)
 
 
-def run_cases(tmp_path, model, cases, *, axes=None, shapes=None):
+def run_cases(
+    tmp_path,
+    model,
+    cases,
+    *,
+    axes=None,
+    shapes=None,
+    frontend=Frontend.TORCH_EXPORT,
+):
     import numpy as np
 
     target = TractNNEF.latest().with_dynamic_axes(axes or {})
@@ -90,7 +98,7 @@ def run_cases(tmp_path, model, cases, *, axes=None, shapes=None):
         target,
         input_names=names,
         output_names=outnames,
-        frontend=Frontend.TORCH_EXPORT,
+        frontend=frontend,
         export_dynamic_shapes=shapes,
     )
     for case in cases:
@@ -108,7 +116,8 @@ def run_cases(tmp_path, model, cases, *, axes=None, shapes=None):
         )
         from torch_to_nnef import validate_export_inputs
 
-        validate_export_inputs(path, case)
+        if frontend == Frontend.TORCH_EXPORT:
+            validate_export_inputs(path, case)
         target.tract_cli.assert_io(
             path,
             tmp_path / "inputs.npz",
@@ -335,3 +344,63 @@ def test_item_preserves_runtime_value(tmp_path):
         ScalarItemArithmetic(),
         [(torch.tensor([2.0, 3.0]),), (torch.tensor([-4.0, 5.0]),)],
     )
+
+
+@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
+@pytest.mark.parametrize("nonlinearity", ["relu", "tanh"])
+@pytest.mark.parametrize("batch_first", [False, True])
+@pytest.mark.parametrize(
+    "layers,bidirectional,bias", [(1, False, True), (2, True, False)]
+)
+def test_rnn_dynamic_state(
+    tmp_path, nonlinearity, batch_first, layers, bidirectional, bias, frontend
+):
+    import tarfile
+
+    model = torch.nn.RNN(
+        3,
+        4,
+        num_layers=layers,
+        nonlinearity=nonlinearity,
+        batch_first=batch_first,
+        bidirectional=bidirectional,
+        bias=bias,
+    ).eval()
+    directions = 2 if bidirectional else 1
+    cases = [
+        (
+            torch.randn((batch, time, 3) if batch_first else (time, batch, 3)),
+            torch.randn(layers * directions, batch, 4),
+        )
+        for time, batch in ((5, 2), (1, 3), (9, 1))
+    ]
+    time = torch.export.Dim("time", min=1, max=20)
+    batch = torch.export.Dim("batch", min=1, max=4)
+    path = run_cases(
+        tmp_path,
+        model,
+        cases,
+        shapes=(
+            (
+                {0: batch, 1: time} if batch_first else {0: time, 1: batch},
+                {1: batch},
+            )
+            if frontend == Frontend.TORCH_EXPORT
+            else None
+        ),
+        axes=(
+            {
+                "input_0": {0: "B", 1: "T"}
+                if batch_first
+                else {0: "T", 1: "B"},
+                "input_1": {1: "B"},
+            }
+            if frontend == Frontend.JIT
+            else None
+        ),
+        frontend=frontend,
+    )
+    with tarfile.open(path) as archive:
+        graph = archive.extractfile("graph.nnef").read().decode()
+    assert f"rnn_{nonlinearity}" in graph
+    assert "torch_to_nnef_export" not in graph

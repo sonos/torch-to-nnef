@@ -200,3 +200,38 @@ def test_reused_lstm_on_2_inputs(inference_target):
         output_names=["output"],
         inference_target=inference_target,
     )
+
+
+class BidirectionalStates(nn.Module):
+    def __init__(self, kind):
+        super().__init__()
+        self.is_lstm = kind == "lstm"
+        cls = {"lstm": nn.LSTM, "gru": nn.GRU}.get(kind, nn.RNN)
+        kwargs = {"nonlinearity": kind} if cls is nn.RNN else {}
+        self.rnn = cls(3, 4, num_layers=2, bidirectional=True, **kwargs)
+
+    def forward(self, x, h, c=None):
+        if self.is_lstm:
+            y, (hn, cn) = self.rnn(x, (h, c))
+            return y, hn, cn
+        return self.rnn(x, h)
+
+
+@pytest.mark.parametrize("kind", ["relu", "tanh", "gru", "lstm"])
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_bidirectional_distinct_initial_states(kind, inference_target):
+    def sample(time, batch):
+        states = (torch.randn(4, batch, 4),)
+        if kind == "lstm":
+            states += (torch.randn(4, batch, 4),)
+        return (torch.randn(time, batch, 3), *states)
+
+    axes = {"input_0": {0: "T", 1: "B"}, "input_1": {1: "B"}}
+    if kind == "lstm":
+        axes["input_2"] = {1: "B"}
+    check_model_io_test(
+        BidirectionalStates(kind),
+        sample(5, 2),
+        deepcopy(inference_target).with_dynamic_axes(axes),
+        replay_inputs=[sample(1, 3), sample(9, 1)],
+    )

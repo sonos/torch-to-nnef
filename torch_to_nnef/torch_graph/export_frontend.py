@@ -246,6 +246,8 @@ class ExportIRBuilder:
             raise T2NErrorNotImplemented(f"torch_export target {node.target}")
         kind = schema.name
         kind = {
+            "torch_to_nnef_export::rnn_relu": "aten::rnn_relu",
+            "torch_to_nnef_export::rnn_tanh": "aten::rnn_tanh",
             "aten::_unsafe_view": "aten::view",
             # Both extract a single tensor element as a scalar. Keep its
             # runtime value through the shared scalar/tensor IR alias.
@@ -424,6 +426,10 @@ def capture_export_ir(
     capture_shapes = export_shape_spec(
         args, input_names, requested_axes, dynamic_shapes
     )
+    # Lazy import keeps custom-op registration off the legacy JIT path.
+    # pylint: disable-next=import-outside-toplevel
+    from torch_to_nnef.torch_graph.export_rnn import PreserveRNN
+
     try:
         wrapper = _CaptureWrapper(model)
         opaque = any(isinstance(p, OpaqueTensorRef) for p in model.parameters())
@@ -432,7 +438,10 @@ def capture_export_ir(
             if opaque
             else nullcontext((args, {}))
         )
-        with context as (capture_args, originals):
+        with (
+            context as (capture_args, originals),
+            PreserveRNN() if capture_shapes is not None else nullcontext(),
+        ):
             program = torch.export.export(
                 wrapper,
                 tuple(capture_args),

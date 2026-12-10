@@ -527,6 +527,11 @@ def rnn_relu_cell(g, node, name_to_tensor, **kwargs):
 # -------------------------------------------------------------------------
 
 
+def _state_index(module, layer_index, backward):
+    """PyTorch orders state slabs by layer, then forward/reverse direction."""
+    return layer_index * (2 if module.bidirectional else 1) + int(backward)
+
+
 def _prep_states(states_0: T.Tuple, layer_index: int) -> T.Tuple:
     """Slice the initial state down to one layer.
 
@@ -811,6 +816,7 @@ def _translate_to_nnef_variable(
             assert len(item) == 2, item
             tensor_variable, torch_tensor = item
             if torch_tensor is None:
+                state_index = _state_index(module, layer_index, is_backward)
                 # User-manipulated state: slice the per-layer slab out
                 # of the existing state input.
                 reference = name_to_tensor[tensor_variable.export_name]
@@ -837,8 +843,8 @@ def _translate_to_nnef_variable(
                     outputs=input_layer_states_tensor,
                     attribs={
                         "axes": [0],
-                        "begin": [layer_index],
-                        "end": [layer_index + 1],
+                        "begin": [state_index],
+                        "end": [state_index + 1],
                         "stride": [1],
                     },
                 )
@@ -1041,8 +1047,8 @@ def _lstm_tensor_params(
     h_0,
     **kwargs,
 ) -> T.Dict[str, T.Any]:
-    h_0_layer = _prep_states(h_0, layer_index)
-    c_0_layer = _prep_states(c_0, layer_index)
+    h_0_layer = _prep_states(h_0, _state_index(module, layer_index, backward))
+    c_0_layer = _prep_states(c_0, _state_index(module, layer_index, backward))
 
     suffix = str(layer_index)
     if backward:
@@ -1115,7 +1121,7 @@ def _gru_tensor_params(
     if backward:
         suffix += "_reverse"
 
-    h_0_layer = _prep_states(h_0, layer_index)
+    h_0_layer = _prep_states(h_0, _state_index(module, layer_index, backward))
     w_var = getattr(module, f"weight_ih_l{suffix}")
     w_ir, w_iz, w_in = w_var.split(int(w_var.shape[0] / 3))
     w_var = getattr(module, f"weight_hh_l{suffix}")
@@ -1179,7 +1185,7 @@ def _rnn_tensor_params(
     if backward:
         suffix += "_reverse"
 
-    h_0_layer = _prep_states(h_0, layer_index)
+    h_0_layer = _prep_states(h_0, _state_index(module, layer_index, backward))
     w_ih = getattr(module, f"weight_ih_l{suffix}")
     w_hh = getattr(module, f"weight_hh_l{suffix}")
 
