@@ -511,7 +511,9 @@ def capture_export_ir(
     program = program.run_decompositions(decompositions)
     program.state_dict.update(originals)
     program.state_dict.update(named_originals)
-    contract = ExportShapeContract(program, args, input_names, requested_axes)
+    contract = ExportShapeContract(
+        program, args, input_names, requested_axes, dynamic_shapes
+    )
     graph = ExportIRBuilder(
         program, args, input_names, output_names, contract
     ).build()

@@ -141,7 +141,9 @@ def expression_ast(expression, symbols):
 class ExportShapeContract:
     """Preserve input expressions, shared symbols and shape constraints."""
 
-    def __init__(self, program, args, names, requested_axes):
+    def __init__(
+        self, program, args, names, requested_axes, requested_shapes=None
+    ):
 
         self.symbols = {}
         self.values = {}
@@ -174,6 +176,7 @@ class ExportShapeContract:
         )
         self._input_expressions(user_nodes, args, names, requested_axes)
         self._manifest_inputs(user_nodes, args, names)
+        self._validate_requested_ranges(user_nodes, names, requested_shapes)
         self._bounds()
 
     def _input_expressions(self, user_nodes, args, names, requested_axes):
@@ -199,6 +202,44 @@ class ExportShapeContract:
                 self.axes.setdefault(name, {})[axis] = expression_text(
                     expr, self.symbols
                 )
+
+    def _validate_requested_ranges(self, nodes, names, specs):
+        """Reject silently tightened named/derived Dim ranges from capture.
+
+        AUTO and other inference hints deliberately permit specialization.
+        Named Dim contracts do not; in particular a derived root requested
+        with min=1 can otherwise be silently raised to 2 by PyTorch.
+        """
+        if specs is None:
+            return
+        # pylint: disable-next=import-outside-toplevel
+        from torch.utils._sympy.value_ranges import bound_sympy
+
+        for node, name, spec in zip(nodes, names, specs, strict=True):
+            if spec is None:
+                continue
+            axes = spec.items() if isinstance(spec, dict) else enumerate(spec)
+            for axis, requested in axes:
+                # PyTorch 2.6 represents Dim as a named class; newer versions
+                # use named objects. Inference hints have no __name__.
+                if not hasattr(requested, "__name__") or not hasattr(
+                    requested, "min"
+                ):
+                    continue
+                actual = node.meta["val"].shape[axis]
+                if isinstance(actual, int):
+                    raise T2NErrorNotImplemented(
+                        "Capture specialized requested dynamic axis "
+                        f"{name}[{axis}]"
+                    )
+                bounds = bound_sympy(actual.node.expr, self.range_constraints)
+                if bounds.lower > requested.min or bounds.upper < requested.max:
+                    raise T2NErrorNotImplemented(
+                        "Capture narrowed requested shape contract "
+                        f"{name}[{axis}]: "
+                        f"requested [{requested.min}, {requested.max}], "
+                        f"captured [{bounds.lower}, {bounds.upper}]"
+                    )
 
     def _bind_example(self, expr, actual):
         import sympy  # pylint: disable=import-outside-toplevel
@@ -269,10 +310,12 @@ class ExportShapeContract:
             for bound, relation in ((bounds.lower, ">="), (bounds.upper, "<=")):
                 if getattr(bound, "is_Integer", False):
                     self.assertions.append(f"{text} {relation} {int(bound)}")
+                    # Symbol assumptions must not erase a host input check:
+                    # SymPy simplifies positive_symbol >= 1 to True.
                     condition = (
-                        sympy.Ge(symbol, bound)
+                        sympy.Ge(symbol, bound, evaluate=False)
                         if relation == ">="
-                        else sympy.Le(symbol, bound)
+                        else sympy.Le(symbol, bound, evaluate=False)
                     )
                     self.conditions.append(
                         expression_ast(condition, self.symbols)

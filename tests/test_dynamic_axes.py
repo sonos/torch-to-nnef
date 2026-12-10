@@ -397,10 +397,11 @@ def test_dynamic_replay(case, length, e2e_frontend):
     )
 
 
-def test_expand_double_axis_requires_unit_length():
+def test_expand_double_axis_requires_empty_or_unit_length():
     model = LambdaOp(lambda x: x.expand([2, x.shape[1] * 2]))
+    assert model(torch.randn(2, 0)).shape == (2, 0)
     assert model(torch.randn(2, 1)).shape == (2, 2)
-    for length in (2, 4):
+    for length in (2, 3, 4):
         with pytest.raises(RuntimeError, match="expanded size"):
             model(torch.randn(2, length))
 

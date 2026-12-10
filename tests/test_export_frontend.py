@@ -176,33 +176,59 @@ def test_output_aliases_shared_lowering(tmp_path, frontend):
     )
 
 
-def test_packed_linear(tmp_path):
+@pytest.mark.parametrize("format_name", ["Q40", "Q80", "Q81"])
+def test_packed_weights(tmp_path, format_name):
     from tests.test_qtensor import check_tensor_in_nnef_archive
     from torch_to_nnef.nnef_io.tensor import DatBinHeader
     from torch_to_nnef.tensor.quant import (
         fp_to_tract_q4_0_with_min_max_calibration,
+        fp_to_tract_q8_0_with_min_max_calibration,
+        fp_to_tract_q8_1_with_min_max_calibration,
     )
 
+    quantize = {
+        "Q40": fp_to_tract_q4_0_with_min_max_calibration,
+        "Q80": fp_to_tract_q8_0_with_min_max_calibration,
+        "Q81": fp_to_tract_q8_1_with_min_max_calibration,
+    }[format_name]
     torch.manual_seed(0)
-    model = torch.nn.Linear(32, 4).eval()
+    model = (
+        torch.nn.Linear(32, 4)
+        if format_name == "Q40"
+        else torch.nn.Embedding(8, 32)
+    ).eval()
+    inputs = (
+        torch.randn(2, 32)
+        if format_name == "Q40"
+        else torch.tensor([[0, 7, 2]])
+    )
     model.weight = torch.nn.Parameter(
-        fp_to_tract_q4_0_with_min_max_calibration(model.weight.detach()),
+        quantize(model.weight.detach()),
         requires_grad=False,
     )
     target = TractNNEF.latest()
     from torch_to_nnef.inference_target.tract import TractCheckTolerance
 
     target.check_io_tolerance = TractCheckTolerance.SUPER
+    packed_weight = model.weight
+    packed_before = packed_weight.u8_blob.clone()
     path = export_model_to_nnef(
         model,
-        (torch.randn(2, 32),),
+        (inputs,),
         tmp_path / "packed.nnef.tgz",
         target,
         frontend=Frontend.TORCH_EXPORT,
     )
     check_tensor_in_nnef_archive(
-        target, path, {"weight": {"dtype": DatBinHeader.TractCustomTypes.Q40}}
+        target,
+        path,
+        {
+            "weight": {
+                "dtype": getattr(DatBinHeader.TractCustomTypes, format_name)
+            }
+        },
     )
+    assert torch.equal(packed_weight.u8_blob, packed_before)
 
 
 def test_invalid_shape_rejected_by_host(tmp_path):

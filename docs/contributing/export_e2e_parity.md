@@ -48,11 +48,82 @@ The bounded export results do not establish parity outside those bounds.
 The shape-derived scalar case also changes sequence/cache lengths from `(10,5)`
 to `(3,7)` and `(1,0)`, passing through both frontends under all four naming
 schemes. This catches accidental freezing of the second input's dimensions.
-The expand-from-`S`-to-`2*S` case is only valid for `S=1`: eager PyTorch rejects
-lengths 2 and 4. It cannot demonstrate general dynamic support.
+The expand-from-`S`-to-`2*S` case is valid only for `S=0` or `S=1`: eager
+PyTorch rejects nonempty lengths greater than one. It cannot demonstrate
+general dynamic support.
 
 These measurements confirm real JIT flexibility in the tested cases. Stricter
 capture is not a substitute for testing the behavior JIT already supports.
+
+## Classification of the remaining dynamic requests
+
+The 16 failures in the original dynamic-axis matrix are eight requests counted
+against two Tract versions. The original requests remain unchanged and visible;
+the separate `test_export_dynamic_contracts.py` suite qualifies explicit
+contracts without silently changing a caller's request.
+
+| Original request | Cases | Eager domain | Classification |
+| --- | ---: | --- | --- |
+| First/second half slice | 4 | Odd and even lengths are valid | Capture cannot infer the general floor-division relation; parity is a capture restriction, not a model requirement |
+| Last-three/prefix slice and repeat, captured at length one | 6 | Other lengths are valid too | Size-one capture specializes the axis; a representative non-unit example is needed |
+| Expand `S` to `2*S` | 2 | Only `S=0` or `S=1` | The requested general dynamic behavior is invalid in eager PyTorch |
+| Unfold with window three, unbounded axis | 4 | `S >= 3` | The original request admits invalid lengths; the single-window boundary also has version-dependent capture guards |
+
+New positive replay tests cover both frontends on Tract 0.23.11:
+
+| Operation | Explicit export contract | Replay boundaries |
+| --- | --- | --- |
+| Both half slices, even lengths | `S=2*H`, `2 <= H <= 6` | 4, 6, 8, 12 |
+| Both half slices, odd lengths | `S=2*H+1`, `2 <= H <= 6` | 5, 7, 9, 13 |
+| Last-three slice | `3 <= S <= 12` | 3, 4, 8, 12 |
+| Prefix slice below clamp | `2 <= S <= 999` | 2, 8, 998, 999 |
+| Prefix slice above clamp | `1001 <= S <= 1200` | 1001, 1002, 1200 |
+| Repeat by length | `1 <= S <= 12` | 1, 2, 8, 12 |
+| Unfold last axis | `3 <= S <= 12` | 3, 4, 8, 12 |
+| Unfold middle axis | `4 <= S <= 12` | 4, 5, 8, 12 |
+
+Invalid host inputs test both range boundaries and derived-dimension parity.
+These are qualified subsets of the eager domain, not full arbitrary-length
+support. Two additional tests include `S=1000` in prefix-slice contracts:
+PyTorch 2.11 passes, while 2.6 excludes that clamp boundary. The middle-axis
+unfold contract including `S=3` passes on 2.6 but fails capture on 2.11.
+Only these specific capture-guard errors are recorded as expected failures;
+other capture, lowering, and numerical failures remain test failures.
+
+The probes exposed two contract bugs in t2n. Named/derived `Dim` ranges are now
+checked against captured ranges: a request such as `H >= 1` is rejected if
+PyTorch silently records `H >= 2`. The adapter does not widen or narrow the
+contract to make export pass; `Dim.AUTO` remains an explicit inference option.
+Host lower-bound serialization also retains comparisons such as `S >= 1`
+instead of allowing SymPy's positive-symbol assumptions to simplify them to
+`true`. A length-zero input is now rejected when the caller requested `S >= 1`.
+
+## Quantized weights with the export frontend
+
+The capture adapter uses metadata-only fake views for packed weights and
+rebinds the original tensors before shared lowering and serialization. The
+following paths are tested numerically as well as by archive-format checks:
+
+| Path | Qualified storage | Target |
+| --- | --- | --- |
+| Linear | Q4_0 | Tract 0.23.11 |
+| Embedding/gather | Q8_0 and Q8_1 | Tract 0.23.11 |
+| Constant transposed convolution, ranks 1/2 and groups 1/2 | Q4_0 and Q8_1 | Tract 0.23.11, both frontends |
+| Quantized linear plus float depthwise convolution, with/without explicit history | Q4_0; changing sequence lengths | Tract 0.23.11 and 0.22.1, both frontends |
+| Offloaded linear | Original offloaded payload | Tract 0.23.11; reload forbidden during capture/serialization |
+
+Packed linear/embedding and transposed-convolution tests also verify that the
+original packed bytes are unchanged. Mixed-weight replay uses the existing
+JIT comparison tolerance and an explicit valid export input contract.
+
+This is support for t2n's packed weight representations, not blanket support
+for native PyTorch quantized tensors. A direct PyTorch 2.11
+`quantize_per_tensor(...).dequantize()` export probe fails with
+`quantized nyi in meta tensors`. Runtime capabilities also remain independent
+of the parser: the shared Q8_0 matmul gate requires Tract >= 0.23.12, and the
+currently tested Tract 0.23.11 does not provide Q8_1 matmul. Q8 embedding and
+transposed-convolution results do not imply packed matmul or packed convolution
+compute support.
 
 ## Dense RNN capture and state replay
 
