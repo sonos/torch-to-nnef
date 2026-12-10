@@ -264,36 +264,52 @@ PyTorch version changes.
 ## Causal streaming qualification
 
 `tests/test_streaming_frontends.py` compares both frontends with eager execution
-on a causal Conv1d followed by tanh, using Tract 0.22.1 and 0.23.11:
+and ordinary Tract execution on Conv1d followed by tanh, using Tract 0.22.1 and
+0.23.11:
 
-- Explicit history: export once, run the whole signal, then feed Tract's actual
-  returned history into successive variable-size chunks. Two streams start
-  from different nonzero histories. Chunk lengths include one sample, shorter
-  than the two-sample history. Concatenated audio matches eager output, and
+- Explicit history: dilation one and three, with two- and six-sample history.
+  Export once, run the whole signal, then feed Tract's actual returned history
+  into variable-size chunks. Two streams start from different nonzero states;
+  chunks include one sample. Concatenated audio matches eager output, and
   every returned history matches exactly, including the final state.
-- Native pulsing: export the equivalent zero-initialized, left-padded model
-  with stream axis `S`, then invoke Tract with `--pulse S=1`, `S=4` and `S=8`.
-  Compare actual saved pulse outputs with both ordinary execution and eager
-  output for signal lengths 3, 19 and 32. Assert pulse output shapes and full
-  signal coverage before cropping only the trailing padding. This checks
-  short inputs, multiple turns and incomplete final pulses.
+- Native pulsing: causal cases cover dilation one through three, strides one
+  through three and compatible pulse sizes from one to eight. Centered
+  convolution adds lookahead cases with nonzero output delays. Tests read
+  Tract's declared input/output axes and output delay, assert output pulse
+  shapes, and compare the complete delayed output with eager execution.
+  Replay lengths are `stride + 1`, 19 and 32, including partial final pulses.
 
 The explicit-history export contract is `1 <= S <= 4096`. PyTorch 2.6 rejects
-the unbounded history slice because capture introduces an int64 upper-bound
-guard; this test declares its bounded contract instead of silently narrowing
-the request. Native pulsing uses the named dynamic axis without that bound.
-Export inputs are checked with `validate_export_inputs` before chunk execution.
+its unbounded tail slice because capture introduces an int64 upper-bound
+condition. Strided export uses `stride + 1 <= S <= 4096`: broader capture
+encounters a guard excluding one-frame outputs. These contracts are explicit,
+not silently narrowed. Stride-one native pulsing retains the named `S` axis;
+explicit shape contracts use the adapter's `export_0` symbol. Export inputs
+are checked with `validate_export_inputs` before ordinary/chunk execution.
 
-The matrix passes 16 cases on PyTorch 2.6 and 2.11. Legacy PyTorch 1.13 passes
-the eight JIT cases and skips eight export cases. Core CI collects this suite.
-These are separate explicit-state and native-pulse paths: the latter uses
-Tract-managed history and does not expose a final state tensor. They do not
-qualify pulsing the explicit-history graph, strided/dilated networks, recurrent
-networks, STFT/ISTFT overlap state or arbitrary whole-model streaming.
+Tract CLI automatic pulse scheduling can truncate strided output: with stride
+three, pulse six and 19 input samples, only six of seven output frames are
+saved. A strict expected-failure regression records this on both frontends
+and both Tract versions, accepting only the dedicated missing-tail exception.
+The successful strided/lookahead checks explicitly supply zero tail padding
+for enough turns to flush the declared delay and all `ceil(S / stride)`
+outputs. Alignment comes from metadata, never a search against reference
+values. Causal stride-one checks still use automatic CLI splitting.
 
-Next: extend streaming qualification to strided/dilated causal audio models
-and their output delays. Whole-model parity for all input contracts remains
-unestablished.
+The matrix passes 48 cases with four expected failures on PyTorch 2.6 and
+2.11. Legacy PyTorch 1.13 passes 24 JIT cases, records two expected failures
+and skips 26 export cases. Core CI collects this suite. No production lowering
+change was needed. Explicit-state and native-pulse paths remain separate:
+native pulsing uses Tract-managed history without a final state tensor.
+Arbitrary chunk-phase state for strided models, pulsing the explicit-history
+graph, recurrent networks, STFT/ISTFT overlap state and whole-model streaming
+remain unqualified.
+
+Next: generalize these execution checks into a shared streaming property-test
+driver, varying dilation, stride, signal length, chunk partitions and compatible
+pulse sizes. Primitive proptests already share operator generation and lowering
+checks; they do not establish state feedback, cross-length artifact reuse or
+pulse scheduling. Keep fixed regressions for known boundaries and failures.
 
 ## Coverage and reproduction
 
