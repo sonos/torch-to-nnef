@@ -261,9 +261,39 @@ batch sizes, or streaming/pulsing equivalence. PyTorch 2.6's original capture
 gaps remain visible in its separate whole-model job; no minimum supported
 PyTorch version changes.
 
-Next: qualify the remaining broad dynamic-shape requests and streaming/pulsing
-behavior. The capture and replay results above do not establish whole-model
-parity for all input contracts.
+## Causal streaming qualification
+
+`tests/test_streaming_frontends.py` compares both frontends with eager execution
+on a causal Conv1d followed by tanh, using Tract 0.22.1 and 0.23.11:
+
+- Explicit history: export once, run the whole signal, then feed Tract's actual
+  returned history into successive variable-size chunks. Two streams start
+  from different nonzero histories. Chunk lengths include one sample, shorter
+  than the two-sample history. Concatenated audio matches eager output, and
+  every returned history matches exactly, including the final state.
+- Native pulsing: export the equivalent zero-initialized, left-padded model
+  with stream axis `S`, then invoke Tract with `--pulse S=1`, `S=4` and `S=8`.
+  Compare actual saved pulse outputs with both ordinary execution and eager
+  output for signal lengths 3, 19 and 32. Assert pulse output shapes and full
+  signal coverage before cropping only the trailing padding. This checks
+  short inputs, multiple turns and incomplete final pulses.
+
+The explicit-history export contract is `1 <= S <= 4096`. PyTorch 2.6 rejects
+the unbounded history slice because capture introduces an int64 upper-bound
+guard; this test declares its bounded contract instead of silently narrowing
+the request. Native pulsing uses the named dynamic axis without that bound.
+Export inputs are checked with `validate_export_inputs` before chunk execution.
+
+The matrix passes 16 cases on PyTorch 2.6 and 2.11. Legacy PyTorch 1.13 passes
+the eight JIT cases and skips eight export cases. Core CI collects this suite.
+These are separate explicit-state and native-pulse paths: the latter uses
+Tract-managed history and does not expose a final state tensor. They do not
+qualify pulsing the explicit-history graph, strided/dilated networks, recurrent
+networks, STFT/ISTFT overlap state or arbitrary whole-model streaming.
+
+Next: extend streaming qualification to strided/dilated causal audio models
+and their output delays. Whole-model parity for all input contracts remains
+unestablished.
 
 ## Coverage and reproduction
 
