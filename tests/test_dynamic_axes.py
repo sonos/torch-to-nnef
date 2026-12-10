@@ -1,6 +1,7 @@
 """Tests dynamic_axes."""
 
 import os
+from copy import deepcopy
 from functools import partial
 
 import pytest
@@ -286,12 +287,15 @@ test_suite.add(
     test_suite.test_samples,
     ids=test_suite.ids,
 )
-def test_dynamic_axes_exports(id, test_input, model, inference_target):
+def test_dynamic_axes_exports(
+    id, test_input, model, inference_target, e2e_frontend
+):
     """Test simple models."""
     check_model_io_test(
-        model=model,
+        model=deepcopy(model),
         test_input=test_input,
-        inference_target=inference_target,
+        inference_target=deepcopy(inference_target),
+        frontend=e2e_frontend,
         # for convenience of tests we assigned
         # custom_extensions to inference target
         custom_extensions=(

@@ -566,8 +566,13 @@ test_suite.add(
     test_suite.test_samples,
     ids=test_suite.ids,
 )
-def test_complex_and_fft_export(id, test_input, model, inference_target):
+def test_complex_and_fft_export(
+    id, test_input, model, inference_target, e2e_frontend
+):
     """Test simple models."""
     check_model_io_test(
-        model=model, test_input=test_input, inference_target=inference_target
+        model=deepcopy(model),
+        test_input=test_input,
+        inference_target=deepcopy(inference_target),
+        frontend=e2e_frontend,
     )

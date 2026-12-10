@@ -278,3 +278,29 @@ Unsupported explicit dynamic requests still fail rather than falling back to JIT
 
 Frontend-specific shape-contract, storage, and state tests remain in
 `tests/test_export_frontend.py`. The operator driver does not replace them.
+
+## Whole-model frontend parity
+
+The existing model-zoo, dynamic-axis, FFT and audio tests also accept frontend
+selection through the shared `check_model_io_test` helper:
+
+```sh
+pytest tests/test_model_zoo.py tests/test_dynamic_axes.py tests/test_fft.py \
+  tests/test_mod.py --e2e-frontend=both --junitxml=e2e-results.xml
+```
+
+Use `--e2e-frontend=jit` (the default) or `torch_export` to run one side. Test IDs
+identify the frontend. Each case copies the model and inference target so one
+capture cannot alter the next frontend's model. Existing numerical tolerances,
+archive callbacks, target versions and explicit dynamic-axis requests remain
+unchanged. Export failures are not automatically skipped or marked expected.
+
+CI runs the additional `zoo_export_py313` job alongside the existing JIT zoo
+jobs, using the same dependency pins as `zoo_py313`. It runs through failures
+and uploads `e2e-export-results.xml` as the `e2e-export-results` artifact.
+
+This first pass compares the capture example end to end. It does not establish
+multi-size or recurrent-state replay for every zoo model. Optional model
+families are only measured when their dependencies are installed; collection
+messages identify omitted families. Explicit shape/state replay remains covered
+by focused frontend tests and should be expanded model by model.

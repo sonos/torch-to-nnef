@@ -72,7 +72,9 @@ def check_non_concretized_tract_interp(inference_target, export_path):
     test_suite.test_samples,
     ids=test_suite.ids,
 )
-def test_complex_and_fft_export(id, test_input, model, inference_target):
+def test_complex_and_fft_export(
+    id, test_input, model, inference_target, e2e_frontend
+):
     """Test simple models."""
     if torch_version() < "1.11.0":
         pytest.skip("Skipping for torch < 1.11")
@@ -89,9 +91,10 @@ def test_complex_and_fft_export(id, test_input, model, inference_target):
                 "tract_assert B >= 1",
             ]
     check_model_io_test(
-        model=model,
+        model=deepcopy(model),
         test_input=test_input,
-        inference_target=inference_target,
+        inference_target=deepcopy(inference_target),
+        frontend=e2e_frontend,
         custom_extensions=custom_extensions,
         callback_post_export=check_non_concretized_tract_interp,
     )

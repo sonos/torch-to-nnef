@@ -21,7 +21,33 @@ def pytest_configure(config):
         torch.set_num_interop_threads(int(threads))
 
 
+def pytest_generate_tests(metafunc):
+    if "e2e_frontend" in metafunc.fixturenames:
+        selected = metafunc.config.getoption("e2e_frontend")
+        frontends = (
+            tuple(Frontend) if selected == "both" else (Frontend(selected),)
+        )
+        metafunc.parametrize(
+            "e2e_frontend", frontends, ids=lambda x: x.value, indirect=True
+        )
+
+
+@pytest.fixture
+def e2e_frontend(request):
+    from torch_to_nnef.utils import torch_version
+
+    if request.param == Frontend.TORCH_EXPORT and torch_version() < "2.6.0":
+        pytest.skip("torch_export requires PyTorch >= 2.6")
+    return request.param
+
+
 def pytest_addoption(parser):
+    parser.addoption(
+        "--e2e-frontend",
+        choices=(*[x.value for x in Frontend], "both"),
+        default="jit",
+        help="capture frontend(s) for model/zoo/FFT/dynamic tests",
+    )
     parser.addoption(
         "--proptest-frontend",
         choices=(*[frontend.value for frontend in Frontend], "both"),

@@ -599,12 +599,13 @@ except ImportError:
     test_suite.test_samples,
     ids=test_suite.ids,
 )
-def test_model_export(id, test_input, model, inference_target):
+def test_model_export(id, test_input, model, inference_target, e2e_frontend):
     """Test simple models."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=TracerWarning)
         check_model_io_test(
-            model=model,
+            model=deepcopy(model),
             test_input=test_input,
-            inference_target=inference_target,
+            inference_target=deepcopy(inference_target),
+            frontend=e2e_frontend,
         )

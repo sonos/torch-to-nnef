@@ -393,6 +393,29 @@ commands = [
     ],
 ]
 
+[tool.tox.env.zoo_export_py313]
+basepython = ["python3.13"]
+deps = [
+    "--index-url=https://download.pytorch.org/whl/cpu",
+    "torch==2.6.*",
+    "torchvision==0.21.*",
+    "torchaudio==2.6.*",
+    "librosa==0.11.0",
+]
+commands = [
+    [
+        "pytest",
+        "-m",
+        "not ci_skip",
+        "--e2e-frontend=torch_export",
+        "--junitxml=e2e-export-results.xml",
+        "tests/test_model_zoo.py",
+        "tests/test_dynamic_axes.py",
+        "tests/test_fft.py",
+        "tests/test_mod.py",
+    ],
+]
+
 [tool.tox.env.zoo_py314]
 basepython = ["python3.14"]
 deps = [
