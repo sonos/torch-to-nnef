@@ -315,6 +315,7 @@ def test_dynamic_axes_exports(
         (case, length)
         for case, lengths in (
             ("deepspeech", (2, 7, 101)),
+            ("deepspeech_unbounded", (2, 7, 101)),
             ("first_half", (4, 6, 16)),
             ("second_half", (4, 6, 16)),
             ("last_three", (4, 9, 100)),
@@ -334,7 +335,7 @@ def test_dynamic_replay(case, length, e2e_frontend):
     axis = 1
     capture_length = 4
     bounds = (2, 1000)
-    if case == "deepspeech":
+    if case.startswith("deepspeech"):
         model = audio_mdl.DeepSpeech(64, n_hidden=256)
         axis, capture_length, bounds = 2, 100, (2, 120)
         shape = [1, 1, capture_length, 64]
@@ -375,7 +376,7 @@ def test_dynamic_replay(case, length, e2e_frontend):
             bounds = (3 if case == "last_three_boundary" else 4, 100)
         shape = [2, capture_length]
     shapes = None
-    if export:
+    if export and case != "deepspeech_unbounded":
         dim = torch.export.Dim("S", min=bounds[0], max=bounds[1])
         if case in ("first_half", "second_half"):
             dim = 2 * torch.export.Dim("half_S", min=2, max=8)
@@ -386,7 +387,9 @@ def test_dynamic_replay(case, length, e2e_frontend):
         model,
         (torch.randn(shape),),
         TractNNEF.latest().with_dynamic_axes(
-            {} if export else {"input_0": {axis: "S"}}
+            {}
+            if export and case != "deepspeech_unbounded"
+            else {"input_0": {axis: "S"}}
         ),
         frontend=e2e_frontend,
         export_dynamic_shapes=shapes,
@@ -418,3 +421,60 @@ def test_shape_scalar_replay(e2e_frontend, naming_scheme):
             for length, past in ((3, 7), (1, 0))
         ],
     )
+
+
+class ConformerOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.model = audio_mdl.Conformer(
+            8,
+            num_heads=2,
+            ffn_dim=16,
+            num_layers=2,
+            depthwise_conv_kernel_size=7,
+        )
+
+    def forward(self, x, lengths):
+        return self.model(x, lengths)[0]
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_conformer_replay(tmp_path, e2e_frontend, dynamic):
+    import numpy as np
+
+    from torch_to_nnef import Frontend, validate_export_inputs
+    from torch_to_nnef.exceptions import T2NErrorInvalidArgument
+
+    from .test_export_frontend import run_cases
+
+    export = e2e_frontend == Frontend.TORCH_EXPORT
+    if dynamic and not export:
+        pytest.skip("Original torchaudio Conformer JIT freezes the mask extent")
+    lengths = [(10, 7), (10, 3)]
+    if dynamic:
+        lengths += [(2, 1), (7, 4), (17, 12)]
+    path = run_cases(
+        tmp_path,
+        ConformerOutput().eval(),
+        [
+            (torch.randn(2, time, 8), torch.tensor([time, valid]))
+            for time, valid in lengths
+        ],
+        frontend=e2e_frontend,
+        shapes=({1: torch.export.Dim("T", min=2, max=32)}, {})
+        if dynamic
+        else None,
+    )
+    if export:
+        for invalid in ([9, 7], [11, 7]):
+            args = (torch.randn(2, 10, 8), torch.tensor(invalid))
+            for values in (args, tuple(x.numpy() for x in args)):
+                with pytest.raises(
+                    T2NErrorInvalidArgument, match="data constraint"
+                ):
+                    validate_export_inputs(path, values)
+        # Valid input shape but changed length values must still be checked.
+        validate_export_inputs(
+            path,
+            (np.zeros((2, 10, 8), np.float32), np.array([10, 1], np.int64)),
+        )

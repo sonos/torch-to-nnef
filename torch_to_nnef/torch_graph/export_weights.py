@@ -5,6 +5,8 @@ from contextlib import contextmanager
 import torch
 from torch._subclasses.fake_tensor import FakeTensorMode
 
+from torch_to_nnef.tensor import NamedTensor
+
 
 @contextmanager
 def fake_model_weights(model, args):
@@ -58,6 +60,26 @@ def fake_model_weights(model, args):
                 mapping[name] = replacements[id(value)]
             fake_args = tuple(mode.from_tensor(x) for x in args)
             yield fake_args, originals
+    finally:
+        for mapping, name, value in reversed(slots):
+            mapping[name] = value
+
+
+@contextmanager
+def plain_named_weights(model):
+    """Keep naming wrappers out of Dynamo; restore originals after capture."""
+    originals = {}
+    slots = []
+    try:
+        for path, module in model.named_modules():
+            for mapping in (module._parameters, module._buffers):
+                for name, value in list(mapping.items()):
+                    if isinstance(value, NamedTensor):
+                        key = f"{path}.{name}" if path else name
+                        originals[key] = value
+                        slots.append((mapping, name, value))
+                        mapping[name] = value._fp_tensor
+        yield originals
     finally:
         for mapping, name, value in reversed(slots):
             mapping[name] = value

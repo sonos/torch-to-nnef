@@ -534,3 +534,75 @@ def test_projected_lstm_capture_rejected(tmp_path, bias):
             frontend=Frontend.TORCH_EXPORT,
             export_dynamic_shapes=({0: torch.export.Dim("T", min=1, max=20)},),
         )
+
+
+class PaddingAttention(torch.nn.Module):
+    def forward(self, query, key, value, mask):
+        return torch.nn.functional.scaled_dot_product_attention(
+            query, key, value, attn_mask=mask
+        )
+
+
+@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
+def test_dynamic_attention_mask_query_broadcast(tmp_path, frontend):
+    export = frontend == Frontend.TORCH_EXPORT
+    time = torch.export.Dim("T", min=2, max=20)
+    run_cases(
+        tmp_path,
+        PaddingAttention(),
+        [
+            (
+                *[torch.randn(2, 2, t, 4) for _ in range(3)],
+                torch.randn(2, 2, 1, t),
+            )
+            for t in (5, 2, 9)
+        ],
+        frontend=frontend,
+        shapes=({2: time}, {2: time}, {2: time}, {3: time}) if export else None,
+        axes=None
+        if export
+        else {
+            "input_0": {2: "T"},
+            "input_1": {2: "T"},
+            "input_2": {2: "T"},
+            "input_3": {3: "T"},
+        },
+    )
+
+
+class SliceAlias(torch.nn.Module):
+    def forward(self, x):
+        base = x.clone()
+        view = base[:, :2]
+        view.add_(3)
+        identity = base[:, :]
+        assert identity is not base
+        return base, view, identity
+
+
+def test_dynamic_slice_aliases(tmp_path):
+    run_cases(
+        tmp_path,
+        SliceAlias(),
+        [(torch.randn(2, t),) for t in (4, 3, 7)],
+        shapes=({1: torch.export.Dim("T", min=3, max=10)},),
+    )
+
+
+class ShapeBranch(torch.nn.Module):
+    def forward(self, x):
+        return x + 1 if x.shape[1] > 4 else x - 1
+
+
+def test_capture_retry_does_not_narrow_contract(tmp_path):
+    from torch_to_nnef.exceptions import T2NErrorNotImplemented
+
+    with pytest.raises(T2NErrorNotImplemented, match="Constraints violated"):
+        export_model_to_nnef(
+            ShapeBranch(),
+            (torch.randn(2, 6),),
+            tmp_path / "branch.nnef.tgz",
+            TractNNEF.latest(),
+            frontend=Frontend.TORCH_EXPORT,
+            export_dynamic_shapes=({1: torch.export.Dim("T", min=2, max=10)},),
+        )

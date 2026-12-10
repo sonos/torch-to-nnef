@@ -1,5 +1,6 @@
 """Attention mechanisms."""
 
+import nnef
 import numpy as np
 from nnef_tools.model import Operation as NOperation
 from nnef_tools.model import Tensor as NTensor
@@ -13,6 +14,7 @@ from torch_to_nnef.op.helper import (
     AtenOpRegistry,
     add_single_output_op,
     get_or_add_tensor_variable_in_nnef,
+    get_tract_dyn_axis_size_soc,
 )
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
 
@@ -37,19 +39,32 @@ def _broadcast_mask_query_axis(
     axis (e.g. `[B, H, 1, S]`). tract's `tract_transformers_sdpa`
     (FlashSDPA) does not broadcast that axis at eval time and raises an
     incompatible-shape error, so tile the mask up to the query length when
-    both dims are statically known.
+    the mask has a singleton query axis. Dynamic repeats use runtime sizes.
     """
     mask_shape = attn_mask_node.shape
     if mask_shape is None or len(mask_shape) < 2:
         return attn_mask_tensor
     mask_q = mask_shape[-2]
     query_len = query_node.shape[-2]
-    if not (isinstance(mask_q, int) and isinstance(query_len, int)):
-        return attn_mask_tensor
-    if mask_q != 1 or query_len <= 1:
+    dynamic = op_helper.inference_target.has_dynamic_axes
+    if mask_q != 1 or (
+        not dynamic and (not isinstance(query_len, int) or query_len <= 1)
+    ):
         return attn_mask_tensor
     repeats = [1] * len(mask_shape)
-    repeats[-2] = query_len
+    if dynamic:
+        query_size = get_tract_dyn_axis_size_soc(
+            op_helper, query_node, query_node.rank - 2
+        )
+        mask_size = get_tract_dyn_axis_size_soc(
+            op_helper, attn_mask_node, attn_mask_node.rank - 2
+        )
+        factor = query_size.add_new_input_node(
+            mask_size.input_data_nodes[0], index=1
+        ).chain("div", output_tensor_name_suffix="mask_repeat")
+        repeats[-2] = nnef.Identifier(factor.output_name)
+    else:
+        repeats[-2] = query_len
     new_shape = list(mask_shape)
     new_shape[-2] = query_len
     return op_helper.add_intermediate_op(

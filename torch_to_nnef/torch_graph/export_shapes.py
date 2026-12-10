@@ -9,6 +9,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.torch_graph.export_assertions import data_assertions
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -168,6 +169,9 @@ class ExportShapeContract:
                         dim.node.expr,
                         preferred or f"export_{len(self.symbols)}",
                     )
+        self.data_conditions, self.scalar_bindings = data_assertions(
+            program, dict(zip(user_nodes, names, strict=True))
+        )
         self._input_expressions(user_nodes, args, names, requested_axes)
         self._manifest_inputs(user_nodes, args, names)
         self._bounds()
@@ -306,7 +310,8 @@ class ExportShapeContract:
 
     def manifest(self):
         return {
-            "version": 1,
+            "version": 2 if self.data_conditions else 1,
+            "data_constraints": self.data_conditions,
             "frontend": "torch_export",
             "torch_version": str(torch.__version__),
             "runtime_validation": "host",

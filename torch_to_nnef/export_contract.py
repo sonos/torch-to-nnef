@@ -1,7 +1,8 @@
 """Host-side validation of experimental export shape contracts.
 
 Tract's symbolic assertions are optimizer assumptions, not runtime guards.
-Call validate_export_inputs before executing a dynamically shaped artifact.
+Call validate_export_inputs before execution, including static-shape artifacts
+with tensor-value constraints.
 """
 
 import json
@@ -15,12 +16,18 @@ from torch_to_nnef.exceptions import T2NErrorInvalidArgument
 CONTRACT_FILE = "export_contract.json"
 
 
-def _evaluate(expr, symbols):
+def _evaluate(expr, symbols, inputs=None):
     if isinstance(expr, (int, bool)):
         return expr
     if isinstance(expr, str):
         return symbols[expr]
+    if expr[0] == "input":
+        return inputs[expr[1]]
     operations = {
+        "item": lambda x: x.item(),
+        "max": lambda x: x.max(),
+        "dim": lambda x, axis: int(x.shape[axis]),
+        "sub": operator.sub,
         "add": lambda *xs: sum(xs),
         "mul": lambda *xs: reduce(operator.mul, xs, 1),
         "eq": operator.eq,
@@ -31,14 +38,18 @@ def _evaluate(expr, symbols):
         "ge": operator.ge,
         "and": lambda *xs: all(xs),
     }
-    return operations[expr[0]](*(_evaluate(x, symbols) for x in expr[1:]))
+    return operations[expr[0]](
+        *(_evaluate(x, symbols, inputs) for x in expr[1:])
+    )
 
 
 def validate_export_inputs(artifact, inputs):
     """Validate flattened named/positional tensors against the saved contract.
 
-    This checks shape/dtype/constraints without executing the model. It accepts
-    PyTorch tensors or NumPy arrays. Returns the resolved shape symbols.
+    This checks shapes, dtypes and serialized scalar/reduction constraints
+    without executing the model. Tensor-value checks may read input data.
+    It accepts PyTorch tensors or NumPy arrays and returns the resolved shape
+    symbols.
     Raises T2NErrorInvalidArgument for a missing/invalid contract or bad inputs.
     Does not extract archive files or evaluate Python/SymPy strings.
     """
@@ -52,7 +63,7 @@ def validate_export_inputs(artifact, inputs):
                 if member.size > 4 * 1024 * 1024:
                     raise ValueError("shape contract exceeds 4 MiB")
                 contract = json.load(archive.extractfile(member))
-        if contract["version"] != 1:
+        if contract["version"] not in (1, 2):
             raise ValueError("unknown shape contract version")
         specs = contract["inputs"]
         if not isinstance(inputs, dict):
@@ -67,6 +78,10 @@ def validate_export_inputs(artifact, inputs):
                 raise ValueError(
                     f"shape constraint failed: {condition}; values={symbols}"
                 )
+        if contract["version"] == 2:
+            for condition in contract["data_constraints"]:
+                if not _evaluate(condition, symbols, inputs):
+                    raise ValueError(f"data constraint failed: {condition}")
         return symbols
     except (OSError, KeyError, ValueError, TypeError, tarfile.TarError) as exc:
         raise T2NErrorInvalidArgument(

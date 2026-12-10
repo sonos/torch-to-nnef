@@ -6,14 +6,17 @@ against Tract 0.23.11 and 0.22.1; the counts include both target versions.
 
 | Existing suite | JIT passed | Export passed | Export failed |
 | --- | ---: | ---: | ---: |
-| Model zoo | 24 | 22 | 2 |
-| Dynamic axes | 32 | 14 | 18 |
+| Model zoo | 24 | 24 | 0 |
+| Dynamic axes | 32 | 16 | 16 |
 | FFT | 82 | 80 | 2 |
 | Audio modules | 2 | 0 | 2 |
-| Total | 140 | 116 | 24 |
+| Total | 140 | 120 | 20 |
 
 The initial export result was 112/140. Scalar division and scalar extraction
-now work, including mini UNet and the shape-derived causal-mask case. The
+now work, including mini UNet and the shape-derived causal-mask case.
+Conformer and unbounded DeepSpeech close four more configurations, bringing
+export from 116/140 to 120/140. The remaining 20 failures are 16 broad dynamic
+contracts and four PyTorch 2.6 audio capture cases, counted across two targets. The
 adapter protects public input names from intermediate renaming so dynamic-axis
 lookup does not accidentally fold a renamed input's dimensions. Symbolic Python
 numbers have scalar rank, matching the squeezed values emitted by size/select
@@ -28,15 +31,16 @@ broad-contract tests above remain unchanged and their failures stay visible.
 
 | Case | Replay lengths | JIT | Export with explicit contract |
 | --- | --- | --- | --- |
-| DeepSpeech | 2, 7, 101 | Pass | Pass with `2 <= S <= 120` |
+| DeepSpeech | 2, 7, 101 | Pass | Pass with bounded and unbounded axes |
 | First/second half slice | 4, 6, 16 | Pass | Pass with `S = 2*half_S`, `2 <= half_S <= 8` |
 | Last-three slice | 4, 9, 100 | Pass | Pass with `4 <= S <= 100` |
-| Last-three boundary | 3 | Pass | Capture rejects a contract including `S=3` |
+| Last-three boundary | 3 | Pass | Pass with `3 <= S <= 100` |
 | First-thousand slice | 2, 4, 999 | Pass | Pass with `2 <= S <= 999` |
 | Repeat by input length | 2, 4, 9 | Pass | Pass with `2 <= S <= 999` |
 | Unfold last/middle axis | 4, 7, 32 | Pass | Pass with `4 <= S <= 32` |
 
-That is 25 JIT replay passes and 24 export passes with one capture failure.
+That is 28 replay passes per frontend, including three unbounded DeepSpeech
+cases.
 JIT retains the original size-one capture examples for negative/prefix slicing
 and repeat. Export uses size four because PyTorch specializes size-one axes.
 The bounded export results do not establish parity outside those bounds.
@@ -54,8 +58,7 @@ capture is not a substitute for testing the behavior JIT already supports.
 
 Dynamic `nn.RNN` (ReLU and tanh), `nn.GRU` and `nn.LSTM` calls are preserved
 during capture rather than unrolled over the example sequence. A scoped
-`TorchFunctionMode` routes the
-dense call through a private capture operator. Its real kernel delegates to
+`TorchFunctionMode` routes the dense call through a private capture operator. Its real kernel delegates to
 ATen; its fake kernel validates metadata with a single native fake step and
 restores the symbolic sequence dimension. The adapter maps that operator back
 to the existing ATen recurrent emitters. There is no new NNEF operator,
@@ -82,11 +85,10 @@ both runtime and stored states. Eight JIT regression configurations cover
 RNN/ReLU, RNN/tanh, GRU and LSTM with distinct bidirectional states against both
 Tract versions; those cases also pass on legacy PyTorch 1.13.
 
-Bounded DeepSpeech replay now passes at lengths 2, 7 and 101. Its original
-unbounded-axis test still fails capture: PyTorch 2.6 generates a slicing guard
-excluding the int64 maximum. This request is not silently narrowed. Use the
-explicit bounded `export_dynamic_shapes` contract for the measured support.
-The original 140-case whole-model table therefore remains unchanged.
+DeepSpeech replay passes at lengths 2, 7 and 101 with both explicit bounds
+and the original unbounded-axis request. Scoped normalization of full Python
+slices avoids an unnecessary int64-sentinel guard without adding an upper
+bound. Other slicing, mutation and view aliasing semantics remain in ATen.
 
 The preservation bridge covers dense `nn.RNN`, `nn.GRU` and `nn.LSTM` calls.
 Packed sequences and training dropout remain unsupported by this bridge;
@@ -95,6 +97,49 @@ It does not replace native recurrent lowering or establish pulsing semantics.
 PyTorch's [upstream ONNX capture strategy](https://github.com/pytorch/pytorch/blob/main/torch/onnx/_internal/exporter/_capture_strategies.py)
 also treats dynamic recurrent decomposition specially, using loop-based
 LSTM/GRU decompositions; t2n retains its already-supported recurrent operators.
+
+## Capture retries and Conformer replay
+
+Non-strict capture remains the first attempt. On a shape-constraint violation
+or data-dependent integer guard, t2n retries `torch.export` with `strict=True`
+and the original shape contract. This fixes the negative-slice contiguity guard
+at `S=3` and captures Conformer's original `int(max(lengths).item())` code.
+There is no JIT fallback, global PyTorch patch, or automatic narrowing of bounds.
+A model whose actual Python branch requires narrower bounds still fails.
+ATen's optional slice bounds are normalized to the shared emitter's sentinels,
+including the `None` bounds emitted by newer PyTorch versions.
+Naming wrappers are temporarily removed from weights for capture and restored;
+stored parameter representations are rebound before shared lowering.
+
+On PyTorch 2.6 and 2.11, Conformer replay compares the original torchaudio
+model with the NNEF artifact:
+fixed batch two, feature width eight, two layers, time lengths 10, 2, 7 and 17,
+and changed per-example valid lengths. Export uses `2 <= T <= 32`. Both
+frontends also replay changed padding lengths at fixed `T=10`. The dynamic JIT
+case is explicitly skipped because its original mask extent is frozen; this
+is not counted as JIT dynamic support.
+
+The shared SDPA emitter expands a singleton mask query axis using runtime
+query/mask sizes instead of the capture-time query length. A separate attention
+replay regression exercises this through both frontends.
+
+Conformer requires `max(lengths) == input.shape[1]`. Strict capture may replace
+the scalar's symbolic metadata with that shape symbol, making the equality's
+metadata appear true. The adapter retains the original FX value dependencies
+and serializes the equality and bounds as host checks. Only after retaining an
+explicit equality may lowering reuse the input size in place of that scalar.
+This avoids data-dependent range construction while keeping validation sound.
+
+Artifacts with tensor-value checks use contract version 2; shape-only contracts
+remain version 1. **Call `validate_export_inputs` before execution, including
+for static-shape artifacts with tensor-value constraints.** It checks PyTorch
+tensors and NumPy arrays without executing the model; value checks read the
+relevant input data. Invalid length values are tested on both input formats.
+Unknown data-dependent assertion expressions fail export rather than being
+dropped. The supported host expressions are deliberately limited to input
+sizes, scalar extraction, global maximum, integer arithmetic and comparisons.
+Shape-derived tensor/scalar calculations keep their existing shape-only path;
+reading an input size does not count as reading its tensor values.
 
 ## Direct PyTorch capture probes
 
@@ -145,9 +190,9 @@ batch sizes, or streaming/pulsing equivalence. PyTorch 2.6's original capture
 gaps remain visible in its separate whole-model job; no minimum supported
 PyTorch version changes.
 
-Next: isolate the remaining slicing guards. Conformer needs padding-mask
-construction that does not convert an input-derived length to a specialized
-Python integer. Do not silently specialize a requested stream axis.
+Next: qualify the remaining broad dynamic-shape requests and streaming/pulsing
+behavior. The capture and replay results above do not establish whole-model
+parity for all input contracts.
 
 ## Coverage and reproduction
 

@@ -294,7 +294,9 @@ def export_model_to_nnef(
         frontend: Frontend or str (default: Frontend.JIT)
             Use Frontend.TORCH_EXPORT for the experimental capture adapter
             (PyTorch >= 2.6). It shares the existing IR and lowering, rejects
-            unsupported capture, and never falls back to JIT.
+            unsupported capture, and never falls back to JIT. Validate the
+            saved input contract before runtime execution, including tensor
+            value constraints on models with static input shapes.
 
         export_dynamic_shapes: optional tuple
             torch.export dynamic shape specifications for flattened inputs.
@@ -623,7 +625,10 @@ def _build_nnef_graph_and_fragments(
     if ir_graph is not None:
         ir_graph.shape_contract.apply(nnef_graph, active_custom_extensions)
         nnef_graph.export_contract = ir_graph.shape_contract.manifest()
-        if ir_graph.shape_contract.axes:
+        if (
+            ir_graph.shape_contract.axes
+            or ir_graph.shape_contract.data_conditions
+        ):
             LOGGER.warning(
                 "Experimental torch_export: call validate_export_inputs "
                 "before execution; tract_assert is not a runtime guard. "

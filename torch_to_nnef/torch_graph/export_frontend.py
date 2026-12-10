@@ -15,11 +15,18 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.tensor import OpaqueTensorRef
+from torch_to_nnef.torch_graph.export_capture import (
+    SkipFullSlices,
+    capture_program,
+)
 from torch_to_nnef.torch_graph.export_shapes import (
     ExportShapeContract,
     export_shape_spec,
 )
-from torch_to_nnef.torch_graph.export_weights import fake_model_weights
+from torch_to_nnef.torch_graph.export_weights import (
+    fake_model_weights,
+    plain_named_weights,
+)
 from torch_to_nnef.torch_graph.ir_data import (
     FixedTensorList,
     PythonConstant,
@@ -185,6 +192,9 @@ class ExportIRBuilder:
     def call(self, node):
         # Dispatch mirrors FX/ATen node categories.
         # pylint: disable=too-many-branches
+        if node in self.graph.shape_contract.scalar_bindings:
+            self._bind_scalar(node)
+            return
         if node.target is operator.getitem:
             source = self.resolve(node.args[0])
             if not isinstance(source, (tuple, list)):
@@ -290,6 +300,27 @@ class ExportIRBuilder:
             )
         )
 
+    def _bind_scalar(self, node):
+        binding = self.graph.shape_contract.scalar_bindings[node]
+        if isinstance(binding, int):
+            self.values[node] = self.constant(binding)
+            return
+        # A host-validated equality ties this scalar to an input axis.
+        # Emit the size query even if FX places it after the item().
+        value = self.output_value(node.name, node.meta["val"])
+        self.values[node] = value
+        self.graph.op_nodes.append(
+            TorchOp(
+                "aten::size",
+                "",
+                [self.resolve(x) for x in binding.args],
+                [value],
+                "",
+                binding.target,
+                None,
+            )
+        )
+
     def _assert_metadata(self, node, raw):
         value = node.args[0].meta["val"]
         for key, actual in (
@@ -319,6 +350,12 @@ class ExportIRBuilder:
                     ("dtype", None),
                 )
             ]
+        elif kind == "aten::slice":
+            # ATen accepts None bounds; shared lowering uses JIT's sentinels.
+            if raw["start"] is None:
+                inputs[2] = self.constant(0)
+            if raw["end"] is None:
+                inputs[3] = self.constant(9223372036854775807)
         elif kind == "aten::sym_size":
             kind = "aten::size"
         elif kind == "aten::convolution":
@@ -440,16 +477,14 @@ def capture_export_ir(
             if opaque
             else nullcontext((args, {}))
         )
+        # pylint: disable-next=confusing-with-statement
         with (
             context as (capture_args, originals),
+            plain_named_weights(wrapper) as named_originals,
             PreserveRNN() if capture_shapes is not None else nullcontext(),
+            SkipFullSlices() if capture_shapes is not None else nullcontext(),
         ):
-            program = torch.export.export(
-                wrapper,
-                tuple(capture_args),
-                strict=False,
-                dynamic_shapes=capture_shapes,
-            )
+            program = capture_program(wrapper, capture_args, capture_shapes)
     except Exception as exc:
         raise T2NErrorNotImplemented(
             f"torch_export capture failed (no JIT fallback): {exc}"
@@ -475,6 +510,7 @@ def capture_export_ir(
     ] = _native_batch_norm_eval
     program = program.run_decompositions(decompositions)
     program.state_dict.update(originals)
+    program.state_dict.update(named_originals)
     contract = ExportShapeContract(program, args, input_names, requested_axes)
     graph = ExportIRBuilder(
         program, args, input_names, output_names, contract
