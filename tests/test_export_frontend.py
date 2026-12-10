@@ -404,3 +404,133 @@ def test_rnn_dynamic_state(
         graph = archive.extractfile("graph.nnef").read().decode()
     assert f"rnn_{nonlinearity}" in graph
     assert "torch_to_nnef_export" not in graph
+
+
+class GatedRecurrent(torch.nn.Module):
+    def __init__(self, kind, layers, bidirectional, bias, batch_first):
+        super().__init__()
+        self.is_lstm = kind == "lstm"
+        cls = torch.nn.LSTM if self.is_lstm else torch.nn.GRU
+        self.recurrent = cls(
+            3,
+            4,
+            num_layers=layers,
+            bidirectional=bidirectional,
+            bias=bias,
+            batch_first=batch_first,
+            dropout=0.3 if layers > 1 else 0,
+        )
+
+    def forward(self, x, h=None, c=None):
+        initial = None if h is None else ((h, c) if self.is_lstm else h)
+        y, state = self.recurrent(x, initial)
+        return (y, *state) if self.is_lstm else (y, state)
+
+
+@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
+@pytest.mark.parametrize("kind", ["gru", "lstm"])
+@pytest.mark.parametrize("batch_first", [False, True])
+@pytest.mark.parametrize("explicit_state", [False, True])
+@pytest.mark.parametrize(
+    "layers,bidirectional,bias",
+    [(1, False, True), (1, True, False), (2, False, False), (2, True, True)],
+)
+def test_gated_recurrent_dynamic_state(
+    tmp_path,
+    frontend,
+    kind,
+    batch_first,
+    explicit_state,
+    layers,
+    bidirectional,
+    bias,
+):
+    import tarfile
+
+    model = GatedRecurrent(
+        kind, layers, bidirectional, bias, batch_first
+    ).eval()
+    count = (2 if kind == "lstm" else 1) if explicit_state else 0
+    directions = 2 if bidirectional else 1
+    cases = [
+        (torch.randn((batch, time, 3) if batch_first else (time, batch, 3)),)
+        + tuple(
+            torch.randn(layers * directions, batch, 4) for _ in range(count)
+        )
+        for time, batch in ((5, 2), (1, 3), (9, 1))
+    ]
+    time = torch.export.Dim("time", min=1, max=20)
+    batch = torch.export.Dim("batch", min=1, max=4)
+    shape = {0: batch, 1: time} if batch_first else {0: time, 1: batch}
+    axes = {"input_0": {0: "B", 1: "T"} if batch_first else {0: "T", 1: "B"}}
+    axes.update({f"input_{i + 1}": {1: "B"} for i in range(count)})
+    path = run_cases(
+        tmp_path,
+        model,
+        cases,
+        frontend=frontend,
+        shapes=(shape, *({1: batch} for _ in range(count)))
+        if frontend == Frontend.TORCH_EXPORT
+        else None,
+        axes=axes if frontend == Frontend.JIT else None,
+    )
+    with tarfile.open(path) as archive:
+        graph = archive.extractfile("graph.nnef").read().decode()
+    assert f"{kind}(" in graph
+    assert "torch_to_nnef_export" not in graph
+
+
+@pytest.mark.parametrize("kind", ["rnn_relu", "rnn_tanh", "gru", "lstm"])
+@pytest.mark.parametrize("batch_first", [False, True])
+def test_recurrent_capture_metadata(kind, batch_first):
+    from torch_to_nnef.torch_graph import export_rnn  # noqa: F401
+
+    cls = {"gru": torch.nn.GRU, "lstm": torch.nn.LSTM}.get(kind, torch.nn.RNN)
+    kwargs = (
+        {"nonlinearity": kind.removeprefix("rnn_")}
+        if cls is torch.nn.RNN
+        else {}
+    )
+    model = cls(
+        3,
+        4,
+        num_layers=2,
+        bidirectional=True,
+        batch_first=batch_first,
+        **kwargs,
+    ).eval()
+    sequence = torch.randn((2, 5, 3) if batch_first else (5, 2, 3))
+    state = torch.randn(4, 2, 4)
+    hx = [state, torch.randn_like(state)] if kind == "lstm" else state
+    torch.library.opcheck(
+        getattr(torch.ops.torch_to_nnef_export, kind).default,
+        (
+            sequence,
+            hx,
+            list(model._flat_weights),
+            True,
+            2,
+            0.0,
+            False,
+            True,
+            batch_first,
+        ),
+        test_utils=("test_schema", "test_faketensor"),
+    )
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_projected_lstm_capture_rejected(tmp_path, bias):
+    from torch_to_nnef.exceptions import T2NErrorNotImplemented
+
+    with pytest.raises(
+        T2NErrorNotImplemented, match="LSTM projection is not supported"
+    ):
+        export_model_to_nnef(
+            torch.nn.LSTM(3, 4, proj_size=2, bias=bias).eval(),
+            (torch.randn(5, 2, 3),),
+            tmp_path / "projected.nnef.tgz",
+            TractNNEF.latest(),
+            frontend=Frontend.TORCH_EXPORT,
+            export_dynamic_shapes=({0: torch.export.Dim("T", min=1, max=20)},),
+        )

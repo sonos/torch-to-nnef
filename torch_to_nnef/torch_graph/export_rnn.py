@@ -13,6 +13,46 @@ from torch.overrides import TorchFunctionMode
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 
 
+def _fake_recurrent(
+    aten_op,
+    sequence,
+    hx,
+    params,
+    has_biases,
+    num_layers,
+    dropout,
+    train,
+    bidirectional,
+    batch_first,
+):
+    if sequence.ndim != 3:
+        raise T2NErrorNotImplemented("export RNN expects dense rank-3 sequence")
+    if train and dropout:
+        raise T2NErrorNotImplemented(
+            "export RNN does not support training dropout"
+        )
+    time_axis = 1 if batch_first else 0
+    torch._check(sequence.shape[time_axis] > 0)
+    # Let native fake execution validate parameters/state and infer dtype
+    # using a single step. Only time is replaced; no tensor data is read.
+    one_step_shape = list(sequence.shape)
+    one_step_shape[time_axis] = 1
+    output, *states = aten_op(
+        sequence.new_empty(one_step_shape),
+        hx,
+        params,
+        has_biases,
+        num_layers,
+        dropout,
+        train,
+        bidirectional,
+        batch_first,
+    )
+    shape = list(output.shape)
+    shape[time_axis] = sequence.shape[time_axis]
+    return (output.new_empty(shape), *states)
+
+
 def _register_rnn(name):
     aten_op = getattr(torch.ops.aten, name).input
 
@@ -40,8 +80,24 @@ def _register_rnn(name):
             batch_first,
         )
 
-    @capture_op.register_fake
-    def fake(
+    capture_op.register_fake(lambda *args: _fake_recurrent(aten_op, *args))
+
+    return capture_op
+
+
+@torch.library.custom_op("torch_to_nnef_export::lstm", mutates_args=())
+def _capture_lstm(
+    sequence: torch.Tensor,
+    hx: List[torch.Tensor],
+    params: List[torch.Tensor],
+    has_biases: bool,
+    num_layers: int,
+    dropout: float,
+    train: bool,
+    bidirectional: bool,
+    batch_first: bool,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return torch.ops.aten.lstm.input(
         sequence,
         hx,
         params,
@@ -51,40 +107,45 @@ def _register_rnn(name):
         train,
         bidirectional,
         batch_first,
-    ):
-        if sequence.ndim != 3:
-            raise T2NErrorNotImplemented(
-                "export RNN expects dense rank-3 sequence"
-            )
-        if train and dropout:
-            raise T2NErrorNotImplemented(
-                "export RNN does not support training dropout"
-            )
-        time_axis = 1 if batch_first else 0
-        torch._check(sequence.shape[time_axis] > 0)
-        # Let native fake execution validate parameters/state and infer dtype
-        # using a single step. Only time is replaced; no tensor data is read.
-        one_step_shape = list(sequence.shape)
-        one_step_shape[time_axis] = 1
-        output, state = aten_op(
-            sequence.new_empty(one_step_shape),
-            hx,
-            params,
-            has_biases,
-            num_layers,
-            dropout,
-            train,
-            bidirectional,
-            batch_first,
-        )
-        shape = list(output.shape)
-        shape[time_axis] = sequence.shape[time_axis]
-        return output.new_empty(shape), state
+    )
 
-    return capture_op
+
+@_capture_lstm.register_fake
+def _fake_lstm(
+    sequence,
+    hx,
+    params,
+    has_biases,
+    num_layers,
+    dropout,
+    train,
+    bidirectional,
+    batch_first,
+):
+    expected_params = (
+        num_layers * (2 if bidirectional else 1) * (4 if has_biases else 2)
+    )
+    if len(params) != expected_params:
+        raise T2NErrorNotImplemented(
+            "torch_export LSTM projection is not supported"
+        )
+    return _fake_recurrent(
+        torch.ops.aten.lstm.input,
+        sequence,
+        hx,
+        params,
+        has_biases,
+        num_layers,
+        dropout,
+        train,
+        bidirectional,
+        batch_first,
+    )
 
 
 _CAPTURE_OPS = {
+    torch._VF.gru: _register_rnn("gru"),
+    torch._VF.lstm: _capture_lstm,
     torch._VF.rnn_relu: _register_rnn("rnn_relu"),
     torch._VF.rnn_tanh: _register_rnn("rnn_tanh"),
 }

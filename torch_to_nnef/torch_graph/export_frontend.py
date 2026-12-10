@@ -246,6 +246,8 @@ class ExportIRBuilder:
             raise T2NErrorNotImplemented(f"torch_export target {node.target}")
         kind = schema.name
         kind = {
+            "torch_to_nnef_export::gru": "aten::gru",
+            "torch_to_nnef_export::lstm": "aten::lstm",
             "torch_to_nnef_export::rnn_relu": "aten::rnn_relu",
             "torch_to_nnef_export::rnn_tanh": "aten::rnn_tanh",
             "aten::_unsafe_view": "aten::view",

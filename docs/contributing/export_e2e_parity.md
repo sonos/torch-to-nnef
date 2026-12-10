@@ -52,20 +52,29 @@ capture is not a substitute for testing the behavior JIT already supports.
 
 ## Dense RNN capture and state replay
 
-Dynamic `nn.RNN` calls (ReLU and tanh) are preserved during capture rather than
-unrolled over the example sequence. A scoped `TorchFunctionMode` routes the
+Dynamic `nn.RNN` (ReLU and tanh), `nn.GRU` and `nn.LSTM` calls are preserved
+during capture rather than unrolled over the example sequence. A scoped
+`TorchFunctionMode` routes the
 dense call through a private capture operator. Its real kernel delegates to
 ATen; its fake kernel validates metadata with a single native fake step and
 restores the symbolic sequence dimension. The adapter maps that operator back
-to the existing `aten::rnn_relu`/`aten::rnn_tanh` emitter. There is no new NNEF
-operator, runtime dependency, or JIT fallback.
+to the existing ATen recurrent emitters. There is no new NNEF operator,
+runtime dependency, or JIT fallback.
 
 This works on PyTorch 2.6 and 2.11. The core frontend suite compares both JIT
 and export with eager PyTorch across ReLU/tanh, batch-first/time-first layouts,
 one-layer forward and two-layer bidirectional configurations, bias on/off,
 and nonzero input states. Runtime `(time,batch)` pairs change from `(5,2)` to
 `(1,3)` and `(9,1)`. Both sequence and final hidden-state outputs are checked.
-All 16 frontend configurations pass against Tract 0.23.11.
+All 16 vanilla RNN frontend configurations pass against Tract 0.23.11.
+
+Another 64 GRU/LSTM configurations pass on both PyTorch versions against
+Tract 0.23.11. These cover both frontends and layouts, default and nonzero
+initial states, one/two layers, both directions, and bias on/off. Each artifact
+replays the same three time/batch pairs, comparing sequence, hidden-state and
+LSTM cell-state outputs with eager execution. Metadata checks cover all four
+recurrent kinds and both layouts; projected LSTM capture is explicitly rejected
+because the shared emitter does not support projection parameters.
 
 The tests also exposed shared state indexing that ignored the reverse
 direction. Initial state slabs now use `layer * directions + direction` for
@@ -79,8 +88,9 @@ excluding the int64 maximum. This request is not silently narrowed. Use the
 explicit bounded `export_dynamic_shapes` contract for the measured support.
 The original 140-case whole-model table therefore remains unchanged.
 
-The preservation bridge covers dense `nn.RNN` calls. Packed sequences,
-training dropout, and dynamic GRU/LSTM capture need separate qualification.
+The preservation bridge covers dense `nn.RNN`, `nn.GRU` and `nn.LSTM` calls.
+Packed sequences and training dropout remain unsupported by this bridge;
+projected LSTMs need shared emitter support before capture can be enabled.
 It does not replace native recurrent lowering or establish pulsing semantics.
 PyTorch's [upstream ONNX capture strategy](https://github.com/pytorch/pytorch/blob/main/torch/onnx/_internal/exporter/_capture_strategies.py)
 also treats dynamic recurrent decomposition specially, using loop-based
@@ -135,10 +145,9 @@ batch sizes, or streaming/pulsing equivalence. PyTorch 2.6's original capture
 gaps remain visible in its separate whole-model job; no minimum supported
 PyTorch version changes.
 
-Next: isolate the remaining slicing guards and qualify dynamic GRU/LSTM
-capture. Conformer needs padding-mask construction that does not convert an input-derived length
-to a specialized Python integer. Do not silently specialize a requested stream
-axis.
+Next: isolate the remaining slicing guards. Conformer needs padding-mask
+construction that does not convert an input-derived length to a specialized
+Python integer. Do not silently specialize a requested stream axis.
 
 ## Coverage and reproduction
 
