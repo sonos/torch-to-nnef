@@ -299,8 +299,10 @@ CI runs the additional `zoo_export_py313` job alongside the existing JIT zoo
 jobs, using the same dependency pins as `zoo_py313`. It runs through failures
 and uploads `e2e-export-results.xml` as the `e2e-export-results` artifact.
 
-This first pass compares the capture example end to end. It does not establish
-multi-size or recurrent-state replay for every zoo model. Optional model
+The model-zoo cases compare the capture example end to end. Dynamic replay
+tests also execute artifacts at different sequence/cache lengths and exercise
+all naming schemes. They do not establish multi-size or recurrent-state replay
+for every zoo model. Optional model
 families are only measured when their dependencies are installed; collection
 messages identify omitted families. Explicit shape/state replay remains covered
 by focused frontend tests and should be expanded model by model.

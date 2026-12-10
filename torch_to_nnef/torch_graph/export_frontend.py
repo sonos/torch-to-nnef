@@ -134,7 +134,9 @@ class ExportIRBuilder:
             )
             if isinstance(value, torch.SymBool):
                 dtype = torch.bool
-            return self.add(TensorVariable(name, None, [1], dtype))
+            # Symbolic Python numbers are scalars, not length-one vectors.
+            # This must match size/select lowering's squeezed NNEF value.
+            return self.add(TensorVariable(name, None, [], dtype))
         return self.constant(value)
 
     def placeholder(self, node, spec, user_index):
@@ -245,6 +247,9 @@ class ExportIRBuilder:
         kind = schema.name
         kind = {
             "aten::_unsafe_view": "aten::view",
+            # Both extract a single tensor element as a scalar. Keep its
+            # runtime value through the shared scalar/tensor IR alias.
+            "aten::item": "aten::ScalarImplicit",
             "aten::_conj_physical": "aten::conj_physical",
         }.get(kind, kind)
         raw = {}
@@ -463,6 +468,11 @@ def capture_export_ir(
     graph = ExportIRBuilder(
         program, args, input_names, output_names, contract
     ).build()
+    # Shape contracts key input axes by their public names. Match the JIT
+    # frontend's protection before renaming intermediate values, otherwise
+    # e.g. input_1 becomes input_2 and its size queries appear static.
+    graph.data_nodes.protect_item_names(input_names)
+    graph.data_nodes.protect_item_names(output_names)
     apply_nnef_variable_naming_scheme(graph, naming_scheme)
     return graph
 

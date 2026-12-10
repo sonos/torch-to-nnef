@@ -322,3 +322,16 @@ def test_offloaded_linear(tmp_path, monkeypatch):
         tmp_path / "out.npz",
         check_tolerance=target.check_io_tolerance,
     )
+
+
+class ScalarItemArithmetic(torch.nn.Module):
+    def forward(self, x):
+        return x * x[0].item()
+
+
+def test_item_preserves_runtime_value(tmp_path):
+    run_cases(
+        tmp_path,
+        ScalarItemArithmetic(),
+        [(torch.tensor([2.0, 3.0]),), (torch.tensor([-4.0, 5.0]),)],
+    )
