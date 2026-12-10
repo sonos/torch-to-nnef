@@ -439,6 +439,27 @@ commands = [
     ],
 ]
 
+# Qualify dynamic audio on a newer capture engine without changing the
+# PyTorch 2.6 whole-model baseline.
+[tool.tox.env.audio_export_py314]
+basepython = ["python3.14"]
+deps = [
+    "torch==2.11.*",
+    "torchaudio==2.11.0",
+    "librosa==0.11.0",
+]
+commands = [
+    [
+        "pytest",
+        "--e2e-frontend=both",
+        "--junitxml=e2e-export-results.xml",
+        "-k",
+        "audio_replay",
+        "tests/test_fft.py",
+        "tests/test_mod.py",
+    ],
+]
+
 [tool.tox.env.zoo_torch_2_2]
 basepython = ["python3.12"]
 deps = [

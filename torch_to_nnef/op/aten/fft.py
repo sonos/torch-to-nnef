@@ -1158,6 +1158,7 @@ def _istft_emit_finalize(
     n_fft,
     audio_len_raw,
     batch_size,
+    dynamic_axes,
 ):
     """Apply the optional center crop and squeeze the synthetic axes.
 
@@ -1195,9 +1196,14 @@ def _istft_emit_finalize(
             "end": [crop + final_len],
             "stride": [1],
         }
+        slice_op = "slice"
+        if dynamic_axes:
+            # Crop relative to the runtime end, never the captured length.
+            slice_op = "dyn_slice"
+            slice_attrs = {"axis": 1, "begin": crop, "end": -crop, "stride": 1}
         if do_final_squeeze:
             cropped = _emit(
-                "slice",
+                slice_op,
                 inputs=channel_squeezed,
                 attrs=slice_attrs,
                 suffix="_istft_cropped",
@@ -1208,7 +1214,7 @@ def _istft_emit_finalize(
                 g,
                 node,
                 name_to_tensor,
-                "slice",
+                slice_op,
                 inputs=channel_squeezed,
                 attrs=slice_attrs,
             )
@@ -1407,5 +1413,8 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
         n_fft=n_fft,
         audio_len_raw=audio_len_raw,
         batch_size=ola_batch_size,
+        dynamic_axes=inference_target.has_dynamic_axes,
     )
+    if center and inference_target.has_dynamic_axes:
+        return ["tract_core", "dyn_slice", "within_bound_index"]
     return ["tract_core"]

@@ -47,7 +47,7 @@ jobs:
             python-version {3.10}, tox-env {"torch_1_13"}
             python-version {3.12}, tox-env {"torch_2_2", "zoo_torch_2_2"}
             python-version {3.13}, tox-env {"py313", "zoo_py313", "zoo_export_py313", "proptest", "proptest_export", "format_check", "static_check", "silero_vad_demo"}
-            python-version {3.14}, tox-env {"py314", "zoo_py314"}
+            python-version {3.14}, tox-env {"py314", "zoo_py314", "audio_export_py314"}
 
     outputs:
       matrix: ${{ steps.create_matrix.outputs.matrix }}
@@ -100,9 +100,9 @@ jobs:
         run: tox run -e ${{ matrix.tox-env }}
 
       - name: Upload export end-to-end results
-        if: always() && contains(matrix.tox-env, 'zoo_export')
+        if: always() && (contains(matrix.tox-env, 'zoo_export') || contains(matrix.tox-env, 'audio_export'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-export-results
+          name: e2e-export-results-${{ matrix.python-version }}
           path: e2e-export-results.xml
           if-no-files-found: warn

@@ -66,16 +66,43 @@ This is not a claim about a newer torchaudio release.
 | Dynamic sqrt-Hann ISTFT | Unsupported `aten._fft_r2c.default` | Capture and replay pass at 64, 80, 128 |
 | FilterbankFeatures | `view_as_real` rejects non-complex fake value | Capture and replay pass at 320, 16000, 20000 with `257 <= S <= 32000` |
 
-Audio replay here compares the ExportedProgram with eager PyTorch, not NNEF or
-Tract. The newer-PyTorch Filterbank probe keeps batch size fixed at one and
-constrains the signal length to accommodate reflection padding. It does not
-establish dynamic-batch parity. No minimum-version policy changes follow from
-this probe alone.
+The direct probes compare ExportedProgram with eager PyTorch. The newer-PyTorch
+Filterbank probe keeps batch size fixed at one and constrains signal length to
+accommodate reflection padding. It does not establish dynamic-batch parity.
 
-Next: qualify the newer-PyTorch audio graphs through shared NNEF lowering, then
-isolate dynamic RNN capture and the negative-slice boundary. Conformer needs a
-padding-mask implementation that does not convert an input-derived length to a
-specialized Python integer. Do not silently specialize a requested stream axis.
+## Newer-PyTorch audio through NNEF and Tract
+
+The dedicated `audio_export_py314` CI job uses Python 3.14, PyTorch/torchaudio
+2.11 and librosa 0.11. It runs both frontends against Tract 0.23.11 and 0.22.1,
+exporting once and comparing runtime outputs with eager PyTorch at new lengths.
+All 16 local replay configurations pass under these contracts:
+
+- **ISTFT:** sqrt-Hann window, FFT size 8, hop 4, centered input and no explicit
+  output length. Export uses `S = 4*hops`, `2 <= hops <= 128`. Capture length is
+  64; replay lengths are 8, 80 and 128. Tests cover unbatched input and fixed
+  batch sizes one and two. PyTorch 2.11 rejects the broader bounded contract
+  with a symbolic remainder guard; 2.14.1 accepted it in the direct probe.
+- **FilterbankFeatures:** fixed batch one, no dither or output padding,
+  `257 <= S <= 32000`. Capture length is 16000; replay covers 257, 320 and
+  20000 samples, including zero valid samples and a partially padded signal.
+  The signal-length input remains a runtime tensor.
+
+Two shared lowering fixes make this work. Centered ISTFT crops relative to the
+runtime end instead of the captured length; the original bug also affected
+JIT replay. Integer select branches explicitly cast to i64 because Tract can
+infer TDim from integer arithmetic even when the IR metadata says i64. Without
+that conversion, Filterbank fails to load with an I64/TDim branch mismatch.
+
+These are full NNEF/Tract numerical comparisons, not only capture success.
+They do not establish arbitrary windows, arbitrary signal lengths, dynamic
+batch sizes, or streaming/pulsing equivalence. PyTorch 2.6's original capture
+gaps remain visible in its separate whole-model job; no minimum supported
+PyTorch version changes.
+
+Next: isolate dynamic RNN capture and the negative-slice boundary. Conformer
+needs padding-mask construction that does not convert an input-derived length
+to a specialized Python integer. Do not silently specialize a requested stream
+axis.
 
 ## Coverage and reproduction
 

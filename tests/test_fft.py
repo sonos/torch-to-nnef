@@ -576,3 +576,32 @@ def test_complex_and_fft_export(
         inference_target=deepcopy(inference_target),
         frontend=e2e_frontend,
     )
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("batch_size", [None, 1, 2])
+def test_audio_replay_istft(e2e_frontend, inference_target, batch_size):
+    from torch_to_nnef import Frontend
+
+    export = e2e_frontend == Frontend.TORCH_EXPORT
+    axis = 0 if batch_size is None else 1
+    leading = () if batch_size is None else (batch_size,)
+    shapes = (
+        ({axis: 4 * torch.export.Dim("hops", min=2, max=128)},)
+        if export
+        else None
+    )
+    target = deepcopy(inference_target)
+    if not export:
+        target = target.with_dynamic_axes({"input_0": {axis: "S"}})
+    check_model_io_test(
+        MyISTFT(window_name="sqrt_hann"),
+        (torch.randn(*leading, 64),),
+        target,
+        frontend=e2e_frontend,
+        export_dynamic_shapes=shapes,
+        custom_extensions=(
+            None if export else ["tract_assert S >= 8", "tract_assert S <= 512"]
+        ),
+        replay_inputs=[(torch.randn(*leading, n),) for n in (8, 80, 128)],
+    )
