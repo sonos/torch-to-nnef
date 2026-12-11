@@ -263,11 +263,14 @@ class ExportIRBuilder:
             raise T2NErrorNotImplemented(f"torch_export target {node.target}")
         kind = schema.name
         kind = {
+            "torch_to_nnef_export::bincount": "aten::bincount",
+            "torch_to_nnef_export::quantile": "aten::quantile",
             "torch_to_nnef_export::gru": "aten::gru",
             "torch_to_nnef_export::lstm": "aten::lstm",
             "torch_to_nnef_export::rnn_relu": "aten::rnn_relu",
             "torch_to_nnef_export::rnn_tanh": "aten::rnn_tanh",
             "aten::_unsafe_view": "aten::view",
+            "aten::lift_fresh_copy": "aten::clone",
             # Both extract a single tensor element as a scalar. Keep its
             # runtime value through the shared scalar/tensor IR alias.
             "aten::item": "aten::ScalarImplicit",
@@ -483,6 +486,11 @@ def capture_export_ir(
             capture_view,
         )
 
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.torch_graph.export_statistics import (
+            PreserveStatistics,
+        )
+
         wrapper = _CaptureWrapper(capture_view(model))
         opaque = any(isinstance(p, OpaqueTensorRef) for p in model.parameters())
         context = (
@@ -495,6 +503,7 @@ def capture_export_ir(
             context as (capture_args, originals),
             plain_named_weights(wrapper) as named_originals,
             PreserveNativeQuantization(),
+            PreserveStatistics(),
             PreserveRNN() if capture_shapes is not None else nullcontext(),
             SkipFullSlices() if capture_shapes is not None else nullcontext(),
         ):

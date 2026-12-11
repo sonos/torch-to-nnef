@@ -569,6 +569,27 @@ commands = [
     ],
 ]
 
+# Minimum-version full sweeps remain separate. This paired newer-version
+# lane qualifies capture-sensitive statistics, spectral ops and export gains.
+[tool.tox.env.proptest_frontend_parity]
+basepython = ["python3.14"]
+deps = [
+    "--index-url=https://download.pytorch.org/whl/cpu",
+    "--extra-index-url=https://pypi.org/simple",
+    "torch==2.11.*",
+]
+set_env = { T2N_HYP_PROFILE = "ci", T2N_PROPTEST_THREADS = "1", OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1" }
+commands = [
+    [
+        "pytest",
+        "--proptest-frontend=both",
+        "--junitxml=frontend-parity-results.xml",
+        "-k",
+        "quantile or bincount or stft or fft_rfftn or fft_irfftn or multi_margin_loss or set_ or native_layer_norm or native_group_norm",
+        "tests/test_primitive_proptest.py",
+    ],
+]
+
 [tool.tox.env.proptest_nightly]
 basepython = ["python3.13"]
 deps = ["--index-url=https://download.pytorch.org/whl/cpu", "torch==2.6.*"]

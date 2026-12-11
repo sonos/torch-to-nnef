@@ -11,19 +11,24 @@ import tarfile
 from functools import reduce
 from pathlib import Path
 
+import numpy as np
+
 from torch_to_nnef.exceptions import T2NErrorInvalidArgument
 
 CONTRACT_FILE = "export_contract.json"
 
 
 def _evaluate(expr, symbols, inputs=None):
-    if isinstance(expr, (int, bool)):
+    if isinstance(expr, (int, float, bool)):
         return expr
     if isinstance(expr, str):
         return symbols[expr]
+    if expr[0] == "literal":
+        return np.asarray(expr[1], dtype=expr[2])
     if expr[0] == "input":
         return inputs[expr[1]]
     operations = {
+        "all": lambda x: x.all(),
         "item": lambda x: x.item(),
         "max": lambda x: x.max(),
         "dim": lambda x, axis: int(x.shape[axis]),

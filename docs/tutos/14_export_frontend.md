@@ -68,6 +68,11 @@ and batch sizes, and exact int8 archive payloads. Residual arithmetic between
 branches with different qparams uses float activations before one output
 quantization; weights remain integer. Input quantization explicitly rounds to
 nearest-even before adding the zero point, matching PyTorch at half-step inputs.
+Quantile and weighted bincount also use native capture references with correct
+fake metadata on PyTorch 2.6 and newer. Runtime quantiles and weights are not
+frozen. Host validation checks quantile ranges and nonnegative bincount indices;
+weighted empty bincount remains unsupported because its native output dtype
+changes.
 
 The original whole-model matrix on PyTorch 2.6 passes 140/140 JIT configurations
 and 120/140 export configurations. The remaining cases include:

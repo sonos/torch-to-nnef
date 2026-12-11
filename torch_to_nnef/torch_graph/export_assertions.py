@@ -37,8 +37,8 @@ def _data_dependent(value, inputs):
     )
 
 
-def _host_expression(value, inputs):
-    if isinstance(value, (int, bool)):
+def _host_expression(value, inputs, constants=None):
+    if isinstance(value, (int, float, bool)):
         return value
     if not isinstance(value, torch.fx.Node):
         raise T2NErrorNotImplemented(
@@ -46,7 +46,22 @@ def _host_expression(value, inputs):
         )
     if value in inputs:
         return ["input", inputs[value]]
+    if constants and value in constants:
+        tensor = constants[value].detach().cpu()
+        return [
+            "literal",
+            tensor.tolist(),
+            str(tensor.dtype).removeprefix("torch."),
+        ]
     name = str(value.target)
+    if name in (
+        "aten.lift_fresh_copy.default",
+        "aten.detach.default",
+        "aten.clone.default",
+        "aten.alias.default",
+    ):
+        return _host_expression(value.args[0], inputs, constants)
+
     if value.target in _OPERATORS:
         op = _OPERATORS[value.target]
     elif name in _SCALARS:
@@ -59,7 +74,10 @@ def _host_expression(value, inputs):
         raise T2NErrorNotImplemented(
             f"Cannot validate data-dependent export assertion: {value.target}"
         )
-    return [op, *[_host_expression(arg, inputs) for arg in value.args]]
+    return [
+        op,
+        *[_host_expression(arg, inputs, constants) for arg in value.args],
+    ]
 
 
 def _input_extent(value, inputs):
@@ -78,7 +96,34 @@ def data_assertions(program, inputs):
     """
     conditions = []
     bindings = {}
+    placeholders = [
+        node for node in program.graph.nodes if node.op == "placeholder"
+    ]
+    constants = {}
+    for node, spec in zip(
+        placeholders, program.graph_signature.input_specs, strict=True
+    ):
+        if spec.kind.name in ("PARAMETER", "BUFFER", "CONSTANT_TENSOR"):
+            source = (
+                program.state_dict
+                if spec.target in program.state_dict
+                else program.constants
+            )
+            constants[node] = source[spec.target]
     for node in program.graph.nodes:
+        if str(node.target) in (
+            "torch_to_nnef_export.quantile.default",
+            "torch_to_nnef_export.bincount.default",
+        ):
+            quantile = (
+                str(node.target) == "torch_to_nnef_export.quantile.default"
+            )
+            value = node.args[1] if quantile else node.args[0]
+            expr = _host_expression(value, inputs, constants)
+            conditions.append(["all", ["ge", expr, 0]])
+            if quantile:
+                conditions.append(["all", ["le", expr, 1]])
+            continue
         if str(node.target) != "aten._assert_scalar.default":
             continue
         condition = node.args[0]

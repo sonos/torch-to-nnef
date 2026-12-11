@@ -552,3 +552,41 @@ The combined quantization suites pass 167 cases on both PyTorch 2.6 and 2.11;
 no numerical tolerances were widened. This qualification concerns float32 to
 quint8 input quantization; it does not assert every native kernel's rounding
 behavior or arbitrary quantized dtypes.
+
+
+## Statistical primitive parity
+
+The paired property audit found that PyTorch 2.11 captures weighted `bincount`
+with incorrect integer output metadata even though native execution returns
+floating weights. It also still rejects `quantile` capture at data-dependent
+`aten.equal`. Both are handled by a scoped capture mode with native reference
+kernels and metadata-only fake rules, normalized back to `aten::bincount` and
+`aten::quantile` before shared lowering. There are no duplicate NNEF emitters.
+
+This works on PyTorch 2.6 and 2.11; the previous minimum-version gap markers are
+removed. Bincount output dtype is established during capture, so downstream
+operations also retain fractional weights. Unweighted empty replay is supported.
+Weighted empty input remains explicitly outside the shared lowering's support:
+PyTorch changes its result dtype there. Quantile supports scalar/vector runtime
+q, Python scalar q, all five interpolation modes, keepdim, changed reduction
+lengths and a changing vector-q length including zero.
+
+Host value constraints preserve quantile's `0 <= q <= 1` requirement (rejecting
+NaN) and bincount's nonnegative-index requirement. Constants and supported value
+expressions are serialized into the existing host contract; expressions the
+validator cannot represent are refused. Call `validate_export_inputs` before
+execution. Requested shape ranges are retained or rejected, never silently
+narrowed. No private capture operator remains in the NNEF artifact.
+
+The focused statistics suite contains 48 replay/metadata/invalid-input cases.
+Together with both static/dynamic property frontends it passes 56 cases on
+PyTorch 2.6. A broader PyTorch 2.11 frontend/contract run passes 284 cases with
+five existing expected failures. A new `proptest_frontend_parity` CI lane runs
+both frontends on PyTorch 2.11 for statistics, spectral operators and the
+previously measured export gains; the full PyTorch 2.6 property jobs remain
+separate. Its JUnit result is uploaded for inspection.
+
+Among the five primitive regressions found by the audit, quantile and bincount
+are now closed by these focused checks. The three dynamic spectral regressions
+remain on PyTorch 2.6; the tested newer-version cases pass. This does not turn
+common unsupported specs or dynamic skips into claims of frontend parity.

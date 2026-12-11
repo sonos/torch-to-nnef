@@ -3,7 +3,6 @@
 from dataclasses import replace
 
 from torch_to_nnef.frontend import Frontend
-from torch_to_nnef.utils import torch_version
 
 from .op_specs import NnefGap, NnefGapStage
 
@@ -57,14 +56,7 @@ def frontend_spec(spec, frontend):
     stage = None
     if spec.name in _EXPORT_NO_EMITTER:
         stage = NnefGapStage.NO_EMITTER
-    elif spec.name in _EXPORT_CAPTURE_GAPS or (
-        torch_version() < "2.7.0"
-        and spec.name
-        in (
-            "quantile",
-            "bincount",
-        )
-    ):
+    elif spec.name in _EXPORT_CAPTURE_GAPS:
         stage = NnefGapStage.EXPORT_ERROR
     if stage is None:
         return spec
