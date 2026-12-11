@@ -509,3 +509,35 @@ quantized-tensor IO or all quantization APIs.
 The 22 newly measured native failures are closed locally. The pre-existing 28
 export-zoo failures belong to the separate dynamic-shape/audio capture limits;
 CI on each pushed commit remains the authority for the full pinned job result.
+
+
+## Calibrated whole-model native quantization
+
+`tests/test_export_quantized_models.py` covers a residual MLP and a small CNN
+through eager PyTorch fusion, `prepare`, representative-data calibration and
+`convert`. Both per-tensor and per-channel weight observers are exercised. The
+CNN includes two quantization regions separated by float pooling; both models
+contain fused layers and residual addition with independently calibrated qparams.
+Each converted model is exported through JIT and `torch_export`, then replayed
+with changed values and batch sizes 3, 2 and 6 on Tract 0.23.11. Every serialized
+weight must retain its exact int8 payload, and original model weights are checked
+again after export. These tests run in the existing core CI jobs.
+
+This qualification found a shared lowering gap: Tract's NNEF binary loader rejects
+inputs with different quantization parameters. The shared arithmetic emitter now
+dequantizes those activations to float, computes the operation, and quantizes once
+to the requested output. It does not requantize branches before addition, which
+could clip values that should cancel. Weight storage remains integer; this path
+does not claim entirely integer activation arithmetic. Focused add/multiply
+regressions exercise cancellation and saturation through both frontends on both
+Tract 0.22.1 and 0.23.11.
+
+The combined whole-model, native bridge and existing quantization suites pass
+119 cases on PyTorch 2.6 and 119 on 2.11. This establishes converted-model parity
+for these configurations, not accuracy of quantization against the float model.
+
+An isolated quantize/dequantize probe still differs at exact half-step inputs:
+with scale 0.25, zero point 127 and input 0.125, PyTorch returns 0 while Tract
+0.23.11 returns 0.25. It reproduces through both frontends on PyTorch 2.11.
+The focused arithmetic tests use on-grid inputs to separate this input-quantizer
+rounding limit from residual arithmetic. No numerical tolerances were widened.

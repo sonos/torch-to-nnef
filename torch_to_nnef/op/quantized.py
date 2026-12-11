@@ -495,51 +495,49 @@ def math_op_binary(
 
     x1_tensor = name_to_tensor[x1_node.export_name]
     x2_tensor = name_to_tensor[x2_node.export_name]
-    if isinstance(inference_target, TractNNEF) and op_type not in [
-        "mul",
-        "add",
-        "div",
-    ]:
-        # assume tract target
-        # Tract is not assuming any alignment to do when applying
-        # mul, add, div ...
-        x1_out_nnef_tensor_ref = _output_tensor_from_s_and_zp(
-            g,
-            name_to_tensor,
-            x1_node,
-            node.inputs[2],
-            node.inputs[3],
-            suffix_output_tensor="_casted_aligned",
-            dtype=TORCH_TO_NUMPY_DTYPE[out_node.dtype],
-        )
-        NOperation(
-            graph=g,
-            type="tract_core_cast",
-            name=f"{x1_node.export_name}_cast_align",
-            inputs=(x1_tensor),
-            outputs=tuple([x1_out_nnef_tensor_ref]),
-        )
-        x1_tensor = x1_out_nnef_tensor_ref
-        if x1_node.export_name == x2_node.export_name:
-            x2_tensor = x1_out_nnef_tensor_ref
-        else:
-            x2_out_nnef_tensor_ref = _output_tensor_from_s_and_zp(
+    if (
+        isinstance(inference_target, TractNNEF)
+        and x1_tensor.quant != x2_tensor.quant
+    ):
+        # Tract's NNEF binary loader requires matching input datum types.
+        # Requantizing either branch before arithmetic can round or saturate
+        # values that would cancel in a residual sum. Dequantize activations,
+        # perform arithmetic, then quantize once to the requested output.
+        float_inputs = []
+        for index, source in enumerate((x1_tensor, x2_tensor)):
+            value = NTensor(
                 g,
-                name_to_tensor,
-                x2_node,
-                node.inputs[2],
-                node.inputs[3],
-                suffix_output_tensor="_casted_aligned",
-                dtype=TORCH_TO_NUMPY_DTYPE[out_node.dtype],
+                name=f"{out_node.export_name}_operand_{index}_float",
+                shape=source.shape,
+                dtype=np.float32,
             )
             NOperation(
                 graph=g,
                 type="tract_core_cast",
-                name=f"{x2_node.export_name}_cast_align",
-                inputs=(x2_tensor),
-                outputs=tuple([x2_out_nnef_tensor_ref]),
+                inputs=(source,),
+                outputs=value,
+                attribs={"to": "f32"},
             )
-            x2_tensor = x2_out_nnef_tensor_ref
+            float_inputs.append(value)
+        result = NTensor(
+            g,
+            name=f"{out_node.export_name}_float",
+            shape=out_nnef_tensor_ref.shape,
+            dtype=np.float32,
+        )
+        NOperation(
+            graph=g,
+            type=op_type,
+            inputs=tuple(float_inputs),
+            outputs=result,
+        )
+        NOperation(
+            graph=g,
+            type="tract_core_cast",
+            inputs=(result,),
+            outputs=out_nnef_tensor_ref,
+        )
+        return
 
     NOperation(
         graph=g,

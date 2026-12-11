@@ -63,6 +63,11 @@ linear weights execute through both frontends on Tract >=0.22.1; per-channel
 convolution requires Tract >=0.23.11. These use output-channel quantization,
 explicit scales and zero points, and retain int8 weights in the archive. Unsupported native families and dynamic
 activation qparams still fail explicitly.
+Calibrated residual MLP/CNN tests also cover fusion, conversion, changed inputs
+and batch sizes, and exact int8 archive payloads. Residual arithmetic between
+branches with different qparams uses float activations before one output
+quantization; weights remain integer. Exact half-step input quantization can
+still differ from PyTorch by one quantization step.
 
 The original whole-model matrix on PyTorch 2.6 passes 140/140 JIT configurations
 and 120/140 export configurations. The remaining cases include:
