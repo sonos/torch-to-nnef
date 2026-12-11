@@ -58,8 +58,10 @@ axes, out-of-range rejection and shared-dimension consistency. Generated replay
 uses the latest supported Tract; fixed regressions cover both runtime versions.
 Compact composition regressions also cover split/transform/concat,
 slice/reshape/reduction and shared split/reshape/expand sizes. They retain strict
-expected failures for PyTorch's singleton-boundary capture guards and Tract's
-loss of split-length identity before a reshape using the original size expression.
+expected failures for PyTorch's singleton-boundary capture guards. Split lengths
+with division-free shape arithmetic retain their identity through downstream
+reshape; split expressions involving division still use runtime integer lengths
+to preserve remainders.
 These tests do not establish support for arbitrary operator combinations.
 
 Additional replay tests cover dynamic reshape/cache inputs, dense RNN/GRU/LSTM state,

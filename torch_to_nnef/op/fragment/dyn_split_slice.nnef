@@ -6,12 +6,16 @@ fragment dyn_split_slice(
     input: tensor<scalar>,
     axis: tensor<scalar>,
     begin: tensor<scalar>,
-    end: tensor<scalar>
+    length: tensor<scalar>
 ) -> (output: tensor<scalar>)
 {
     start_i = tract_core_cast(begin, to="i64");
-    end_i = tract_core_cast(end, to="i64");
-    one = tract_core_cast(1, to="i64");
-    indices = tract_core_range(start=start_i, end=end_i, step=one);
+    # Keep the section length symbolic when safe, but evaluate offsets as
+    # integers so floor-divided split boundaries retain their remainders.
+    count = tract_core_cast(length, to="tdim");
+    zero = tract_core_cast(0, to="tdim");
+    one = tract_core_cast(1, to="tdim");
+    local = tract_core_range(start=zero, end=count, step=one);
+    indices = add(tract_core_cast(local, to="i64"), start_i);
     output = tract_core_gather(input, indices, axis=axis);
 }

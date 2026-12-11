@@ -160,11 +160,6 @@ def test_dynamic_composition_replay(
             T2NErrorNotImplemented,
             "(?s)Constraints violated.*" + guard,
         )
-    elif kind == "shared_split_reshape_expand":
-        error, match = (
-            T2NErrorIOPytorchTractNotISO,
-            (r"(?s)Reshape.*range_.*should be equal to"),
-        )
     else:
         error = None
     if error is not None:
@@ -172,11 +167,7 @@ def test_dynamic_composition_replay(
             pytest.mark.xfail(
                 strict=True,
                 raises=pytest.RaisesExc(error, match=match),
-                reason=(
-                    "PyTorch rejects the explicit boundary domain"
-                    if error is T2NErrorNotImplemented
-                    else "Tract loses split length identity before reshape"
-                ),
+                reason="PyTorch rejects the explicit boundary domain",
             )
         )
     minimum = minimum if boundary else 3

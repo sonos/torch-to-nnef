@@ -86,6 +86,20 @@ def split_with_sizes(g, node, name_to_tensor, **kwargs):
         current_dim_elm_idx += n_elements
 
 
+def _division_free_split_count(tensor):
+    """Only retain symbolic lengths whose arithmetic cannot lose remainders."""
+    if tensor.data is not None:
+        return True
+    op = tensor.producer
+    if op is None:
+        return False
+    if op.type == "tract_core_shape_of":
+        return True
+    return op.type in {"add", "sub", "mul", "neg", "slice", "squeeze"} and all(
+        _division_free_split_count(value) for value in op.inputs
+    )
+
+
 def _runtime_split_count(g, tensor, cache, prefix):
     """Evaluate split arithmetic as integers without changing shape consumers.
 
@@ -149,6 +163,7 @@ def _dynamic_split_with_sizes(
         if not isinstance(size, (PythonConstant, TensorVariable)):
             size = PythonConstant(f"{out_node.export_name}_split_size", size)
         count = get_or_add_tensor_variable_in_nnef(g, size, name_to_tensor)
+        symbolic_count = count if _division_free_split_count(count) else None
         count = _runtime_split_count(
             g, count, runtime_counts, node.outputs[0].export_name
         )
@@ -162,10 +177,13 @@ def _dynamic_split_with_sizes(
         out = add_tensor_variable_node_as_nnef_tensor(
             g, out_node, name_to_tensor, prevent_variable=True
         )
+        length = symbolic_count if symbolic_count is not None else count
         attrs = {
             "axis": pick_axis(input_node, axis_node.data),
             "begin": begin_attr,
-            "end": nnef.Identifier(end.name),
+            "length": int(length.data.item())
+            if length.data is not None
+            else nnef.Identifier(length.name),
         }
         cast_and_add_nnef_operation(
             name_to_tensor=name_to_tensor,
