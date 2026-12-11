@@ -40,7 +40,9 @@ def make_inputs(kind, batch, length, offset=0):
     return (x,)
 
 
-def check_replay(tmp_path, kind, frontend, target, sizes, bounds, offset=0):
+def check_replay(
+    tmp_path, kind, frontend, target, sizes, bounds, offset=0, *, model=None
+):
     minimum, maximum = bounds
     axes = {"input_0": {0: "B", 1: "S"}}
     batch = torch.export.Dim("B", min=0, max=4)
@@ -55,7 +57,7 @@ def check_replay(tmp_path, kind, frontend, target, sizes, bounds, offset=0):
     ]
     path = run_cases(
         tmp_path,
-        DynamicPrimitive(kind),
+        DynamicPrimitive(kind) if model is None else model,
         cases,
         frontend=frontend,
         target=target,

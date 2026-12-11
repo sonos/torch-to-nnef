@@ -56,7 +56,11 @@ replayed at changed values and sizes, including range boundaries, singleton and
 empty axes where supported. Export contracts are checked for retained dynamic
 axes, out-of-range rejection and shared-dimension consistency. Generated replay
 uses the latest supported Tract; fixed regressions cover both runtime versions.
-This covers these five compositions, not arbitrary combinations of operators.
+Compact composition regressions also cover split/transform/concat,
+slice/reshape/reduction and shared split/reshape/expand sizes. They retain strict
+expected failures for PyTorch's singleton-boundary capture guards and Tract's
+loss of split-length identity before a reshape using the original size expression.
+These tests do not establish support for arbitrary operator combinations.
 
 Additional replay tests cover dynamic reshape/cache inputs, dense RNN/GRU/LSTM state,
 attention masks, chained audio state, and selected streaming models. Q4 linear,
