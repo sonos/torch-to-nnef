@@ -120,9 +120,9 @@ rewrite changes those original requests.
 The investigation found and fixed shared lowering for `split_with_sizes` whose
 lengths come from the input shape. The emitter previously attempted to turn
 runtime lengths into Python integers. It now emits cumulative runtime
-boundaries. Scalar integer floor division is materialized before subsequent
-arithmetic, preserving odd-length remainders in expressions such as
-`S - S // 2`. The shared primitive registry generates runtime split sizes for
+boundaries. Split-bound arithmetic is evaluated with runtime integer operands,
+preserving odd-length remainders in expressions such as `S - S // 2`. The
+original symbolic expressions remain available to reshape and expand consumers. The shared primitive registry generates runtime split sizes for
 both frontends in static and dynamic property tests.
 
 Replay checks both Tract versions and both frontends on a middle axis, with

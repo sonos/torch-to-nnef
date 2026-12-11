@@ -502,7 +502,7 @@ deps = [
 # Bound nested numerical thread pools while two pytest processes run.
 set_env = { T2N_HYP_PROFILE = "ci", T2N_PROPTEST_THREADS = "1", OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1" }
 # Populate the shared CLI cache before workers can race its download.
-commands_pre = [["python", "-c", "from torch_to_nnef import TractNNEF; TractNNEF.latest()"]]
+commands_pre = [["python", "-c", "from torch_to_nnef import TractNNEF; [TractNNEF(v) for v in TractNNEF.OFFICIAL_SUPPORTED_VERSIONS]"]]
 commands = [
     [
         "pytest",
@@ -531,7 +531,7 @@ deps = [
 # Bound nested numerical thread pools while two pytest processes run.
 set_env = { T2N_HYP_PROFILE = "ci", T2N_PROPTEST_THREADS = "1", OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1" }
 # Populate the shared CLI cache before workers can race its download.
-commands_pre = [["python", "-c", "from torch_to_nnef import TractNNEF; TractNNEF.latest()"]]
+commands_pre = [["python", "-c", "from torch_to_nnef import TractNNEF; [TractNNEF(v) for v in TractNNEF.OFFICIAL_SUPPORTED_VERSIONS]"]]
 commands = [
     [
         "pytest",

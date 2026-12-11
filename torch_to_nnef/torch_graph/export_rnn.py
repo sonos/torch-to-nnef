@@ -50,7 +50,8 @@ def _fake_recurrent(
     )
     shape = list(output.shape)
     shape[time_axis] = sequence.shape[time_axis]
-    return (output.new_empty(shape), *states)
+    # The private capture bridge canonicalizes real outputs to this layout.
+    return (output.new_empty(shape), *(state.contiguous() for state in states))
 
 
 def _register_rnn(name):
@@ -68,7 +69,7 @@ def _register_rnn(name):
         bidirectional: bool,
         batch_first: bool,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        return aten_op(
+        output, hidden = aten_op(
             sequence,
             hx,
             params,
@@ -79,6 +80,8 @@ def _register_rnn(name):
             bidirectional,
             batch_first,
         )
+
+        return output.contiguous(), hidden.contiguous()
 
     capture_op.register_fake(lambda *args: _fake_recurrent(aten_op, *args))
 
@@ -96,7 +99,7 @@ def _capture_lstm(
     bidirectional: bool,
     batch_first: bool,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    return torch.ops.aten.lstm.input(
+    output, hidden, cell = torch.ops.aten.lstm.input(
         sequence,
         hx,
         params,
@@ -107,6 +110,8 @@ def _capture_lstm(
         bidirectional,
         batch_first,
     )
+
+    return output.contiguous(), hidden.contiguous(), cell.contiguous()
 
 
 def _fake_lstm(

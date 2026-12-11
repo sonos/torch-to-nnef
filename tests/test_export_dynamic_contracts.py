@@ -86,12 +86,17 @@ class RuntimeSplit(torch.nn.Module):
             sizes = [0, part, length - part]
         else:
             sizes = [part, length - part]
-        return x.split(sizes, dim=1)
+        pieces = x.split(sizes, dim=1)
+        if self.case == "shared_shape":
+            return (*pieces, torch.ones(2, 1).expand(2, part))
+        return pieces
 
 
 @pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
-@pytest.mark.parametrize("case", ["halves", "thirds", "fixed_prefix", "empty"])
+@pytest.mark.parametrize(
+    "case", ["halves", "thirds", "fixed_prefix", "empty", "shared_shape"]
+)
 def test_runtime_split_replay(tmp_path, frontend, target, case):
     lengths = (
         (12, 3, 4, 5, 7, 9, 13)

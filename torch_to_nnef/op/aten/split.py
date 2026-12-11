@@ -86,6 +86,43 @@ def split_with_sizes(g, node, name_to_tensor, **kwargs):
         current_dim_elm_idx += n_elements
 
 
+def _runtime_split_count(g, tensor, cache, prefix):
+    """Evaluate split arithmetic as integers without changing shape consumers.
+
+    Tract's symbolic algebra can simplify S - S//2 to S/2. Clone only the
+    arithmetic feeding split bounds and cast its leaves before evaluation;
+    the original symbolic expressions remain available to reshape and expand.
+    """
+    if tensor in cache:
+        return cache[tensor]
+    if tensor.data is not None:
+        return tensor
+    op = tensor.producer
+    out = NTensor(
+        g,
+        name=f"{prefix}_{tensor.name}_split_i64",
+        shape=tensor.shape,
+        dtype=np.int64,
+    )
+    cache[tensor] = out
+    if op is not None and op.type in {"add", "sub", "mul", "div", "neg"}:
+        inputs = tuple(
+            _runtime_split_count(g, value, cache, prefix) for value in op.inputs
+        )
+        NOperation(
+            g, type=op.type, inputs=inputs, outputs=(out,), attribs=op.attribs
+        )
+    else:
+        NOperation(
+            g,
+            type="tract_core_cast",
+            inputs=(tensor,),
+            outputs=(out,),
+            attribs={"to": "i64"},
+        )
+    return out
+
+
 def _dynamic_split_with_sizes(
     g, node, name_to_tensor, sizes, inference_target, **kwargs
 ):
@@ -107,10 +144,14 @@ def _dynamic_split_with_sizes(
         data=np.array(0, dtype=np.int64),
     )
     begin_attr = 0
+    runtime_counts = {}
     for out_node, size in zip(node.outputs, sizes, strict=True):
         if not isinstance(size, (PythonConstant, TensorVariable)):
             size = PythonConstant(f"{out_node.export_name}_split_size", size)
         count = get_or_add_tensor_variable_in_nnef(g, size, name_to_tensor)
+        count = _runtime_split_count(
+            g, count, runtime_counts, node.outputs[0].export_name
+        )
         end = NTensor(
             g,
             name=f"{out_node.export_name}_split_end",
