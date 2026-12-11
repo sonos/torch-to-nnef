@@ -35,6 +35,7 @@ _EXPORT_CAPTURE_GAPS = (
     "quantized_max_pool3d",
     "nanquantile",
     "corrcoef",
+    "quantize_per_tensor",
     "quantize_per_channel",
     "quantize_per_tensor_dynamic",
     "ctc_loss",
@@ -61,7 +62,6 @@ def frontend_spec(spec, frontend):
         torch_version() < "2.7.0"
         and spec.name
         in (
-            "quantize_per_tensor",
             "quantile",
             "bincount",
         )

@@ -417,6 +417,7 @@ commands = [
         "tests/test_dynamic_axes.py",
         "tests/test_fft.py",
         "tests/test_mod.py",
+        "tests/test_quantized.py",
     ],
 ]
 

@@ -432,3 +432,37 @@ The [frontend guide](../tutos/14_export_frontend.md) describes the opt-in API,
 host validation requirement, tested behavior and exclusions. Standalone upstream
 reproducers distinguish PyTorch capture limits from Tract runtime boundaries;
 no upstream fixes are assumed by this branch.
+
+
+## Native PyTorch quantization qualification
+
+`tests/test_quantized.py` now uses `--e2e-frontend=jit|torch_export|both` and is
+included in the export zoo job. The original matrix above is unchanged; this
+adds 11 native-QNNPACK cases across two Tract versions (22 configurations).
+The platform skip now checks QNNPACK availability instead of excluding macOS.
+
+| PyTorch | JIT | Export |
+| --- | ---: | ---: |
+| 1.13 | 22 passed | Not supported by this frontend |
+| 2.6 | 22 passed | 22 capture failures |
+| 2.11 | 22 passed | 22 capture failures |
+| 2.14.1 | 22 passed | 22 capture failures |
+
+Cases cover Conv1d/Conv2d, fused Conv/BN/ReLU, Linear with/without bias,
+LinearReLU, add, two multiply inputs, ReLU and dequantize/requantize sigmoid.
+Export fails before shared NNEF lowering: packed quantized parameter objects
+lack the capture protocol, and quantization scale extraction produces
+unguardable data-dependent floating values. Pure PyTorch capture probes also
+show unsupported quantized fake/meta tensors for quantize/dequantize.
+
+The primitive `quantize_per_tensor` capture gap persists after PyTorch 2.6;
+frontend capability metadata no longer assumes it closes at 2.7. The focused
+2.11 primitive run has 14 passing tests and 14 dynamic skips; passing gap tests
+assert the expected failure stage and must not be counted as operator support.
+
+These are additional measured coverage gaps, not regressions caused by adding
+the test selector. The export zoo job now includes 22 more known failing cases
+in addition to its prior 28. No blanket xfail or fallback hides these failures.
+Stored Q4/Q8 weights use a different representation and remain separately
+qualified. Native PyTorch quantization requires capture/normalization work
+before the shared quantized emitters can be exercised by the export frontend.

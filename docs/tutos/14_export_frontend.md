@@ -55,6 +55,9 @@ attention masks, chained audio state, and selected streaming models. Q4 linear,
 Q8 embedding, constant quantized transposed convolutions and mixed quantized/float
 models preserve their stored weights in the tested configurations. This does not
 establish support for arbitrary native PyTorch quantized tensors or every model.
+The existing native QNNPACK module suite passes all 22 JIT configurations but
+fails all 22 export configurations during capture on PyTorch 2.6, 2.11 and 2.14.1.
+This includes quantized convolutions, linear layers, fused variants and arithmetic.
 
 The original whole-model matrix on PyTorch 2.6 passes 140/140 JIT configurations
 and 120/140 export configurations. The remaining cases include:

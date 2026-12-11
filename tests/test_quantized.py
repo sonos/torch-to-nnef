@@ -3,6 +3,7 @@
 import os
 import sys
 import typing as T
+from contextlib import contextmanager
 
 import pytest
 import torch
@@ -18,13 +19,28 @@ from .utils import (  # noqa: E402
     set_seed,
 )
 
-if sys.platform.startswith("darwin"):
-    # E   RuntimeError: Didn't find engine for operation quantized:
-    # : linear_prepack NoQEngine
-    pytest.skip(
-        "skipping darwin unsuported 'test_quantized' kernels tests",
-        allow_module_level=True,
-    )
+if "qnnpack" not in torch.backends.quantized.supported_engines:
+    pytest.skip("native quantization requires qnnpack", allow_module_level=True)
+
+
+@contextmanager
+def quantized_engine():
+    previous = torch.backends.quantized.engine
+    torch.backends.quantized.engine = "qnnpack"
+    try:
+        yield
+    finally:
+        # Some builds start with an unsupported "none" engine and refuse
+        # to restore it. Keep the usable backend in that case.
+        if previous in torch.backends.quantized.supported_engines:
+            torch.backends.quantized.engine = previous
+
+
+@pytest.fixture(autouse=True)
+def use_quantized_engine():
+    with quantized_engine():
+        yield
+
 
 #
 # in some case bug may happen with random at specific seed
@@ -132,17 +148,20 @@ def build_test_tup(
     reduce_r = 1
     for si in shape:
         reduce_r *= si
-    return (
-        torch.arange(reduce_r).reshape(*shape).float(),
-        WithQuantDeQuant.quantize_model_and_stub(
-            mod,
-            input_shape=shape,
-            representative_data=torch.arange(reduce_r).reshape(*shape).float(),
-            safe_margin_percents=safe_margin_percents,
-            use_ao_quant=use_ao_quant,
-            use_static=use_static,
-        ),
-    )
+    with quantized_engine():
+        return (
+            torch.arange(reduce_r).reshape(*shape).float(),
+            WithQuantDeQuant.quantize_model_and_stub(
+                mod,
+                input_shape=shape,
+                representative_data=torch.arange(reduce_r)
+                .reshape(*shape)
+                .float(),
+                safe_margin_percents=safe_margin_percents,
+                use_ao_quant=use_ao_quant,
+                use_static=use_static,
+            ),
+        )
 
 
 def cond_diff_tract_0_21_0(i):
@@ -223,12 +242,14 @@ test_suite.add(
 
 
 def qcheck(
-    module: nn.Module, inp: torch.Tensor, inference_target: InferenceTarget
+    module: nn.Module,
+    inp: torch.Tensor,
+    inference_target: InferenceTarget,
+    frontend,
 ):
     """Check basic ptq export align with tract."""
     model = torch.quantization.QuantWrapper(module)
     qconfig = torch.quantization.get_default_qconfig("qnnpack")
-    torch.backends.quantized.engine = "qnnpack"
     model.qconfig = qconfig
     model = torch.quantization.prepare(model)
     # input selected to avoid issue
@@ -241,7 +262,10 @@ def qcheck(
     #
     # https://github.com/pytorch/pytorch/blob/8182fce76913f70822158f1c394be217122e66f6/aten/src/ATen/native/quantized/cpu/kernels/QuantizedOpKernels.cpp#L1410
     check_model_io_test(
-        model=model_int8, test_input=(inp,), inference_target=inference_target
+        model=model_int8,
+        test_input=(inp,),
+        inference_target=inference_target,
+        frontend=frontend,
     )
 
 
@@ -256,10 +280,13 @@ class DummyMathExample(nn.Module):
 
 
 def _test_math_binary(
-    op_name: str, values: T.List[float], inference_target: InferenceTarget
+    op_name: str,
+    values: T.List[float],
+    inference_target: InferenceTarget,
+    frontend,
 ):
     inp = torch.tensor(values).reshape(2, 3).float()
-    qcheck(DummyMathExample(op_name), inp, inference_target)
+    qcheck(DummyMathExample(op_name), inp, inference_target, frontend)
 
 
 def cond_ge_tract_0_21_3(i):  # tract PR on quant accuracy merged
@@ -270,35 +297,9 @@ def cond_ge_tract_0_21_3(i):  # tract PR on quant accuracy merged
     "inference_target",
     [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
 )
-def test_quantize_dummy_add(inference_target):
-    _test_math_binary("add", [0, 2, 4, 8, 16, 8], inference_target)
-
-
-@pytest.mark.parametrize(
-    "inference_target",
-    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
-)
-def test_quantize_dummy_mul(inference_target):
-    _test_math_binary("mul", [0, 2, 4, 8, 16, 8], inference_target)
-
-
-@pytest.mark.parametrize(
-    "inference_target",
-    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
-)
-def test_quantize_dummy_mul_1(inference_target):
-    _test_math_binary("mul", [0, 1.51, 4, 8, 34.3, 8], inference_target)
-
-
-@pytest.mark.parametrize(
-    "inference_target",
-    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
-)
-def test_quantize_dummy_max_relu(inference_target):
-    qcheck(
-        torch.nn.ReLU(),
-        torch.tensor([-1, -0.5, -0.3, -0.2, 0, 1]).reshape(2, 3).float(),
-        inference_target=inference_target,
+def test_quantize_dummy_add(inference_target, e2e_frontend):
+    _test_math_binary(
+        "add", [0, 2, 4, 8, 16, 8], inference_target, e2e_frontend
     )
 
 
@@ -306,7 +307,40 @@ def test_quantize_dummy_max_relu(inference_target):
     "inference_target",
     [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
 )
-def test_quantize_deq_req_sigmoid(inference_target):
+def test_quantize_dummy_mul(inference_target, e2e_frontend):
+    _test_math_binary(
+        "mul", [0, 2, 4, 8, 16, 8], inference_target, e2e_frontend
+    )
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_dummy_mul_1(inference_target, e2e_frontend):
+    _test_math_binary(
+        "mul", [0, 1.51, 4, 8, 34.3, 8], inference_target, e2e_frontend
+    )
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_dummy_max_relu(inference_target, e2e_frontend):
+    qcheck(
+        torch.nn.ReLU(),
+        torch.tensor([-1, -0.5, -0.3, -0.2, 0, 1]).reshape(2, 3).float(),
+        inference_target=inference_target,
+        frontend=e2e_frontend,
+    )
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_deq_req_sigmoid(inference_target, e2e_frontend):
     qcheck(
         torch.nn.Sequential(
             torch.quantization.DeQuantStub(),
@@ -315,6 +349,7 @@ def test_quantize_deq_req_sigmoid(inference_target):
         ),
         torch.tensor([-5.0, -4, -3.0, 0, -3, 5, 1]).float(),
         inference_target=inference_target,
+        frontend=e2e_frontend,
     )
 
 
@@ -350,7 +385,10 @@ def test_quantize_deq_req_sigmoid(inference_target):
     test_suite.test_samples,
     ids=test_suite.ids,
 )
-def test_quantize_export(id, test_input, model, inference_target):
+def test_quantize_export(id, test_input, model, inference_target, e2e_frontend):
     check_model_io_test(
-        model=model, test_input=test_input, inference_target=inference_target
+        model=model,
+        test_input=test_input,
+        inference_target=inference_target,
+        frontend=e2e_frontend,
     )
