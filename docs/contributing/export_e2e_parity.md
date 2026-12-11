@@ -1,6 +1,6 @@
 # Experimental export frontend: whole-model parity
 
-Local measurements on 2026-12-10 use Python 3.13, PyTorch 2.6,
+Local measurements refreshed on 2026-12-11 use Python 3.13, PyTorch 2.6,
 torchvision 0.21 and torchaudio 2.6. Existing whole-model configurations run
 against Tract 0.23.11 and 0.22.1; the counts include both target versions.
 
@@ -22,6 +22,13 @@ lookup does not accidentally fold a renamed input's dimensions. Symbolic Python
 numbers have scalar rank, matching the squeezed values emitted by size/select
 lowering. A separate regression changes a data-derived `item()` value between
 executions, checking that it is not frozen at capture time.
+
+The fresh paired run, including replay tests, reports **336 passed, 28 failed
+and one skipped**. The original matrix above remains 140/140 JIT and 120/140
+export. Eight additional failures are the six ISTFT and two Filterbank replay
+cases on PyTorch 2.6; these pass in the separate PyTorch 2.11 audio job. The
+skip is the known JIT Conformer dynamic-mask replay limitation. Optional
+models absent from the environment remain unmeasured.
 
 ## Multi-length replay
 
@@ -296,20 +303,51 @@ for enough turns to flush the declared delay and all `ceil(S / stride)`
 outputs. Alignment comes from metadata, never a search against reference
 values. Causal stride-one checks still use automatic CLI splitting.
 
-The matrix passes 48 cases with four expected failures on PyTorch 2.6 and
-2.11. Legacy PyTorch 1.13 passes 24 JIT cases, records two expected failures
-and skips 26 export cases. Core CI collects this suite. No production lowering
-change was needed. Explicit-state and native-pulse paths remain separate:
+The fixed streaming matrix passes 56 cases with four expected failures on
+PyTorch 2.6 and 2.11. Two generated counterexamples are retained as fixed
+regressions: causal dilated/strided graphs can have nonzero pulse delays, and
+centered strided graphs can have zero delay. Tests use the declared metadata
+rather than infer delay from causality. Core CI collects the fixed suite. No
+production lowering change was needed. Explicit-state and native-pulse paths remain separate:
 native pulsing uses Tract-managed history without a final state tensor.
 Arbitrary chunk-phase state for strided models, pulsing the explicit-history
 graph, recurrent networks, STFT/ISTFT overlap state and whole-model streaming
 remain unqualified.
 
-Next: generalize these execution checks into a shared streaming property-test
-driver, varying dilation, stride, signal length, chunk partitions and compatible
-pulse sizes. Primitive proptests already share operator generation and lowering
-checks; they do not establish state feedback, cross-length artifact reuse or
-pulse scheduling. Keep fixed regressions for known boundaries and failures.
+## Shared streaming property tests
+
+`tests/proptest/streaming.py` supplies the same execution checks to the fixed
+suite and `tests/test_streaming_proptest.py`. Both frontends and both supported
+Tract versions share the generators and comparisons:
+
+- History: dilation 1-4, two or three independent streams with nonzero initial
+  states, and two to six chunks of 1-12 samples per stream. Actual returned
+  history is fed back and checked after every chunk.
+- Native pulse: dilation 1-4, stride 1-3, pulse sizes of one to eight strides,
+  causal or centered padding, and two to four distinct replay lengths up to
+  96 samples. Each example exports once and reuses the artifact. Seeds vary
+  weights and input values while keeping failures reproducible.
+
+The existing `--proptest-frontend` selection and Hypothesis profiles apply.
+Both frontend CI jobs include streaming properties with 25 examples per test;
+the nightly profile selects 200. Core and locked-workspace jobs exclude the
+property driver to avoid duplicating that work. The original CLI-tail gap
+remains a strict fixed expected failure; generated strided/lookahead execution
+uses explicit flushing. Generated explicit history currently covers stride
+one; arbitrary strided chunk-phase handling remains outside this model.
+
+On PyTorch 2.6 and 2.11, fixed and generated tests together report **64 passed,
+four expected failures**, with eight property tests covering 200 generated
+examples per environment. Legacy PyTorch 1.13 passes 28 fixed JIT cases, records
+two expected failures and skips 34 export cases when the property frontend is
+set to export. The shared primitive registry remains unchanged.
+
+The CI audit also found legacy doctest collection importing the export RNN
+bridge without `torch.library.custom_op`; registration now checks availability.
+The locked environment's equivalent `S <= 999` spelling is recognized by the
+existing slice-clamp capture-gap test. Legacy collection, modern RNN replay
+and the locked boundary test pass targeted checks. These fixes do not remove
+the known export zoo failures from CI.
 
 ## Coverage and reproduction
 

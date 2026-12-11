@@ -160,7 +160,9 @@ def test_prefix_clamp_boundary(tmp_path, bounds, lengths):
         )
     except T2NErrorNotImplemented as exc:
         if "Constraints violated" in str(exc) and (
-            "< 1000" in str(exc) or "!= 1000" in str(exc)
+            "< 1000" in str(exc)
+            or "!= 1000" in str(exc)
+            or "<= 999" in str(exc)
         ):
             pytest.xfail(
                 "PyTorch capture excludes the valid slice clamp boundary"

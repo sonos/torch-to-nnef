@@ -85,7 +85,6 @@ def _register_rnn(name):
     return capture_op
 
 
-@torch.library.custom_op("torch_to_nnef_export::lstm", mutates_args=())
 def _capture_lstm(
     sequence: torch.Tensor,
     hx: List[torch.Tensor],
@@ -110,7 +109,6 @@ def _capture_lstm(
     )
 
 
-@_capture_lstm.register_fake
 def _fake_lstm(
     sequence,
     hx,
@@ -143,12 +141,20 @@ def _fake_lstm(
     )
 
 
-_CAPTURE_OPS = {
-    torch._VF.gru: _register_rnn("gru"),
-    torch._VF.lstm: _capture_lstm,
-    torch._VF.rnn_relu: _register_rnn("rnn_relu"),
-    torch._VF.rnn_tanh: _register_rnn("rnn_tanh"),
-}
+# Doctest collection imports this module even when only JIT is supported.
+# Register the export-only bridge only when the custom-op API is available.
+_CAPTURE_OPS = {}
+if hasattr(torch.library, "custom_op"):
+    _lstm_op = torch.library.custom_op(
+        "torch_to_nnef_export::lstm", mutates_args=()
+    )(_capture_lstm)
+    _lstm_op.register_fake(_fake_lstm)
+    _CAPTURE_OPS = {
+        torch._VF.gru: _register_rnn("gru"),
+        torch._VF.lstm: _lstm_op,
+        torch._VF.rnn_relu: _register_rnn("rnn_relu"),
+        torch._VF.rnn_tanh: _register_rnn("rnn_tanh"),
+    }
 
 
 class PreserveRNN(TorchFunctionMode):
