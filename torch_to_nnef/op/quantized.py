@@ -6,6 +6,7 @@ Maybe usefull when looking at X:
     packed_params._method_names()
 """
 
+import string
 import typing as T
 
 import numpy as np
@@ -125,27 +126,45 @@ def _weight_bias(g, node, weight, bias, name_to_tensor, inference_target):
         name_to_tensor=name_to_tensor,
         inference_target=inference_target,
     )
+    if weight.qscheme() == torch.per_channel_affine:
+        if weight.q_per_channel_axis() != 0:
+            raise T2NErrorNotImplemented(
+                "native quantized weights require output-channel quantization"
+            )
+        if (
+            not isinstance(inference_target, TractNNEF)
+            or inference_target.version < "0.22.1"
+        ):
+            raise T2NErrorNotImplemented(
+                "per-channel native weights require Tract >= 0.22.1"
+            )
+        # graph.quant accepts scalar quantization only. Keep the integer codes
+        # with identity quantization; the operator receives the real qparams.
+        weight_ref.quant.update(scale=1.0, zero_point=0)
+    per_channel = weight.qscheme() == torch.per_channel_affine
+    if per_channel and bias is None:
+        bias = torch.zeros(weight.shape[0])
     bias_ref = None
-    if bias is not None and not (bias == 0).all():
+    if bias is not None and (per_channel or not (bias == 0).all()):
         # we assume whatever qsheme is bias will always be float
         name = onode.export_name + "_bias"
         input_quant_infos = node.inputs[0].quant
         qscheme = weight.qscheme()
         if qscheme == torch.per_channel_affine:
             qscale = weight.q_per_channel_scales()
-            qzerop = weight.q_per_channel_zero_points()
         elif qscheme == torch.per_tensor_affine:
             qscale = weight.q_scale()
-            qzerop = weight.q_zero_point()
         else:
             raise T2NErrorNotImplemented(
                 f"not suported quantization scheme {qscheme}"
             )
 
+        # Bias is added to the centered int32 accumulator: its zero point
+        # is zero, independently of the weight zero point.
         bias_ref = NTensor(
             g,
             name,
-            data=(bias.data / (qscale * input_quant_infos["scale"]) + qzerop)
+            data=(bias.data / (qscale * input_quant_infos["scale"]))
             .round()
             .numpy()
             .astype(np.int32),
@@ -250,53 +269,53 @@ def _conv(
     if bias_ref is not None:
         inputs.append(bias_ref)
 
-    # original
+    attribs = {
+        "dilation": list(dilation),
+        "padding": [
+            (pad, pad) if isinstance(pad, int) else pad for pad in padding
+        ],
+        "stride": list(stride),
+        "groups": groups,
+        "border": "constant",
+    }
+    per_channel = conv_weight.qscheme() == torch.per_channel_affine
+    if per_channel:
+        if inference_target.version < "0.23.11":
+            raise T2NErrorNotImplemented(
+                "per-channel native convolution requires Tract >= 0.23.11"
+            )
+        # qconv uses A for the kernel, B for activations.
+        attribs.update(
+            _per_channel_qparams(
+                input_node, conv_weight, scale_node, zero_point_node
+            )
+        )
+        for suffix in ("0", "_scale"):
+            attribs["a" + suffix], attribs["b" + suffix] = (
+                attribs["b" + suffix],
+                attribs["a" + suffix],
+            )
     NOperation(
         graph=g,
-        type="conv",
+        type="tract_core_qconv" if per_channel else "conv",
         inputs=tuple(inputs),
         outputs=output_tensor,
-        attribs={
-            "dilation": list(dilation),
-            "padding": [
-                (pad, pad) if isinstance(pad, int) else pad for pad in padding
-            ],
-            "stride": list(stride),
-            "groups": groups,
-            "border": "constant",
-        },
+        attribs=attribs,
     )
 
-    # NOTE: Shall I use qconv instead ?
-    # does not seems to work better on unit tests, nor full model export
-    # --> fail compaction
-    #
-    # but add zp and scale for all IO see: /tract/nnef/src/ops/core/qconv.rs
-    #
-    # NOperation(
-    #     graph=g,
-    #     type="tract_core_qconv",
-    #     inputs=tuple(inputs),
-    #     outputs=output_tensor,
-    #     attribs={
-    #         "dilation": list(dilation),
-    #         "padding": [
-    #             (pad, pad) if isinstance(pad, int) else pad for pad in padding
-    #         ],
-    #         "stride": list(stride),
-    #         "groups": groups,
-    #         "border": "constant",
-    #         # specific to qconv
-    #         "a0": input_node.quant["zero_point"],
-    #         "a_scale": input_node.quant["scale"],
-    #         "b0": conv_weight.q_zero_point(),
-    #         "b_scale": conv_weight.q_scale(),
-    #         "c0": node.outputs[0].quant["zero_point"],
-    #         "c_scale": node.outputs[0].quant["scale"],
-    #     },
-    # )
-
     return output_tensor
+
+
+def _per_channel_qparams(input_node, weight, scale_node, zero_point_node):
+    zeros = weight.q_per_channel_zero_points()
+    return {
+        "a0": input_node.quant["zero_point"],
+        "a_scale": input_node.quant["scale"],
+        "b0": int(zeros[0]) if (zeros == zeros[0]).all() else zeros.tolist(),
+        "b_scale": weight.q_per_channel_scales().tolist(),
+        "c0": zero_point_node.data,
+        "c_scale": scale_node.data,
+    }
 
 
 def _linear(
@@ -306,12 +325,13 @@ def _linear(
 
     packed_params = packed_params_node.data
     weight, bias = packed_params.unpack()
-    for _ in range(input_node.rank - len(weight.shape)):
-        weight = weight.unsqueeze(0)
-
-    if bias is not None:
-        for _ in range(input_node.rank - len(bias.shape)):
-            bias = bias.unsqueeze(0)
+    per_channel = weight.qscheme() == torch.per_channel_affine
+    if not per_channel:
+        for _ in range(input_node.rank - len(weight.shape)):
+            weight = weight.unsqueeze(0)
+        if bias is not None:
+            for _ in range(input_node.rank - len(bias.shape)):
+                bias = bias.unsqueeze(0)
 
     weight_ref, bias_ref = _weight_bias(
         g, node, weight, bias, name_to_tensor, inference_target
@@ -332,8 +352,26 @@ def _linear(
     if bias_ref is not None:
         inputs.append(bias_ref)
 
+    attrs = {}
+    if per_channel:
+        attrs = _per_channel_qparams(
+            input_node, weight, scale_node, zero_point_node
+        )
+        rank = input_node.rank
+        batch_axes = string.ascii_letters.replace("k", "").replace("n", "")[
+            : rank - 1
+        ]
+        # A wrapper keeps bias as a positional graph dependency instead of
+        # an identifier hidden in attributes.
+        if not isinstance(attrs["b0"], list):
+            attrs["b0"] = [attrs["b0"]] * weight.shape[0]
+        attrs["expr"] = f"{batch_axes}k,nk,n,,,n,n,,->{batch_axes}n"
     NOperation(
-        graph=g, type="linear", inputs=tuple(inputs), outputs=output_tensor
+        graph=g,
+        type="native_per_channel_linear" if per_channel else "linear",
+        inputs=tuple(inputs),
+        outputs=output_tensor,
+        attribs=attrs,
     )
     return output_tensor
 
@@ -371,7 +409,12 @@ def conv1d(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
 @OP_REGISTRY.register()
 def linear(g, node, name_to_tensor, inference_target, **kwargs):
     """Map PyTorch: 'quantized:linear' to NNEF."""
-    _linear(node, g, name_to_tensor, inference_target)
+    output = _linear(node, g, name_to_tensor, inference_target)
+    return (
+        [output.producer.type]
+        if output.producer.type == "native_per_channel_linear"
+        else []
+    )
 
 
 @OP_REGISTRY.register()
@@ -392,6 +435,11 @@ def linear_relu(g, node, name_to_tensor, inference_target, **kwargs):
         inputs=linear_output_tensor,
     )
     out.quant = linear_output_tensor.quant
+    return (
+        [linear_output_tensor.producer.type]
+        if linear_output_tensor.producer.type == "native_per_channel_linear"
+        else []
+    )
 
 
 @OP_REGISTRY.register()
@@ -533,7 +581,7 @@ def quantized_node_to_nnef_tensor_and_ops(
 ):
     ops_family, op_name = node.kind.split("::")
     assert ops_family == "quantized"
-    OP_REGISTRY.get(op_name)(
+    return OP_REGISTRY.get(op_name)(
         g=g,
         node=node,
         name_to_tensor=name_to_tensor,

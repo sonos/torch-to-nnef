@@ -59,8 +59,9 @@ The existing native QNNPACK module suite passes all 22 configurations through
 each frontend on PyTorch 2.6, 2.11 and 2.14.1. This includes per-tensor quantized
 convolutions, linear layers, fused variants and arithmetic with float model IO.
 The bridge retains integer weights and explicit quantization metadata. Per-channel
-weights reach the shared IR intact, but end-to-end NNEF execution remains limited
-by shared serialization/runtime support. Unsupported native families and dynamic
+linear weights execute through both frontends on Tract >=0.22.1; per-channel
+convolution requires Tract >=0.23.11. These use output-channel quantization,
+explicit scales and zero points, and retain int8 weights in the archive. Unsupported native families and dynamic
 activation qparams still fail explicitly.
 
 The original whole-model matrix on PyTorch 2.6 passes 140/140 JIT configurations

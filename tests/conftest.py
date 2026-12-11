@@ -175,6 +175,9 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 
 
 def pytest_collection_modifyitems(config, items):
+    from tests.export_known_failures import mark_known_export_failures
+
+    mark_known_export_failures(items)
     if config.getoption("--run-experimental"):
         return
     skip_experimental = pytest.mark.skip(

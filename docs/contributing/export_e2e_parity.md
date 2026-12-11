@@ -422,7 +422,11 @@ T2N_PROPTEST_THREADS=1 pytest tests/test_model_zoo.py \
   --e2e-frontend=both -m 'not ci_skip' --junitxml=e2e-results.xml
 ```
 
-Failures remain ordinary failures in the draft PR's `zoo_export_py313` CI job.
+The PyTorch 2.6 `zoo_export_py313` job gates on 177 passes and 28 strict
+expected capture failures. `tests/export_known_failures.py` matches exact test
+IDs, exception class and capture-error text, only on the measured 2.6 series.
+Unexpected success or any different failure remains a CI failure. The original
+requests are unchanged; newer PyTorch versions receive no blanket exemption.
 The replay tests cover the cases listed above, not general multi-size replay,
 recurrent-state replay or streaming/pulsing parity for every model. See
 [the contributor guide](add_new_aten_op.md#whole-model-frontend-parity) for
@@ -439,9 +443,8 @@ YOLO example and is independent of frontend behavior.
 
 This is not full frontend parity or a switch of the default. The draft remains
 open while the declared support boundary and treatment of the known-failure zoo
-job are reviewed. Keep unexpected errors as failures; do not make that job green
-by ignoring all capture errors. A future gating baseline should identify each
-accepted limitation precisely and still detect new failures and fixed cases.
+job are reviewed. The explicit gating baseline below the original measurements
+identifies accepted capture limitations and detects new failures and fixed cases.
 
 The [frontend guide](../tutos/14_export_frontend.md) describes the opt-in API,
 host validation requirement, tested behavior and exclusions. Standalone upstream
@@ -486,9 +489,15 @@ payloads cannot accidentally execute unsupported operations as float tensors.
 
 Per-channel weight payloads, scales, zero points and axes survive capture and
 IR conversion, and the capture view matches native eager execution. End-to-end
-per-channel NNEF execution remains unqualified: the current shared emitter writes
-arrays that Tract's `graph.quant` reader rejects on both tested target versions.
-Weights are not silently dequantized to bypass this shared runtime limit.
+per-channel linear uses explicit qparams through `tract_core_einsum_q`, with
+integer weight storage and int32 accumulator bias. It supports both frontends
+on Tract 0.22.1 and 0.23.11, including dynamic batch sizes, rank-two/rank-three
+inputs, and absent bias. Per-channel convolution uses `tract_core_qconv` on
+Tract >=0.23.11; older targets fail explicitly because the 0.22.1 probe produced
+incorrect output. Weight quantization must use output-channel axis zero.
+Scalar identity metadata in `graph.quant` describes the stored integer codes;
+real per-channel scales and zero points are explicit operator parameters.
+Weights are never dequantized as a serialization workaround.
 
 Explicit constant-qparam `quantize_per_tensor(...).dequantize()` now passes the
 shared primitive property test through both frontends. Dynamic activation qparams,

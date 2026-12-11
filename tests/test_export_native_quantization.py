@@ -55,10 +55,13 @@ def model_and_weight(per_channel, kind="linear"):
     return model, weight
 
 
-@pytest.mark.parametrize("per_channel", [False])
+@pytest.mark.parametrize("per_channel", [False, True])
 @pytest.mark.parametrize("kind", ["linear", "conv"])
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
-def test_native_quantized_dynamic_replay(tmp_path, per_channel, kind, target):
+@pytest.mark.parametrize("frontend", list(Frontend))
+def test_native_quantized_dynamic_replay(
+    tmp_path, per_channel, kind, target, frontend
+):
     model, weight = model_and_weight(per_channel, kind)
     codes = weight.int_repr().clone()
     state_keys = tuple(model.state_dict())
@@ -68,7 +71,28 @@ def test_native_quantized_dynamic_replay(tmp_path, per_channel, kind, target):
     else:
         cases = [(torch.randn(2, 2, n),) for n in (7, 4, 11)]
         shapes = ({2: torch.export.Dim("T", min=3, max=12)},)
-    path = run_cases(tmp_path, model, cases, shapes=shapes, target=target)
+    kwargs = (
+        {"shapes": shapes}
+        if frontend == Frontend.TORCH_EXPORT
+        else {"axes": {"input_0": {0 if kind == "linear" else 2: "S"}}}
+    )
+    if per_channel and kind == "conv" and target.version < "0.23.11":
+        with pytest.raises(
+            T2NErrorNotImplemented,
+            match="per-channel native convolution requires Tract",
+        ):
+            run_cases(
+                tmp_path,
+                model,
+                cases,
+                target=target,
+                frontend=frontend,
+                **kwargs,
+            )
+        return
+    path = run_cases(
+        tmp_path, model, cases, target=target, frontend=frontend, **kwargs
+    )
     torch.testing.assert_close(model[1].weight().int_repr(), codes)
     assert tuple(model.state_dict()) == state_keys
     assert isinstance(
@@ -275,3 +299,65 @@ def test_nonzero_conv_padding_is_not_silently_reinterpreted():
     model[1].padding_mode = "reflect"
     with pytest.raises(T2NErrorNotImplemented, match="zero padding mode"):
         capture_view(model)
+
+
+@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("shape", [(2, 4), (2, 3, 4)])
+@pytest.mark.parametrize("bias", [False, True])
+def test_per_channel_linear_ranks(tmp_path, frontend, target, shape, bias):
+    model, weight = model_and_weight(True)
+    model[1].set_weight_bias(
+        weight, torch.tensor([0.0, 0.25, -0.25]) if bias else None
+    )
+    cases = [(torch.randn(shape),) for _ in range(3)]
+    run_cases(tmp_path, model, cases, frontend=frontend, target=target)
+
+
+@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("per_channel", [False, True])
+@pytest.mark.parametrize("kind", ["linear", "conv"])
+def test_native_weight_zero_points(tmp_path, frontend, per_channel, kind):
+    model, weight = model_and_weight(per_channel, kind)
+    if per_channel:
+        weight = torch._make_per_channel_quantized_tensor(
+            weight.int_repr(),
+            weight.q_per_channel_scales(),
+            torch.tensor([-1, 0, 1]),
+            0,
+        )
+    else:
+        weight = torch._make_per_tensor_quantized_tensor(
+            weight.int_repr(),
+            weight.q_scale(),
+            2,
+        )
+    model[1].set_weight_bias(weight, torch.tensor([0.0, 0.25, -0.25]))
+    shape = (2, 4) if kind == "linear" else (2, 2, 7)
+    cases = [(torch.randn(shape),) for _ in range(3)]
+    run_cases(tmp_path, model, cases, frontend=frontend)
+
+
+@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("groups", [1, 2])
+@pytest.mark.parametrize("bias", [False, True])
+def test_per_channel_conv2d(tmp_path, frontend, groups, bias):
+    nnq = torch.nn.quantized
+    codes = torch.arange(4 * (2 // groups) * 6, dtype=torch.int8)
+    codes = (codes % 7 - 3).reshape(4, 2 // groups, 2, 3)
+    weight = torch._make_per_channel_quantized_tensor(
+        codes,
+        torch.tensor([0.125, 0.25, 0.5, 0.125], dtype=torch.float64),
+        torch.zeros(4, dtype=torch.int64),
+        0,
+    )
+    conv = nnq.Conv2d(2, 4, (2, 3), stride=2, padding=1, groups=groups)
+    conv.set_weight_bias(
+        weight, torch.tensor([0.0, 0.25, -0.25, 0.5]) if bias else None
+    )
+    conv.scale, conv.zero_point = 0.03125, 9
+    model = torch.nn.Sequential(
+        nnq.Quantize(0.125, 7, torch.quint8), conv, nnq.DeQuantize()
+    ).eval()
+    cases = [(torch.randn(2, 2, 7, 9),) for _ in range(3)]
+    run_cases(tmp_path, model, cases, frontend=frontend)
