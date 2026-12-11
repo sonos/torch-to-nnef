@@ -109,7 +109,9 @@ def expression_text(expression, symbols):
 
 
 def expression_ast(expression, symbols):
-    import sympy  # pylint: disable=import-outside-toplevel
+    # pylint: disable=import-outside-toplevel
+    import sympy
+    from torch.utils._sympy.functions import FloorDiv
 
     if expression in (sympy.true, sympy.false):
         return bool(expression)
@@ -118,6 +120,7 @@ def expression_ast(expression, symbols):
     if expression.is_Symbol:
         return symbols[expression]
     operations = {
+        FloorDiv: "floordiv",
         sympy.Add: "add",
         sympy.Mul: "mul",
         sympy.Eq: "eq",
@@ -309,7 +312,12 @@ class ExportShapeContract:
             text = expression_text(symbol, self.symbols)
             for bound, relation in ((bounds.lower, ">="), (bounds.upper, "<=")):
                 if getattr(bound, "is_Integer", False):
-                    self.assertions.append(f"{text} {relation} {int(bound)}")
+                    # Tract parses signed i64 literals. Keep larger bounds
+                    # in the host contract instead of emitting invalid NNEF.
+                    if -(2**63) <= int(bound) < 2**63:
+                        self.assertions.append(
+                            f"{text} {relation} {int(bound)}"
+                        )
                     # Symbol assumptions must not erase a host input check:
                     # SymPy simplifies positive_symbol >= 1 to True.
                     condition = (
@@ -344,6 +352,13 @@ class ExportShapeContract:
                 f"Cannot validate data-dependent assertion: {expression}"
             )
         self.conditions.append(expression_ast(expression, self.symbols))
+        # Floor division has exact integer semantics in the host evaluator;
+        # Tract dimension algebra must not reinterpret it as a fraction.
+        # pylint: disable-next=import-outside-toplevel
+        from torch.utils._sympy.functions import FloorDiv
+
+        if expression.has(FloorDiv):
+            return
         if expression.func is sympy.And:
             self.assertions.extend(
                 expression_text(x, self.symbols) for x in expression.args

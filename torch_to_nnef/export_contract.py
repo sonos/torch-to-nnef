@@ -28,6 +28,7 @@ def _evaluate(expr, symbols, inputs=None):
         "max": lambda x: x.max(),
         "dim": lambda x, axis: int(x.shape[axis]),
         "sub": operator.sub,
+        "floordiv": operator.floordiv,
         "add": lambda *xs: sum(xs),
         "mul": lambda *xs: reduce(operator.mul, xs, 1),
         "eq": operator.eq,

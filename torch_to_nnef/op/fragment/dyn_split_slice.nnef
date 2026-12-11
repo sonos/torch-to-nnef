@@ -1,0 +1,19 @@
+extension tract_registry tract_core;
+
+# Split boundaries are nonnegative. NNEF end=0 means the axis end, so
+# represent a leading empty split as [1:1] instead of [0:0].
+fragment dyn_split_slice(
+    input: tensor<scalar>,
+    axis: tensor<scalar>,
+    begin: tensor<scalar>,
+    end: tensor<scalar>
+) -> (output: tensor<scalar>)
+{
+    start_i = tract_core_cast(begin, to="i64");
+    end_i = tract_core_cast(end, to="i64");
+    one = tract_core_cast(1, to="i64");
+    empty_prefix = eq(end_i, 0);
+    output = dyn_slice(input, axis=axis,
+        begin=select(empty_prefix, one, start_i),
+        end=select(empty_prefix, one, end_i), stride=1);
+}

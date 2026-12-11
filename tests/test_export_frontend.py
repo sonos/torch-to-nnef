@@ -80,10 +80,11 @@ def run_cases(
     axes=None,
     shapes=None,
     frontend=Frontend.TORCH_EXPORT,
+    target=None,
 ):
     import numpy as np
 
-    target = TractNNEF.latest().with_dynamic_axes(axes or {})
+    target = (target or TractNNEF.latest()).with_dynamic_axes(axes or {})
     names = [f"input_{i}" for i in range(len(cases[0]))]
     with torch.no_grad():
         first = model(*cases[0])

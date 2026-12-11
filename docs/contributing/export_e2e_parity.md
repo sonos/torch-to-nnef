@@ -71,7 +71,7 @@ contracts without silently changing a caller's request.
 
 | Original request | Cases | Eager domain | Classification |
 | --- | ---: | --- | --- |
-| First/second half slice | 4 | Odd and even lengths are valid | Capture cannot infer the general floor-division relation; parity is a capture restriction, not a model requirement |
+| First/second half slice | 4 | Odd and even lengths are valid | Named-range capture rejects the floor-division relation; explicit `Dim.AUTO` inference supports mixed parity |
 | Last-three/prefix slice and repeat, captured at length one | 6 | Other lengths are valid too | Size-one capture specializes the axis; a representative non-unit example is needed |
 | Expand `S` to `2*S` | 2 | Only `S=0` or `S=1` | The requested general dynamic behavior is invalid in eager PyTorch |
 | Unfold with window three, unbounded axis | 4 | `S >= 3` | The original request admits invalid lengths; the single-window boundary also has version-dependent capture guards |
@@ -90,8 +90,10 @@ New positive replay tests cover both frontends on Tract 0.23.11:
 | Unfold middle axis | `4 <= S <= 12` | 4, 5, 8, 12 |
 
 Invalid host inputs test both range boundaries and derived-dimension parity.
-These are qualified subsets of the eager domain, not full arbitrary-length
-support. Two additional tests include `S=1000` in prefix-slice contracts:
+These named-range contracts are qualified subsets of the eager domain.
+Explicit `Dim.AUTO` half-slice replay additionally covers odd and even lengths
+2, 3, 7, 8, 9 and 12; the host validator rejects lengths zero and one. AUTO is
+an opt-in inferred contract, not a replacement for the original named request. Two additional tests include `S=1000` in prefix-slice contracts:
 PyTorch 2.11 passes, while 2.6 excludes that clamp boundary. The middle-axis
 unfold contract including `S=3` passes on 2.6 but fails capture on 2.11.
 Only these specific capture-guard errors are recorded as expected failures;
@@ -104,6 +106,48 @@ contract to make export pass; `Dim.AUTO` remains an explicit inference option.
 Host lower-bound serialization also retains comparisons such as `S >= 1`
 instead of allowing SymPy's positive-symbol assumptions to simplify them to
 `true`. A length-zero input is now rejected when the caller requested `S >= 1`.
+
+## Slice, split and unfold investigation
+
+Direct `torch.export` probes reproduce the half-slice restriction without t2n:
+named-range capture rejects `S // 2 <= S`, including on PyTorch 2.14.1. The
+middle-axis unfold single-window boundary passes on 2.14.1, while 2.11 still
+rejects it. Prefix clamping across 1000 remains a named-range capture
+restriction. Unit-sized examples still specialize; unbounded unfold still
+admits invalid lengths below three. No automatic AUTO fallback or model
+rewrite changes those original requests.
+
+The investigation found and fixed shared lowering for `split_with_sizes` whose
+lengths come from the input shape. The emitter previously attempted to turn
+runtime lengths into Python integers. It now emits cumulative runtime
+boundaries. Scalar integer floor division is materialized before subsequent
+arithmetic, preserving odd-length remainders in expressions such as
+`S - S // 2`. The shared primitive registry generates runtime split sizes for
+both frontends in static and dynamic property tests.
+
+Replay checks both Tract versions and both frontends on a middle axis, with
+half splits, thirds with a remainder, a fixed prefix, and a literal empty
+prefix. Positive runtime lengths cover mixed odd/even inputs; literal empty
+outputs also pass. A runtime length that becomes zero remains a Tract gap:
+its dynamic slice rejects an empty range. A separate message-matched expected
+failure preserves that boundary. The split fragment avoids NNEF's special
+`end=0` meaning so the gap cannot silently return the full axis instead.
+
+Two export-contract fixes support PyTorch 2.6 inference: floor-division shape
+conditions are serialized and evaluated exactly by the host, and integer
+bounds outside Tract's signed-int64 literal range stay in the host manifest.
+Neither is emitted as an unsafe or unparseable Tract optimizer assertion.
+Callers must still use `validate_export_inputs`; these serialized conditions
+remain enforced by the host.
+
+The dynamic-contract suite passes 48 cases on PyTorch 2.6 and 49 on 2.11,
+with six and five recorded boundary failures respectively. All four shared
+runtime-split property configurations pass on both versions.
+
+The whole-model matrix after these changes remains **336 passed, 28 failed,
+one skipped**, with the same original 16 dynamic capture failures. The new
+runtime-split capability is additional coverage, not a relabeling of those
+failures. Mixed-parity slice replay uses the explicitly inferred contract.
 
 ## Quantized weights with the export frontend
 

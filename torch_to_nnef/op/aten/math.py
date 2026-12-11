@@ -202,8 +202,15 @@ def floor_divide(node, op_helper, inference_target, torch_graph, **kwargs):
         and dtype_is_whole_number(divisor_tensor.dtype)
     )
 
+    materialize_integer = (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.has_dynamic_axes
+        and not need_floor
+        and input_tensor.dtype == np.int64
+        and not node.outputs[0].shape
+    )
     suffix = ""
-    if need_floor:
+    if need_floor or materialize_integer:
         suffix = "div"
     out = op_helper.add_single_output_op_from_nnef_tensors(
         node,
@@ -214,7 +221,13 @@ def floor_divide(node, op_helper, inference_target, torch_graph, **kwargs):
         ),
         output_tensor_name_suffix=suffix,
     )
-    if need_floor:
+    if materialize_integer:
+        # TDim division must be evaluated before later arithmetic: treating
+        # S - (S // 2) as S/2 loses the remainder at odd lengths.
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node, "tract_core_cast", inputs=out, attrs={"to": "i64"}
+        )
+    elif need_floor:
         op_helper.add_single_output_op_from_nnef_tensors(
             node, "floor", inputs=out
         )

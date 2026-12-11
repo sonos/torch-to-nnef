@@ -11,11 +11,13 @@ from torch_to_nnef import (
 )
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
+    T2NErrorIOPytorchTractNotISO,
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
+from .utils import TRACT_INFERENCES_TO_TESTS_APPROX
 
 pytestmark = pytest.mark.skipif(
     torch_version() < "2.6.0", reason="torch.export requires 2.6"
@@ -65,6 +67,63 @@ def test_half_slice_parity_contract(tmp_path, frontend, case, parity):
         for invalid in (2 + parity, 9 - parity, 14 + parity):
             with pytest.raises(T2NErrorInvalidArgument):
                 validate_export_inputs(path, _sample(case, invalid))
+
+
+class RuntimeSplit(torch.nn.Module):
+    def __init__(self, case):
+        super().__init__()
+        self.case = case
+
+    def forward(self, x):
+        length = x.shape[1]
+        part = length // 2
+        if self.case == "thirds":
+            part = length // 3
+            sizes = [part, part, length - 2 * part]
+        elif self.case == "fixed_prefix":
+            sizes = [1, length - 1]
+        elif self.case == "empty":
+            sizes = [0, part, length - part]
+        else:
+            sizes = [part, length - part]
+        return x.split(sizes, dim=1)
+
+
+@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
+@pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("case", ["halves", "thirds", "fixed_prefix", "empty"])
+def test_runtime_split_replay(tmp_path, frontend, target, case):
+    lengths = (
+        (12, 3, 4, 5, 7, 9, 13)
+        if case == "thirds"
+        else (12, 2, 3, 4, 5, 7, 9, 13)
+    )
+    run_cases(
+        tmp_path,
+        RuntimeSplit(case),
+        [(torch.randn(2, n, 3),) for n in lengths],
+        frontend=frontend,
+        target=target,
+        shapes=({1: torch.export.Dim.AUTO},)
+        if frontend == Frontend.TORCH_EXPORT
+        else None,
+        axes={"input_0": {1: "S"}} if frontend == Frontend.JIT else None,
+    )
+
+
+@pytest.mark.parametrize("case", ["first_half", "second_half"])
+def test_half_slice_inferred_contract(tmp_path, case):
+    path = run_cases(
+        tmp_path,
+        ContractModel(case),
+        [_sample(case, n) for n in (8, 2, 3, 7, 9, 12)],
+        shapes=({1: torch.export.Dim.AUTO},),
+    )
+    # AUTO is explicitly requested; it infers a domain instead of promising
+    # the caller's named range. Preserve that boundary in the host validator.
+    for length in (0, 1):
+        with pytest.raises(T2NErrorInvalidArgument):
+            validate_export_inputs(path, _sample(case, length))
 
 
 @pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
@@ -168,3 +227,42 @@ def test_prefix_clamp_boundary(tmp_path, bounds, lengths):
                 "PyTorch capture excludes the valid slice clamp boundary"
             )
         raise
+
+
+@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
+@pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_runtime_split_empty_boundary(tmp_path, frontend, target):
+    try:
+        run_cases(
+            tmp_path,
+            RuntimeSplit("thirds"),
+            [(torch.randn(2, n, 3),) for n in (12, 2)],
+            frontend=frontend,
+            target=target,
+            shapes=({1: torch.export.Dim.AUTO},)
+            if frontend == Frontend.TORCH_EXPORT
+            else None,
+            axes={"input_0": {1: "S"}} if frontend == Frontend.JIT else None,
+        )
+    except T2NErrorIOPytorchTractNotISO as exc:
+        if "Invalid slicing range 1..1" in str(exc):
+            pytest.xfail(
+                "Tract rejects a runtime split whose length becomes zero"
+            )
+        raise
+
+
+@pytest.mark.parametrize(
+    "length,expected", [(3, True), (4, False), (-3, False)]
+)
+def test_floor_division_host_condition(length, expected):
+    import sympy
+    from torch.utils._sympy.functions import FloorDiv
+
+    from torch_to_nnef.export_contract import _evaluate
+    from torch_to_nnef.torch_graph.export_shapes import expression_ast
+
+    symbol = sympy.Symbol("s", integer=True)
+    condition = sympy.Eq(FloorDiv(symbol, 2), 1)
+    encoded = expression_ast(condition, {symbol: "S"})
+    assert _evaluate(encoded, {"S": length}) is expected
