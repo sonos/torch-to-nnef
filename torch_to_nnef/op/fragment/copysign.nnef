@@ -1,15 +1,10 @@
-# `|a|` with the sign of `b`. PyTorch treats `b == +0` and `b == -0`
-# distinctly via the sign bit; our `ge(b, 0.0)` returns true for both
-# zeros (positive-zero path), which matches `copysign(a, 0.0)` =
-# `+|a|` but diverges on `copysign(a, -0.0)`: torch returns `-|a|`,
-# we still return `+|a|`. Documented edge case; the bulk of the
-# domain matches.
+# Include negative zero: its reciprocal is negative infinity.
 fragment copysign(
     a: tensor<scalar>,
     b: tensor<scalar>
 ) -> ( output: tensor<scalar> )
 {
-    abs_a       = abs(a);
-    b_nonneg    = ge(b, mul(b, 0.0));
-    output      = select(b_nonneg, abs_a, sub(mul(abs_a, 0.0), abs_a));
+    abs_a = abs(a);
+    negative = or(lt(b, 0.0), and(eq(b, 0.0), lt(div(1.0, b), 0.0)));
+    output = select(negative, mul(abs_a, -1.0), abs_a);
 }

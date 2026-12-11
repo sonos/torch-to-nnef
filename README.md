@@ -72,6 +72,10 @@ PyTorch >= 1.10.0 on Linux and macOS, against the last two major tract releases 
 
 The NeMo ASR add-on requires Python >= 3.11 to use patched Pillow releases.
 
+JIT remains the default. PyTorch >= 2.6 also supports an opt-in
+[experimental torch.export frontend](docs/tutos/14_export_frontend.md), with
+explicit input contracts and documented whole-model parity gaps.
+
 ## Learn more
 
 The full documentation has step by step tutorials (from a first image classifier to LLM export), the export API reference, and the list of supported operators:

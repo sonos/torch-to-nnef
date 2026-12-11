@@ -1538,6 +1538,34 @@ def _split_with_sizes_sample_st() -> st.SearchStrategy[OpSample]:
     return _draw()
 
 
+def _runtime_split_sample_st() -> st.SearchStrategy[OpSample]:
+    """Fixed output count with lengths computed from a dynamic input axis."""
+
+    @st.composite
+    def _draw(draw) -> OpSample:
+        sections = draw(st.integers(2, 3))
+        length = draw(st.integers(sections, 25))
+        width = draw(st.integers(1, 4))
+        x = draw(
+            tensor_st(
+                (length, width),
+                torch.float32,
+                finite=True,
+                domain=Interval(-10.0, 10.0),
+            )
+        )
+
+        def op(t):
+            part = t.shape[0] // sections
+            sizes = [part] * (sections - 1)
+            sizes.append(t.shape[0] - part * (sections - 1))
+            return torch.ops.aten.split_with_sizes.default(t, sizes, 0)
+
+        return OpSample(inputs=(x,), module=UnaryPrimitive(op))
+
+    return _draw()
+
+
 def _unfold_sample_st() -> st.SearchStrategy[OpSample]:
     """`Tensor.unfold(dim, size, step)`: sliding-window view."""
 
@@ -2064,6 +2092,13 @@ def _concat_split_specs() -> T.List[OpSpec]:
             aten_ops=("split_with_sizes",),
             sample_st=_split_with_sizes_sample_st(),
             tolerance=EXACT,
+        ),
+        OpSpec(
+            name="split_with_sizes-runtime",
+            aten_ops=("split_with_sizes",),
+            sample_st=_runtime_split_sample_st(),
+            tolerance=EXACT,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="unfold",

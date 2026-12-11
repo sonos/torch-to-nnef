@@ -72,7 +72,9 @@ def check_non_concretized_tract_interp(inference_target, export_path):
     test_suite.test_samples,
     ids=test_suite.ids,
 )
-def test_complex_and_fft_export(id, test_input, model, inference_target):
+def test_complex_and_fft_export(
+    id, test_input, model, inference_target, e2e_frontend
+):
     """Test simple models."""
     if torch_version() < "1.11.0":
         pytest.skip("Skipping for torch < 1.11")
@@ -89,9 +91,45 @@ def test_complex_and_fft_export(id, test_input, model, inference_target):
                 "tract_assert B >= 1",
             ]
     check_model_io_test(
-        model=model,
+        model=deepcopy(model),
         test_input=test_input,
-        inference_target=inference_target,
+        inference_target=deepcopy(inference_target),
+        frontend=e2e_frontend,
         custom_extensions=custom_extensions,
         callback_post_export=check_non_concretized_tract_interp,
+    )
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_audio_replay_filterbank(e2e_frontend, inference_target):
+    from torch_to_nnef import Frontend
+
+    export = e2e_frontend == Frontend.TORCH_EXPORT
+    shapes = (
+        ({1: torch.export.Dim("S", min=257, max=32000)}, {}) if export else None
+    )
+    target = deepcopy(inference_target)
+    if not export:
+        target = target.with_dynamic_axes({"input_0": {1: "S"}})
+    check_model_io_test(
+        FilterbankFeatures(dither=False, pad_to=0),
+        (torch.randn(1, 16000), torch.tensor([16000])),
+        target,
+        frontend=e2e_frontend,
+        export_dynamic_shapes=shapes,
+        custom_extensions=(
+            None
+            if export
+            else ["tract_assert S >= 257", "tract_assert S <= 32000"]
+        ),
+        replay_inputs=[
+            (torch.randn(1, n), torch.tensor([valid]))
+            for n, valid in (
+                (257, 257),
+                (320, 320),
+                (320, 0),
+                (20000, 16000),
+                (20000, 20000),
+            )
+        ],
     )

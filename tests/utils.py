@@ -17,6 +17,7 @@ from torch.nn.utils.weight_norm import WeightNorm
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.export import export_model_to_nnef
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target import (
     InferenceTarget,
     KhronosNNEF,
@@ -166,6 +167,9 @@ def check_model_io_test(
     unit_test_naming=None,
     allow_same_io_names=False,
     check_io_names_qte_match=True,
+    frontend: Frontend = Frontend.JIT,
+    replay_inputs=(),
+    export_dynamic_shapes=None,
 ):
     unittest_slug = datetime.now().strftime("%Y_%m_%d")
     if unit_test_naming:
@@ -228,6 +232,8 @@ def check_model_io_test(
             custom_extensions=custom_extensions,
             allow_same_io_names=True,
             check_io_names_qte_match=check_io_names_qte_match,
+            frontend=frontend,
+            export_dynamic_shapes=export_dynamic_shapes,
         )
         export_path = exported_path
         if DUMP_DIRPATH:
@@ -240,6 +246,25 @@ def check_model_io_test(
             )
             shutil.copy(
                 outputs_npz_path, dump_test_tz_path.with_suffix(".outputs.npz")
+            )
+        for replay_input in replay_inputs:
+            build_io(
+                model,
+                replay_input,
+                input_bundle_path=inputs_npz_path,
+                output_bundle_path=outputs_npz_path,
+                input_names=input_names,
+                output_names=output_names,
+            )
+            if frontend == Frontend.TORCH_EXPORT:
+                from torch_to_nnef import validate_export_inputs
+
+                validate_export_inputs(export_path, replay_input)
+            inference_target.tract_cli.assert_io(
+                export_path,
+                inputs_npz_path,
+                outputs_npz_path,
+                check_tolerance=inference_target.check_io_tolerance,
             )
         if callback_post_export is not None:
             callback_post_export(inference_target, export_path)

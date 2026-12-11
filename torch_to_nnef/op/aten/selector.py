@@ -65,9 +65,16 @@ def _const_tensor(node, allow_traced=True):
 
 def _should_cast_for_select(inp, expected_np_dtype):
     """Return True when `select` inputs should be cast to the expected dtype."""
-    return (inp.dtype != expected_np_dtype) or (
-        np.prod(inp.shape) == 1
-        and inp.dtype not in (np.float32, np.int64, np.bool_)
+    # Shape arithmetic can carry i64 metadata but become TDim in Tract.
+    # A select requires identical concrete branch dtypes; cast at this tensor
+    # boundary even when the recorded dtype already says i64.
+    return (
+        expected_np_dtype == np.int64
+        or (inp.dtype != expected_np_dtype)
+        or (
+            np.prod(inp.shape) == 1
+            and inp.dtype not in (np.float32, np.int64, np.bool_)
+        )
     )
 
 

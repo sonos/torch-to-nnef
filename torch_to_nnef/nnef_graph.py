@@ -23,7 +23,10 @@ from torch_to_nnef.op.custom_extractors import (
     ModuleInfoExtractor,
 )
 from torch_to_nnef.op.extras import t2n_extra_to_nnef_tensor_and_ops
-from torch_to_nnef.op.helper import add_nnef_operation
+from torch_to_nnef.op.helper import (
+    add_nnef_operation,
+    get_or_add_tensor_variable_in_nnef,
+)
 from torch_to_nnef.op.quantized import quantized_node_to_nnef_tensor_and_ops
 from torch_to_nnef.torch_graph import (
     MAP_TO_NOP,
@@ -61,19 +64,23 @@ class TorchToNGraphExtractor:
         forced_inputs_names: T.Optional[T.List[str]] = None,
         forced_outputs_names: T.Optional[T.List[str]] = None,
         check_io_names_qte_match: bool = True,
+        ir_graph=None,
     ):
         self.model = model
         LOGGER.info("start to translate PyTorch to internal IR")
-        self._torch_ir_graph = module_tracer_into_ir_graph(
-            TorchModuleTracer(
-                model,
-                args=args,
-            ),
-            forced_inputs_names=forced_inputs_names,
-            forced_outputs_names=forced_outputs_names,
-            nnef_variable_naming_scheme=nnef_variable_naming_scheme,
-            is_root_module=True,
-        )
+        if ir_graph is None:
+            self._torch_ir_graph = module_tracer_into_ir_graph(
+                TorchModuleTracer(
+                    model,
+                    args=args,
+                ),
+                forced_inputs_names=forced_inputs_names,
+                forced_outputs_names=forced_outputs_names,
+                nnef_variable_naming_scheme=nnef_variable_naming_scheme,
+                is_root_module=True,
+            )
+        else:
+            self._torch_ir_graph = ir_graph
         LOGGER.info("translated PyTorch to internal IR")
         self._forced_inputs_names = forced_inputs_names
         self._forced_outputs_names = forced_outputs_names
@@ -314,7 +321,13 @@ class TorchToNGraphExtractor:
                 inode.name = new_name
 
         self.g.outputs = [
-            name_to_tensor[_.export_name] for _ in self._torch_ir_graph.outputs
+            get_or_add_tensor_variable_in_nnef(
+                self.g,
+                _,
+                name_to_tensor,
+                force_full_output_tensor_name=_.export_name,
+            )
+            for _ in self._torch_ir_graph.outputs
         ]
         finalize_block_weight_uses(self.g)
         if self._forced_outputs_names is not None:
@@ -332,12 +345,18 @@ class TorchToNGraphExtractor:
                     f"\t- with graph outputs: {self.g.outputs}"
                 )
             # still needed since some .remap_node in ._add_operators may araise
+            original_outputs = list(self.g.outputs)
+            named_outputs = []
             for onode, new_name in zip(
-                self.g.outputs, self._forced_outputs_names, strict=False
+                original_outputs, self._forced_outputs_names, strict=False
             ):
                 if onode.name == new_name:
+                    named_outputs.append(onode)
                     continue
-                if onode.name in self._forced_inputs_names:
+                if (
+                    onode.name in self._forced_inputs_names
+                    or sum(t is onode for t in original_outputs) > 1
+                ):
                     # Create an explicit pass-through op so the output becomes
                     # a distinct named tensor without changing the input name.
                     LOGGER.info(
@@ -359,12 +378,11 @@ class TorchToNGraphExtractor:
                         outputs=(alias,),
                         attribs={},
                     )
-                    # (ListView not assignable)
-                    self.g.outputs = [
-                        (alias if t is onode else t) for t in self.g.outputs
-                    ]
+                    named_outputs.append(alias)
                 else:
                     onode.name = new_name
+                    named_outputs.append(onode)
+            self.g.outputs = named_outputs
         LOGGER.info("translated internal IR to NNEF Graph object sucessfully")
 
     def parse(self) -> NGraph:

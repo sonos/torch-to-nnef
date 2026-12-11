@@ -1,0 +1,13 @@
+extension tract_registry tract_core;
+
+# Explicit qparams preserve int8 weights without array-valued graph.quant.
+fragment native_per_channel_linear(
+    input: tensor<scalar>, weight: tensor<scalar>, bias: tensor<integer>,
+    expr: string, a0: integer, a_scale: scalar,
+    b0: integer[], b_scale: scalar[], c0: integer, c_scale: scalar
+) -> (output: tensor<scalar>) {
+    output = tract_core_einsum_q([input, weight], bias = bias,
+        expr = expr, acc = 'i32', output = 'u8',
+        a0 = a0, a_scale = a_scale, b0 = b0, b_scale = b_scale,
+        c0 = c0, c_scale = c_scale);
+}

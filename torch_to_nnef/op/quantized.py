@@ -6,6 +6,7 @@ Maybe usefull when looking at X:
     packed_params._method_names()
 """
 
+import string
 import typing as T
 
 import numpy as np
@@ -13,6 +14,7 @@ import torch
 from nnef_tools.model import Operation as NOperation
 from nnef_tools.model import Tensor as NTensor
 
+from torch_to_nnef.dtypes import TORCH_TO_NUMPY_DTYPE
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import InferenceTarget, TractNNEF
 from torch_to_nnef.op.helper import (
@@ -124,27 +126,45 @@ def _weight_bias(g, node, weight, bias, name_to_tensor, inference_target):
         name_to_tensor=name_to_tensor,
         inference_target=inference_target,
     )
+    if weight.qscheme() == torch.per_channel_affine:
+        if weight.q_per_channel_axis() != 0:
+            raise T2NErrorNotImplemented(
+                "native quantized weights require output-channel quantization"
+            )
+        if (
+            not isinstance(inference_target, TractNNEF)
+            or inference_target.version < "0.22.1"
+        ):
+            raise T2NErrorNotImplemented(
+                "per-channel native weights require Tract >= 0.22.1"
+            )
+        # graph.quant accepts scalar quantization only. Keep the integer codes
+        # with identity quantization; the operator receives the real qparams.
+        weight_ref.quant.update(scale=1.0, zero_point=0)
+    per_channel = weight.qscheme() == torch.per_channel_affine
+    if per_channel and bias is None:
+        bias = torch.zeros(weight.shape[0])
     bias_ref = None
-    if bias is not None and not (bias == 0).all():
+    if bias is not None and (per_channel or not (bias == 0).all()):
         # we assume whatever qsheme is bias will always be float
         name = onode.export_name + "_bias"
         input_quant_infos = node.inputs[0].quant
         qscheme = weight.qscheme()
         if qscheme == torch.per_channel_affine:
             qscale = weight.q_per_channel_scales()
-            qzerop = weight.q_per_channel_zero_points()
         elif qscheme == torch.per_tensor_affine:
             qscale = weight.q_scale()
-            qzerop = weight.q_zero_point()
         else:
             raise T2NErrorNotImplemented(
                 f"not suported quantization scheme {qscheme}"
             )
 
+        # Bias is added to the centered int32 accumulator: its zero point
+        # is zero, independently of the weight zero point.
         bias_ref = NTensor(
             g,
             name,
-            data=(bias.data / (qscale * input_quant_infos["scale"]) + qzerop)
+            data=(bias.data / (qscale * input_quant_infos["scale"]))
             .round()
             .numpy()
             .astype(np.int32),
@@ -173,18 +193,19 @@ def _output_tensor_from_s_and_zp(
     scale_node,
     zero_point_node,
     suffix_output_tensor: str = "",
+    dtype=np.uint8,
 ):
     out_tensor_name = f"{onode.export_name}{suffix_output_tensor}"
     output_tensor = NTensor(
         graph=g,
         name=out_tensor_name,
-        dtype=np.uint8,
+        dtype=dtype,
         shape=onode.shape,
         quant={
             "scale": scale_node.data,
             "zero_point": zero_point_node.data,
-            "bits": 8,
-            "signed": False,
+            "bits": np.dtype(dtype).itemsize * 8,
+            "signed": np.issubdtype(dtype, np.signedinteger),
             "symmetric": False,
             "op-name": "zero_point_linear_quantize",
         },
@@ -248,53 +269,53 @@ def _conv(
     if bias_ref is not None:
         inputs.append(bias_ref)
 
-    # original
+    attribs = {
+        "dilation": list(dilation),
+        "padding": [
+            (pad, pad) if isinstance(pad, int) else pad for pad in padding
+        ],
+        "stride": list(stride),
+        "groups": groups,
+        "border": "constant",
+    }
+    per_channel = conv_weight.qscheme() == torch.per_channel_affine
+    if per_channel:
+        if inference_target.version < "0.23.11":
+            raise T2NErrorNotImplemented(
+                "per-channel native convolution requires Tract >= 0.23.11"
+            )
+        # qconv uses A for the kernel, B for activations.
+        attribs.update(
+            _per_channel_qparams(
+                input_node, conv_weight, scale_node, zero_point_node
+            )
+        )
+        for suffix in ("0", "_scale"):
+            attribs["a" + suffix], attribs["b" + suffix] = (
+                attribs["b" + suffix],
+                attribs["a" + suffix],
+            )
     NOperation(
         graph=g,
-        type="conv",
+        type="tract_core_qconv" if per_channel else "conv",
         inputs=tuple(inputs),
         outputs=output_tensor,
-        attribs={
-            "dilation": list(dilation),
-            "padding": [
-                (pad, pad) if isinstance(pad, int) else pad for pad in padding
-            ],
-            "stride": list(stride),
-            "groups": groups,
-            "border": "constant",
-        },
+        attribs=attribs,
     )
 
-    # NOTE: Shall I use qconv instead ?
-    # does not seems to work better on unit tests, nor full model export
-    # --> fail compaction
-    #
-    # but add zp and scale for all IO see: /tract/nnef/src/ops/core/qconv.rs
-    #
-    # NOperation(
-    #     graph=g,
-    #     type="tract_core_qconv",
-    #     inputs=tuple(inputs),
-    #     outputs=output_tensor,
-    #     attribs={
-    #         "dilation": list(dilation),
-    #         "padding": [
-    #             (pad, pad) if isinstance(pad, int) else pad for pad in padding
-    #         ],
-    #         "stride": list(stride),
-    #         "groups": groups,
-    #         "border": "constant",
-    #         # specific to qconv
-    #         "a0": input_node.quant["zero_point"],
-    #         "a_scale": input_node.quant["scale"],
-    #         "b0": conv_weight.q_zero_point(),
-    #         "b_scale": conv_weight.q_scale(),
-    #         "c0": node.outputs[0].quant["zero_point"],
-    #         "c_scale": node.outputs[0].quant["scale"],
-    #     },
-    # )
-
     return output_tensor
+
+
+def _per_channel_qparams(input_node, weight, scale_node, zero_point_node):
+    zeros = weight.q_per_channel_zero_points()
+    return {
+        "a0": input_node.quant["zero_point"],
+        "a_scale": input_node.quant["scale"],
+        "b0": int(zeros[0]) if (zeros == zeros[0]).all() else zeros.tolist(),
+        "b_scale": weight.q_per_channel_scales().tolist(),
+        "c0": zero_point_node.data,
+        "c_scale": scale_node.data,
+    }
 
 
 def _linear(
@@ -304,12 +325,13 @@ def _linear(
 
     packed_params = packed_params_node.data
     weight, bias = packed_params.unpack()
-    for _ in range(input_node.rank - len(weight.shape)):
-        weight = weight.unsqueeze(0)
-
-    if bias is not None:
-        for _ in range(input_node.rank - len(bias.shape)):
-            bias = bias.unsqueeze(0)
+    per_channel = weight.qscheme() == torch.per_channel_affine
+    if not per_channel:
+        for _ in range(input_node.rank - len(weight.shape)):
+            weight = weight.unsqueeze(0)
+        if bias is not None:
+            for _ in range(input_node.rank - len(bias.shape)):
+                bias = bias.unsqueeze(0)
 
     weight_ref, bias_ref = _weight_bias(
         g, node, weight, bias, name_to_tensor, inference_target
@@ -330,8 +352,26 @@ def _linear(
     if bias_ref is not None:
         inputs.append(bias_ref)
 
+    attrs = {}
+    if per_channel:
+        attrs = _per_channel_qparams(
+            input_node, weight, scale_node, zero_point_node
+        )
+        rank = input_node.rank
+        batch_axes = string.ascii_letters.replace("k", "").replace("n", "")[
+            : rank - 1
+        ]
+        # A wrapper keeps bias as a positional graph dependency instead of
+        # an identifier hidden in attributes.
+        if not isinstance(attrs["b0"], list):
+            attrs["b0"] = [attrs["b0"]] * weight.shape[0]
+        attrs["expr"] = f"{batch_axes}k,nk,n,,,n,n,,->{batch_axes}n"
     NOperation(
-        graph=g, type="linear", inputs=tuple(inputs), outputs=output_tensor
+        graph=g,
+        type="native_per_channel_linear" if per_channel else "linear",
+        inputs=tuple(inputs),
+        outputs=output_tensor,
+        attribs=attrs,
     )
     return output_tensor
 
@@ -369,7 +409,12 @@ def conv1d(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
 @OP_REGISTRY.register()
 def linear(g, node, name_to_tensor, inference_target, **kwargs):
     """Map PyTorch: 'quantized:linear' to NNEF."""
-    _linear(node, g, name_to_tensor, inference_target)
+    output = _linear(node, g, name_to_tensor, inference_target)
+    return (
+        [output.producer.type]
+        if output.producer.type == "native_per_channel_linear"
+        else []
+    )
 
 
 @OP_REGISTRY.register()
@@ -390,6 +435,11 @@ def linear_relu(g, node, name_to_tensor, inference_target, **kwargs):
         inputs=linear_output_tensor,
     )
     out.quant = linear_output_tensor.quant
+    return (
+        [linear_output_tensor.producer.type]
+        if linear_output_tensor.producer.type == "native_per_channel_linear"
+        else []
+    )
 
 
 @OP_REGISTRY.register()
@@ -433,53 +483,61 @@ def math_op_binary(
         _,
     ) = node.inputs  # _, _ are c_scale_node, c_offset_node
     out_node = node.outputs[0]
-    out_nnef_tensor_ref = add_quantized_tensor_to_ngraph(
-        g, out_node, out_node.tracing_data, name_to_tensor
+    # Output qparams are explicit IR inputs, not eager tracing samples.
+    out_nnef_tensor_ref = _output_tensor_from_s_and_zp(
+        g,
+        name_to_tensor,
+        out_node,
+        node.inputs[2],
+        node.inputs[3],
+        dtype=TORCH_TO_NUMPY_DTYPE[out_node.dtype],
     )
 
     x1_tensor = name_to_tensor[x1_node.export_name]
     x2_tensor = name_to_tensor[x2_node.export_name]
-    if isinstance(inference_target, TractNNEF) and op_type not in [
-        "mul",
-        "add",
-        "div",
-    ]:
-        # assume tract target
-        # Tract is not assuming any alignment to do when applying
-        # mul, add, div ...
-        x1_out_nnef_tensor_ref = add_quantized_tensor_to_ngraph(
-            g,
-            x1_node,
-            out_node.tracing_data,
-            name_to_tensor,
-            tensor_name="casted_aligned",
-        )
-        NOperation(
-            graph=g,
-            type="tract_core_cast",
-            name=f"{x1_node.export_name}_cast_align",
-            inputs=(x1_tensor),
-            outputs=tuple([x1_out_nnef_tensor_ref]),
-        )
-        x1_tensor = x1_out_nnef_tensor_ref
-        if x1_node.export_name == x2_node.export_name:
-            x2_tensor = x1_out_nnef_tensor_ref
-        else:
-            x2_out_nnef_tensor_ref = add_quantized_tensor_to_ngraph(
+    if (
+        isinstance(inference_target, TractNNEF)
+        and x1_tensor.quant != x2_tensor.quant
+    ):
+        # Tract's NNEF binary loader requires matching input datum types.
+        # Requantizing either branch before arithmetic can round or saturate
+        # values that would cancel in a residual sum. Dequantize activations,
+        # perform arithmetic, then quantize once to the requested output.
+        float_inputs = []
+        for index, source in enumerate((x1_tensor, x2_tensor)):
+            value = NTensor(
                 g,
-                x2_node,
-                out_node.tracing_data,
-                name_to_tensor,
-                tensor_name="casted_aligned",
+                name=f"{out_node.export_name}_operand_{index}_float",
+                shape=source.shape,
+                dtype=np.float32,
             )
             NOperation(
                 graph=g,
                 type="tract_core_cast",
-                name=f"{x2_node.export_name}_cast_align",
-                inputs=(x2_tensor),
-                outputs=tuple([x2_out_nnef_tensor_ref]),
+                inputs=(source,),
+                outputs=value,
+                attribs={"to": "f32"},
             )
-            x2_tensor = x2_out_nnef_tensor_ref
+            float_inputs.append(value)
+        result = NTensor(
+            g,
+            name=f"{out_node.export_name}_float",
+            shape=out_nnef_tensor_ref.shape,
+            dtype=np.float32,
+        )
+        NOperation(
+            graph=g,
+            type=op_type,
+            inputs=tuple(float_inputs),
+            outputs=result,
+        )
+        NOperation(
+            graph=g,
+            type="tract_core_cast",
+            inputs=(result,),
+            outputs=out_nnef_tensor_ref,
+        )
+        return
 
     NOperation(
         graph=g,
@@ -521,7 +579,7 @@ def quantized_node_to_nnef_tensor_and_ops(
 ):
     ops_family, op_name = node.kind.split("::")
     assert ops_family == "quantized"
-    OP_REGISTRY.get(op_name)(
+    return OP_REGISTRY.get(op_name)(
         g=g,
         node=node,
         name_to_tensor=name_to_tensor,

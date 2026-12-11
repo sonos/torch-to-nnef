@@ -1,4 +1,10 @@
+import nnef
+import numpy as np
+from nnef_tools.model import Operation as NOperation
+from nnef_tools.model import Tensor as NTensor
+
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import (
     AtenOpRegistry,
     add_multi_output_op,
@@ -7,7 +13,7 @@ from torch_to_nnef.op.helper import (
     get_or_add_tensor_variable_in_nnef,
     pick_axis,
 )
-from torch_to_nnef.torch_graph import PythonConstant
+from torch_to_nnef.torch_graph import PythonConstant, TensorVariable
 
 OP_REGISTRY = AtenOpRegistry()
 
@@ -22,8 +28,8 @@ def split_with_sizes(g, node, name_to_tensor, **kwargs):
     does not register it, so we re-express each output as a `slice`.
 
     ``ratio_node`` may be a ``PythonConstant`` (literal sizes from the trace)
-    or a ``TensorVariable`` whose data is shape-derived (e.g. fused-qkv
-    splits like ``x.shape[-1] // 3``); both cases are unwrapped to plain ints.
+    or a list containing runtime shape-derived sizes. Literal sizes use
+    static slices; runtime sizes retain their cumulative offsets.
     """
     (input_node, ratio_node, axis_node) = node.inputs
     assert isinstance(axis_node, PythonConstant)
@@ -34,6 +40,12 @@ def split_with_sizes(g, node, name_to_tensor, **kwargs):
     ratio_data = ratio_node.data
     if hasattr(ratio_data, "tolist"):
         ratio_data = ratio_data.tolist()
+    if any(
+        isinstance(x, TensorVariable) and x.data is None for x in ratio_data
+    ):
+        return _dynamic_split_with_sizes(
+            g, node, name_to_tensor, ratio_data, **kwargs
+        )
 
     def _as_int(x):
         if hasattr(x, "data"):
@@ -72,6 +84,120 @@ def split_with_sizes(g, node, name_to_tensor, **kwargs):
         if inputs.quant:
             out.quant = inputs.quant
         current_dim_elm_idx += n_elements
+
+
+def _division_free_split_count(tensor):
+    """Only retain symbolic lengths whose arithmetic cannot lose remainders."""
+    if tensor.data is not None:
+        return True
+    op = tensor.producer
+    if op is None:
+        return False
+    if op.type == "tract_core_shape_of":
+        return True
+    return op.type in {"add", "sub", "mul", "neg", "slice", "squeeze"} and all(
+        _division_free_split_count(value) for value in op.inputs
+    )
+
+
+def _runtime_split_count(g, tensor, cache, prefix):
+    """Evaluate split arithmetic as integers without changing shape consumers.
+
+    Tract's symbolic algebra can simplify S - S//2 to S/2. Clone only the
+    arithmetic feeding split bounds and cast its leaves before evaluation;
+    the original symbolic expressions remain available to reshape and expand.
+    """
+    if tensor in cache:
+        return cache[tensor]
+    if tensor.data is not None:
+        return tensor
+    op = tensor.producer
+    out = NTensor(
+        g,
+        name=f"{prefix}_{tensor.name}_split_i64",
+        shape=tensor.shape,
+        dtype=np.int64,
+    )
+    cache[tensor] = out
+    if op is not None and op.type in {"add", "sub", "mul", "div", "neg"}:
+        inputs = tuple(
+            _runtime_split_count(g, value, cache, prefix) for value in op.inputs
+        )
+        NOperation(
+            g, type=op.type, inputs=inputs, outputs=(out,), attribs=op.attribs
+        )
+    else:
+        NOperation(
+            g,
+            type="tract_core_cast",
+            inputs=(tensor,),
+            outputs=(out,),
+            attribs={"to": "i64"},
+        )
+    return out
+
+
+def _dynamic_split_with_sizes(
+    g, node, name_to_tensor, sizes, inference_target, **kwargs
+):
+    """Keep shape-derived split lengths and cumulative offsets at runtime."""
+    if (
+        not isinstance(inference_target, TractNNEF)
+        or inference_target.version < "0.21.7"
+    ):
+        raise T2NErrorNotImplemented(
+            "dynamic split sizes require Tract >= 0.21.7"
+        )
+    input_node, _, axis_node = node.inputs
+    inputs = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
+    begin = NTensor(
+        g,
+        name=f"{node.outputs[0].export_name}_split_zero",
+        shape=[],
+        dtype=np.int64,
+        data=np.array(0, dtype=np.int64),
+    )
+    begin_attr = 0
+    runtime_counts = {}
+    for out_node, size in zip(node.outputs, sizes, strict=True):
+        if not isinstance(size, (PythonConstant, TensorVariable)):
+            size = PythonConstant(f"{out_node.export_name}_split_size", size)
+        count = get_or_add_tensor_variable_in_nnef(g, size, name_to_tensor)
+        symbolic_count = count if _division_free_split_count(count) else None
+        count = _runtime_split_count(
+            g, count, runtime_counts, node.outputs[0].export_name
+        )
+        end = NTensor(
+            g,
+            name=f"{out_node.export_name}_split_end",
+            shape=[],
+            dtype=np.int64,
+        )
+        NOperation(g, type="add", inputs=(begin, count), outputs=(end,))
+        out = add_tensor_variable_node_as_nnef_tensor(
+            g, out_node, name_to_tensor, prevent_variable=True
+        )
+        length = symbolic_count if symbolic_count is not None else count
+        attrs = {
+            "axis": pick_axis(input_node, axis_node.data),
+            "begin": begin_attr,
+            "length": int(length.data.item())
+            if length.data is not None
+            else nnef.Identifier(length.name),
+        }
+        cast_and_add_nnef_operation(
+            name_to_tensor=name_to_tensor,
+            graph=g,
+            type="dyn_split_slice",
+            inputs=inputs,
+            outputs=(out,),
+            attribs=attrs,
+        )
+        if inputs.quant:
+            out.quant = inputs.quant
+        begin = end
+        begin_attr = nnef.Identifier(end.name)
+    return ["dyn_split_slice"]
 
 
 @OP_REGISTRY.register()
