@@ -66,8 +66,8 @@ activation qparams still fail explicitly.
 Calibrated residual MLP/CNN tests also cover fusion, conversion, changed inputs
 and batch sizes, and exact int8 archive payloads. Residual arithmetic between
 branches with different qparams uses float activations before one output
-quantization; weights remain integer. Exact half-step input quantization can
-still differ from PyTorch by one quantization step.
+quantization; weights remain integer. Input quantization explicitly rounds to
+nearest-even before adding the zero point, matching PyTorch at half-step inputs.
 
 The original whole-model matrix on PyTorch 2.6 passes 140/140 JIT configurations
 and 120/140 export configurations. The remaining cases include:

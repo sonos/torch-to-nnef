@@ -536,8 +536,19 @@ The combined whole-model, native bridge and existing quantization suites pass
 119 cases on PyTorch 2.6 and 119 on 2.11. This establishes converted-model parity
 for these configurations, not accuracy of quantization against the float model.
 
-An isolated quantize/dequantize probe still differs at exact half-step inputs:
-with scale 0.25, zero point 127 and input 0.125, PyTorch returns 0 while Tract
-0.23.11 returns 0.25. It reproduces through both frontends on PyTorch 2.11.
-The focused arithmetic tests use on-grid inputs to separate this input-quantizer
-rounding limit from residual arithmetic. No numerical tolerances were widened.
+An isolated quantize/dequantize probe exposed an input-rounding mismatch:
+with scale 0.25, zero point 127 and input 0.125, PyTorch returned 0 while a
+Tract quantizing cast returned 0.25. PyTorch rounds before adding the zero point;
+the generic cast rounded after adding it. Shared input-quantization lowering now
+multiplies by the reciprocal scale, rounds to nearest-even, and restores the
+scale before encoding through the cast. This avoids changing Tract's generic
+cast semantics and preserves integer layer weights.
+
+`tests/test_quantization_rounding.py` checks exact output equality through both
+frontends and Tract 0.22.1/0.23.11, with scales 0.25 and 0.1, zero points
+0, 1, 126, 127, 128 and 255, positive/negative half-steps, adjacent float32 values
+and saturation. The residual tests now include half-grid input replay too.
+The combined quantization suites pass 167 cases on both PyTorch 2.6 and 2.11;
+no numerical tolerances were widened. This qualification concerns float32 to
+quint8 input quantization; it does not assert every native kernel's rounding
+behavior or arbitrary quantized dtypes.

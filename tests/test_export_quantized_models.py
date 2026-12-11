@@ -174,12 +174,12 @@ def test_unequal_scale_arithmetic(tmp_path, frontend, operation, version):
     # Requantizing it before addition would destroy cancellation (30 - 16).
     left = torch.tensor([[-16.0, 15.875, 0.125, -0.125]])
     right = torch.tensor([[30.0, -30.0, 0.25, -0.25]])
-    # Keep inputs on their quantization grids: input quantizer half-way
-    # rounding differs between PyTorch and Tract and is a separate concern.
+    # Half-grid replay also checks input rounding before residual arithmetic.
     cases = [
         (left, right),
         (-left, -right),
         (left.roll(1, -1), right.roll(2, -1)),
+        (left / 2, right / 2),
     ]
     run_cases(
         tmp_path,
