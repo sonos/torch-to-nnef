@@ -111,8 +111,9 @@ instead of allowing SymPy's positive-symbol assumptions to simplify them to
 
 Direct `torch.export` probes reproduce the half-slice restriction without t2n:
 named-range capture rejects `S // 2 <= S`, including on PyTorch 2.14.1. The
-middle-axis unfold single-window boundary passes on 2.14.1, while 2.11 still
-rejects it. Prefix clamping across 1000 remains a named-range capture
+middle-axis unfold single-window boundary is capture-mode dependent on 2.14.1:
+strict capture can succeed, but direct ExportedProgram replay at length three
+still rejects a singleton-window guard. PyTorch 2.11 rejects that boundary. Prefix clamping across 1000 remains a named-range capture
 restriction. Unit-sized examples still specialize; unbounded unfold still
 admits invalid lengths below three. No automatic AUTO fallback or model
 rewrite changes those original requests.
@@ -411,3 +412,23 @@ The replay tests cover the cases listed above, not general multi-size replay,
 recurrent-state replay or streaming/pulsing parity for every model. See
 [the contributor guide](add_new_aten_op.md#whole-model-frontend-parity) for
 frontend selection and CI artifact details.
+
+
+## CI qualification after split and recurrent fixes
+
+At commit `f49b87b8`, both property jobs, the locked-dependency suite, PyTorch 2.11
+audio replay, core suites, legacy PyTorch suites, and JIT zoo jobs passed in CI.
+The export zoo job reports 155 passed and the same 28 known failures on PyTorch
+2.6. The separate cargo-deny failure concerns yanked `owned_ttf_parser` in the
+YOLO example and is independent of frontend behavior.
+
+This is not full frontend parity or a switch of the default. The draft remains
+open while the declared support boundary and treatment of the known-failure zoo
+job are reviewed. Keep unexpected errors as failures; do not make that job green
+by ignoring all capture errors. A future gating baseline should identify each
+accepted limitation precisely and still detect new failures and fixed cases.
+
+The [frontend guide](../tutos/14_export_frontend.md) describes the opt-in API,
+host validation requirement, tested behavior and exclusions. Standalone upstream
+reproducers distinguish PyTorch capture limits from Tract runtime boundaries;
+no upstream fixes are assumed by this branch.

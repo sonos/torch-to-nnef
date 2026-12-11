@@ -1,0 +1,80 @@
+# Experimental torch.export frontend
+
+JIT remains the default frontend. With PyTorch 2.6 or newer, select
+`Frontend.TORCH_EXPORT` to capture an eager module through `torch.export`.
+Both frontends use the same TorchOp/Data IR and NNEF emitters. Unsupported
+capture fails explicitly; there is no automatic JIT fallback.
+
+## Export and validate a dynamic model
+
+```python
+import torch
+from torch_to_nnef import (
+    Frontend,
+    TractNNEF,
+    export_model_to_nnef,
+    validate_export_inputs,
+)
+
+model = torch.nn.Linear(8, 4).eval()
+example = torch.randn(4, 8)
+artifact = export_model_to_nnef(
+    model,
+    (example,),
+    "linear.nnef.tgz",
+    TractNNEF.latest(),
+    frontend=Frontend.TORCH_EXPORT,
+    input_names=["signal"],
+    export_dynamic_shapes=({0: torch.export.Dim("batch", min=2, max=16)},),
+)
+
+next_input = torch.randn(7, 8)
+validate_export_inputs(artifact, {"signal": next_input})
+# Execute the artifact with next_input using your Tract integration.
+```
+
+Call `validate_export_inputs` before **every execution**, including static-shape
+artifacts: some models have constraints on tensor values as well as shapes.
+The validator accepts PyTorch tensors or NumPy arrays. It reads the saved
+`export_contract.json`; Tract symbolic assertions alone do not enforce this
+contract at runtime. Deploy the contract with the model and enforce equivalent
+checks when your runtime host is not Python.
+
+`export_dynamic_shapes` describes flattened tensor inputs. It is an alternative
+to the target's `dynamic_axes`; do not supply both. A non-unit capture example
+avoids PyTorch's special handling of dimensions of size zero and one.
+`torch.export.Dim.AUTO` is an explicit request to infer a contract, which may be
+narrower than the eager model's valid domain. Check that the inferred contract
+covers your intended input sizes; successful capture at one size is insufficient.
+
+## Qualified behavior and limits
+
+The shared operator property tests run separately for both frontends. Additional
+replay tests cover dynamic reshape/cache inputs, dense RNN/GRU/LSTM state,
+attention masks, chained audio state, and selected streaming models. Q4 linear,
+Q8 embedding, constant quantized transposed convolutions and mixed quantized/float
+models preserve their stored weights in the tested configurations. This does not
+establish support for arbitrary native PyTorch quantized tensors or every model.
+
+The original whole-model matrix on PyTorch 2.6 passes 140/140 JIT configurations
+and 120/140 export configurations. The remaining cases include:
+
+- Named half-slice contracts and prefix slices crossing their clamp boundary
+  encounter PyTorch capture restrictions. Explicit AUTO half-slice replay works;
+  AUTO prefix capture still narrows the allowed range.
+- Unfold must exclude lengths shorter than its window. The valid single-window
+  boundary has version- and capture-mode-dependent restrictions.
+- ISTFT and Filterbank capture fail on PyTorch 2.6; the separate PyTorch 2.11 audio
+  job qualifies their bounded replay on both supported Tract versions.
+- Tract rejects split sections that become empty at runtime. Literal empty
+  sections work in the tested cases.
+- Automatic CLI pulse splitting can omit the final strided output. Explicit
+  zero-tail padding is tested, with alignment based on declared pulse delay.
+
+Input/buffer mutation is rejected; model state should be explicit inputs and
+outputs. Packed recurrent sequences, projected LSTM and training dropout are
+outside the dynamic recurrent bridge. TorchScript modules use the JIT frontend.
+
+Keep this frontend opt-in while qualifying your model at representative sizes,
+boundaries and state transitions. The [whole-model parity record](../contributing/export_e2e_parity.md)
+details tested configurations, expected failures and unmeasured optional models.
