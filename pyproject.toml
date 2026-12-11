@@ -279,6 +279,7 @@ commands = [
         "--ignore=tests/test_mod.py",
         "--ignore=tests/test_primitive_proptest.py",
         "--ignore=tests/test_streaming_proptest.py",
+        "--ignore=tests/test_dynamic_replay_proptest.py",
         "--ignore=tests/test_primitive_proptest_onnx.py",
         "--ignore=tests/test_proptest_aten_attribution.py",
         "tests",
@@ -305,6 +306,7 @@ commands = [
         "--ignore=tests/test_mod.py",
         "--ignore=tests/test_primitive_proptest.py",
         "--ignore=tests/test_streaming_proptest.py",
+        "--ignore=tests/test_dynamic_replay_proptest.py",
         "--ignore=tests/test_primitive_proptest_onnx.py",
         "--ignore=tests/test_proptest_aten_attribution.py",
         "tests",
@@ -335,6 +337,7 @@ commands = [
         "--ignore=tests/test_mod.py",
         "--ignore=tests/test_primitive_proptest.py",
         "--ignore=tests/test_streaming_proptest.py",
+        "--ignore=tests/test_dynamic_replay_proptest.py",
         "--ignore=tests/test_primitive_proptest_onnx.py",
         "--ignore=tests/test_proptest_aten_attribution.py",
         "tests",
@@ -361,6 +364,7 @@ commands = [
         "--ignore=tests/test_mod.py",
         "--ignore=tests/test_primitive_proptest.py",
         "--ignore=tests/test_streaming_proptest.py",
+        "--ignore=tests/test_dynamic_replay_proptest.py",
         "--ignore=tests/test_primitive_proptest_onnx.py",
         "--ignore=tests/test_proptest_aten_attribution.py",
         "tests",
@@ -518,6 +522,7 @@ commands = [
         "--hypothesis-show-statistics",
         "tests/test_primitive_proptest.py",
         "tests/test_streaming_proptest.py",
+        "tests/test_dynamic_replay_proptest.py",
     ],
 ]
 
@@ -547,6 +552,7 @@ commands = [
         "--hypothesis-show-statistics",
         "tests/test_primitive_proptest.py",
         "tests/test_streaming_proptest.py",
+        "tests/test_dynamic_replay_proptest.py",
     ],
 ]
 
@@ -603,6 +609,7 @@ commands = [
         "--hypothesis-show-statistics",
         "tests/test_primitive_proptest.py",
         "tests/test_streaming_proptest.py",
+        "tests/test_dynamic_replay_proptest.py",
     ],
 ]
 

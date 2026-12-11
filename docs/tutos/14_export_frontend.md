@@ -49,8 +49,16 @@ covers your intended input sizes; successful capture at one size is insufficient
 
 ## Qualified behavior and limits
 
-The shared operator property tests run separately for both frontends. Additional
-replay tests cover dynamic reshape/cache inputs, dense RNN/GRU/LSTM state,
+The shared operator property tests run separately for both frontends. Each job
+also generates explicit bounded shape contracts for reshape, negative slicing,
+split, broadcasting and sum reductions. Each artifact is exported once and
+replayed at changed values and sizes, including range boundaries, singleton and
+empty axes where supported. Export contracts are checked for retained dynamic
+axes, out-of-range rejection and shared-dimension consistency. Generated replay
+uses the latest supported Tract; fixed regressions cover both runtime versions.
+This covers these five compositions, not arbitrary combinations of operators.
+
+Additional replay tests cover dynamic reshape/cache inputs, dense RNN/GRU/LSTM state,
 attention masks, chained audio state, and selected streaming models. Q4 linear,
 Q8 embedding, constant quantized transposed convolutions and mixed quantized/float
 models preserve their stored weights in the tested configurations. This does not
@@ -84,6 +92,8 @@ and 120/140 export configurations. The remaining cases include:
   boundary has version- and capture-mode-dependent restrictions.
 - ISTFT and Filterbank capture fail on PyTorch 2.6; the separate PyTorch 2.11 audio
   job qualifies their bounded replay on both supported Tract versions.
+- Tract 0.22.1 rejects the tested reshape with an empty sequence axis; the
+  same artifact pattern works on 0.23.11.
 - Tract rejects split sections that become empty at runtime. Literal empty
   sections work in the tested cases.
 - Automatic CLI pulse splitting can omit the final strided output. Explicit
