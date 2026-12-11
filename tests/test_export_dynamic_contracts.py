@@ -11,7 +11,6 @@ from torch_to_nnef import (
 )
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
-    T2NErrorIOPytorchTractNotISO,
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.utils import torch_version
@@ -86,7 +85,7 @@ class RuntimeSplit(torch.nn.Module):
             sizes = [0, part, length - part]
         else:
             sizes = [part, length - part]
-        pieces = x.split(sizes, dim=1)
+        pieces = torch.split(x, sizes, dim=1)
         if self.case == "shared_shape":
             return (*pieces, torch.ones(2, 1).expand(2, part))
         return pieces
@@ -237,24 +236,25 @@ def test_prefix_clamp_boundary(tmp_path, bounds, lengths):
 @pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_runtime_split_empty_boundary(tmp_path, frontend, target):
-    try:
-        run_cases(
-            tmp_path,
-            RuntimeSplit("thirds"),
-            [(torch.randn(2, n, 3),) for n in (12, 2)],
-            frontend=frontend,
-            target=target,
-            shapes=({1: torch.export.Dim.AUTO},)
-            if frontend == Frontend.TORCH_EXPORT
-            else None,
-            axes={"input_0": {1: "S"}} if frontend == Frontend.JIT else None,
-        )
-    except T2NErrorIOPytorchTractNotISO as exc:
-        if "Invalid slicing range 1..1" in str(exc):
-            pytest.xfail(
-                "Tract rejects a runtime split whose length becomes zero"
-            )
-        raise
+    lengths = (
+        (12, 2, 7) if frontend == Frontend.TORCH_EXPORT else (12, 2, 1, 0, 7)
+    )
+    path = run_cases(
+        tmp_path,
+        RuntimeSplit("thirds"),
+        [(torch.randn(2, n, 3),) for n in lengths],
+        frontend=frontend,
+        target=target,
+        shapes=({1: torch.export.Dim.AUTO},)
+        if frontend == Frontend.TORCH_EXPORT
+        else None,
+        axes={"input_0": {1: "S"}} if frontend == Frontend.JIT else None,
+    )
+    if frontend == Frontend.TORCH_EXPORT:
+        # AUTO's inferred domain still excludes these input lengths.
+        for length in (0, 1):
+            with pytest.raises(T2NErrorInvalidArgument):
+                validate_export_inputs(path, (torch.randn(2, length, 3),))
 
 
 @pytest.mark.parametrize(

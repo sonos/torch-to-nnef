@@ -26,7 +26,7 @@ def pytest_generate_tests(metafunc):
     [
         ("reshape", 0),
         ("slice", 0),
-        ("split", 2),
+        ("split", 1),
         ("broadcast", 0),
         ("reduce", 0),
     ],

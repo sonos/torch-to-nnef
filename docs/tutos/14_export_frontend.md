@@ -94,8 +94,11 @@ and 120/140 export configurations. The remaining cases include:
   job qualifies their bounded replay on both supported Tract versions.
 - Tract 0.22.1 rejects the tested reshape with an empty sequence axis; the
   same artifact pattern works on 0.23.11.
-- Tract rejects split sections that become empty at runtime. Literal empty
-  sections work in the tested cases.
+- Runtime split sizes support empty sections through range/gather lowering on
+  both supported Tract releases. This allocates int64 indices proportional to
+  the split-axis length; constant-sized splits retain slice lowering. PyTorch's
+  inferred thirds-split contract still excludes input lengths zero and one,
+  although the JIT artifact replays those lengths successfully.
 - Automatic CLI pulse splitting can omit the final strided output. Explicit
   zero-tail padding is tested, with alignment based on declared pulse delay.
 

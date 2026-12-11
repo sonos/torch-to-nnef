@@ -179,7 +179,7 @@ def _dynamic_split_with_sizes(
             out.quant = inputs.quant
         begin = end
         begin_attr = nnef.Identifier(end.name)
-    return ["dyn_split_slice", "dyn_slice", "within_bound_index"]
+    return ["dyn_split_slice"]
 
 
 @OP_REGISTRY.register()
