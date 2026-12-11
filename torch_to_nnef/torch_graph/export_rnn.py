@@ -50,8 +50,16 @@ def _fake_recurrent(
     )
     shape = list(output.shape)
     shape[time_axis] = sequence.shape[time_axis]
-    # The private capture bridge canonicalizes real outputs to this layout.
-    return (output.new_empty(shape), *(state.contiguous() for state in states))
+    # Native fake projected LSTM can add a spurious singleton to state shapes.
+    # Recurrent outputs have exactly the corresponding input-state shapes.
+    initial_states = hx if isinstance(hx, (tuple, list)) else (hx,)
+    return (
+        output.new_empty(shape),
+        *(
+            state.new_empty(initial.shape)
+            for state, initial in zip(states, initial_states, strict=True)
+        ),
+    )
 
 
 def _register_rnn(name):
@@ -125,13 +133,13 @@ def _fake_lstm(
     bidirectional,
     batch_first,
 ):
-    expected_params = (
-        num_layers * (2 if bidirectional else 1) * (4 if has_biases else 2)
-    )
-    if len(params) != expected_params:
-        raise T2NErrorNotImplemented(
-            "torch_export LSTM projection is not supported"
-        )
+    directions = num_layers * (2 if bidirectional else 1)
+    per_direction = 4 if has_biases else 2
+    if len(params) not in (
+        directions * per_direction,
+        directions * (per_direction + 1),
+    ):
+        raise T2NErrorNotImplemented("invalid LSTM parameter count")
     return _fake_recurrent(
         torch.ops.aten.lstm.input,
         sequence,

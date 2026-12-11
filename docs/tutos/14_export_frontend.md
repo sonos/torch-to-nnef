@@ -79,8 +79,10 @@ and 120/140 export configurations. The remaining cases include:
   zero-tail padding is tested, with alignment based on declared pulse delay.
 
 Input/buffer mutation is rejected; model state should be explicit inputs and
-outputs. Packed recurrent sequences, projected LSTM and training dropout are
-outside the dynamic recurrent bridge. TorchScript modules use the JIT frontend.
+outputs. Dense projected LSTM is qualified with dynamic batch/time sizes,
+bidirectional and multilayer configurations, and distinct hidden/cell widths.
+Packed recurrent sequences and training dropout remain outside the dynamic
+recurrent bridge. TorchScript modules use the JIT frontend.
 
 Keep this frontend opt-in while qualifying your model at representative sizes,
 boundaries and state transitions. The [whole-model parity record](../contributing/export_e2e_parity.md)

@@ -905,7 +905,9 @@ def _apply_rnn_bidirectional_pack_at_layer(
         type="rnn_bidi_pack",
         inputs=tuple([last_forward_h, last_backward_h]),
         outputs=out_packed_bidi,
-        attribs={"shape": module.hidden_size * 2},
+        attribs={
+            "shape": (getattr(module, "proj_size", 0) or module.hidden_size) * 2
+        },
     )
     return out_packed_bidi
 
@@ -1271,18 +1273,18 @@ class _RNNAdapterBase:
         num_layers: int,
         bidirectional: bool,
     ) -> None:
-        per_dir = 4 if has_biases else 2
+        per_dir = (4 if has_biases else 2) + bool(self.proj_size)
         directions = ("", "_reverse") if bidirectional else ("",)
+        expected = num_layers * len(directions) * per_dir
+        if len(params_tensors) != expected:
+            raise T2NErrorNotImplemented(
+                f"invalid recurrent parameter count: expected {expected}, "
+                f"got {len(params_tensors)}"
+            )
         idx = 0
         for layer in range(num_layers):
             for dsuffix in directions:
                 suffix = f"{layer}{dsuffix}"
-                if idx + per_dir > len(params_tensors):
-                    raise T2NErrorNotImplemented(
-                        f"params list too short for layer {layer}{dsuffix}: "
-                        f"got {len(params_tensors)} tensors, "
-                        f"expected at least {idx + per_dir}"
-                    )
                 self._set_named(f"weight_ih_l{suffix}", params_tensors[idx])
                 idx += 1
                 self._set_named(f"weight_hh_l{suffix}", params_tensors[idx])
@@ -1292,9 +1294,27 @@ class _RNNAdapterBase:
                     idx += 1
                     self._set_named(f"bias_hh_l{suffix}", params_tensors[idx])
                     idx += 1
+                if self.proj_size:
+                    self._set_named(f"weight_hr_l{suffix}", params_tensors[idx])
+                    idx += 1
 
 
 class _LSTMAtenAdapter(_RNNAdapterBase):
+    def _populate(self, params_tensors, has_biases, num_layers, bidirectional):
+        per_dir = 4 if has_biases else 2
+        directions = num_layers * (2 if bidirectional else 1)
+        if len(params_tensors) == directions * (per_dir + 1):
+            projection = params_tensors[per_dir]
+            hidden_size = params_tensors[0].shape[0] // 4
+            if (
+                projection.ndim != 2
+                or projection.shape[1] != hidden_size
+                or not 0 < projection.shape[0] < hidden_size
+            ):
+                raise T2NErrorNotImplemented("invalid LSTM projection weight")
+            self.proj_size = int(projection.shape[0])
+        super()._populate(params_tensors, has_biases, num_layers, bidirectional)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         wi = self.weight_ih_l0
@@ -1445,13 +1465,17 @@ def lstm(g, node, name_to_tensor, **kwargs):
         base_name=f"aten_lstm.{base}",
     )
     state_kwargs = _build_state_kwargs(parsed["hx_node"], single_state=False)
+    fragment = "lstm_with_projection" if adapter.proj_size else "lstm"
+    arguments = list(_LSTM_ARG_NAMES_ORDER)
+    if adapter.proj_size:
+        arguments.append("W_hr")
     return emit_rnn_via_fragment(
         g,
         node,
         name_to_tensor,
         module=adapter,
-        nnef_fragment_name="lstm",
-        argument_names_order=list(_LSTM_ARG_NAMES_ORDER),
+        nnef_fragment_name=fragment,
+        argument_names_order=arguments,
         tensor_params_fn=_lstm_tensor_params,
         inference_target=kwargs.get("inference_target"),
         **state_kwargs,

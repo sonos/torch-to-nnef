@@ -199,8 +199,23 @@ Tract 0.23.11. These cover both frontends and layouts, default and nonzero
 initial states, one/two layers, both directions, and bias on/off. Each artifact
 replays the same three time/batch pairs, comparing sequence, hidden-state and
 LSTM cell-state outputs with eager execution. Metadata checks cover all four
-recurrent kinds and both layouts; projected LSTM capture is explicitly rejected
-because the shared emitter does not support projection parameters.
+recurrent kinds and both layouts, including projected LSTM metadata.
+
+Projected LSTM reuses the existing `lstm_with_projection` fragment from the JIT
+module path. The ATen adapter recognizes the extra `weight_hr` tensor for each
+layer/direction and retains separate projection and cell sizes. Bidirectional
+packing uses the projection width rather than the cell width, fixing an existing
+shared JIT/export failure. Native fake projected-LSTM state metadata can contain
+an extra singleton dimension; the bridge preserves the corresponding input-state
+shapes, verified against native execution with opcheck.
+
+An additional 64 projected-LSTM configurations replay changed time/batch sizes
+through both frontends and both Tract versions, with both layouts, default and
+nonzero initial states, one/two layers, directions and bias settings. Sequence,
+projected hidden-state and full-width cell-state outputs all match eager PyTorch.
+Static export and fake-kernel metadata are checked too. The focused matrix passes
+on PyTorch 2.6, 2.11 and 2.14.1; the broader 2.11 recurrent/frontend run passes
+208 tests.
 
 The tests also exposed shared state indexing that ignored the reverse
 direction. Initial state slabs now use `layer * directions + direction` for
@@ -214,8 +229,8 @@ slices avoids an unnecessary int64-sentinel guard without adding an upper
 bound. Other slicing, mutation and view aliasing semantics remain in ATen.
 
 The preservation bridge covers dense `nn.RNN`, `nn.GRU` and `nn.LSTM` calls.
-Packed sequences and training dropout remain unsupported by this bridge;
-projected LSTMs need shared emitter support before capture can be enabled.
+Packed sequences and training dropout remain unsupported by this bridge.
+Dense projected LSTM is supported without an additional runtime operator.
 It does not replace native recurrent lowering or establish pulsing semantics.
 PyTorch's [upstream ONNX capture strategy](https://github.com/pytorch/pytorch/blob/main/torch/onnx/_internal/exporter/_capture_strategies.py)
 also treats dynamic recurrent decomposition specially, using loop-based
