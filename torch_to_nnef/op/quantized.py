@@ -13,6 +13,7 @@ import torch
 from nnef_tools.model import Operation as NOperation
 from nnef_tools.model import Tensor as NTensor
 
+from torch_to_nnef.dtypes import TORCH_TO_NUMPY_DTYPE
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import InferenceTarget, TractNNEF
 from torch_to_nnef.op.helper import (
@@ -173,18 +174,19 @@ def _output_tensor_from_s_and_zp(
     scale_node,
     zero_point_node,
     suffix_output_tensor: str = "",
+    dtype=np.uint8,
 ):
     out_tensor_name = f"{onode.export_name}{suffix_output_tensor}"
     output_tensor = NTensor(
         graph=g,
         name=out_tensor_name,
-        dtype=np.uint8,
+        dtype=dtype,
         shape=onode.shape,
         quant={
             "scale": scale_node.data,
             "zero_point": zero_point_node.data,
-            "bits": 8,
-            "signed": False,
+            "bits": np.dtype(dtype).itemsize * 8,
+            "signed": np.issubdtype(dtype, np.signedinteger),
             "symmetric": False,
             "op-name": "zero_point_linear_quantize",
         },
@@ -433,8 +435,14 @@ def math_op_binary(
         _,
     ) = node.inputs  # _, _ are c_scale_node, c_offset_node
     out_node = node.outputs[0]
-    out_nnef_tensor_ref = add_quantized_tensor_to_ngraph(
-        g, out_node, out_node.tracing_data, name_to_tensor
+    # Output qparams are explicit IR inputs, not eager tracing samples.
+    out_nnef_tensor_ref = _output_tensor_from_s_and_zp(
+        g,
+        name_to_tensor,
+        out_node,
+        node.inputs[2],
+        node.inputs[3],
+        dtype=TORCH_TO_NUMPY_DTYPE[out_node.dtype],
     )
 
     x1_tensor = name_to_tensor[x1_node.export_name]
@@ -447,12 +455,14 @@ def math_op_binary(
         # assume tract target
         # Tract is not assuming any alignment to do when applying
         # mul, add, div ...
-        x1_out_nnef_tensor_ref = add_quantized_tensor_to_ngraph(
+        x1_out_nnef_tensor_ref = _output_tensor_from_s_and_zp(
             g,
-            x1_node,
-            out_node.tracing_data,
             name_to_tensor,
-            tensor_name="casted_aligned",
+            x1_node,
+            node.inputs[2],
+            node.inputs[3],
+            suffix_output_tensor="_casted_aligned",
+            dtype=TORCH_TO_NUMPY_DTYPE[out_node.dtype],
         )
         NOperation(
             graph=g,
@@ -465,12 +475,14 @@ def math_op_binary(
         if x1_node.export_name == x2_node.export_name:
             x2_tensor = x1_out_nnef_tensor_ref
         else:
-            x2_out_nnef_tensor_ref = add_quantized_tensor_to_ngraph(
+            x2_out_nnef_tensor_ref = _output_tensor_from_s_and_zp(
                 g,
-                x2_node,
-                out_node.tracing_data,
                 name_to_tensor,
-                tensor_name="casted_aligned",
+                x2_node,
+                node.inputs[2],
+                node.inputs[3],
+                suffix_output_tensor="_casted_aligned",
+                dtype=TORCH_TO_NUMPY_DTYPE[out_node.dtype],
             )
             NOperation(
                 graph=g,

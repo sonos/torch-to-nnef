@@ -35,7 +35,6 @@ _EXPORT_CAPTURE_GAPS = (
     "quantized_max_pool3d",
     "nanquantile",
     "corrcoef",
-    "quantize_per_tensor",
     "quantize_per_channel",
     "quantize_per_tensor_dynamic",
     "ctc_loss",

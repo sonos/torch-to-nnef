@@ -190,6 +190,13 @@ class ExportIRBuilder:
         return user_index
 
     def call(self, node):
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.torch_graph.export_quantization import normalize_call
+
+        if not normalize_call(self, node):
+            self._call_aten(node)
+
+    def _call_aten(self, node):
         # Dispatch mirrors FX/ATen node categories.
         # pylint: disable=too-many-branches
         if node in self.graph.shape_contract.scalar_bindings:
@@ -470,7 +477,13 @@ def capture_export_ir(
     from torch_to_nnef.torch_graph.export_rnn import PreserveRNN
 
     try:
-        wrapper = _CaptureWrapper(model)
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.torch_graph.export_quantization import (
+            PreserveNativeQuantization,
+            capture_view,
+        )
+
+        wrapper = _CaptureWrapper(capture_view(model))
         opaque = any(isinstance(p, OpaqueTensorRef) for p in model.parameters())
         context = (
             fake_model_weights(wrapper, args)
@@ -481,6 +494,7 @@ def capture_export_ir(
         with (
             context as (capture_args, originals),
             plain_named_weights(wrapper) as named_originals,
+            PreserveNativeQuantization(),
             PreserveRNN() if capture_shapes is not None else nullcontext(),
             SkipFullSlices() if capture_shapes is not None else nullcontext(),
         ):

@@ -55,9 +55,13 @@ attention masks, chained audio state, and selected streaming models. Q4 linear,
 Q8 embedding, constant quantized transposed convolutions and mixed quantized/float
 models preserve their stored weights in the tested configurations. This does not
 establish support for arbitrary native PyTorch quantized tensors or every model.
-The existing native QNNPACK module suite passes all 22 JIT configurations but
-fails all 22 export configurations during capture on PyTorch 2.6, 2.11 and 2.14.1.
-This includes quantized convolutions, linear layers, fused variants and arithmetic.
+The existing native QNNPACK module suite passes all 22 configurations through
+each frontend on PyTorch 2.6, 2.11 and 2.14.1. This includes per-tensor quantized
+convolutions, linear layers, fused variants and arithmetic with float model IO.
+The bridge retains integer weights and explicit quantization metadata. Per-channel
+weights reach the shared IR intact, but end-to-end NNEF execution remains limited
+by shared serialization/runtime support. Unsupported native families and dynamic
+activation qparams still fail explicitly.
 
 The original whole-model matrix on PyTorch 2.6 passes 140/140 JIT configurations
 and 120/140 export configurations. The remaining cases include:

@@ -436,33 +436,52 @@ no upstream fixes are assumed by this branch.
 
 ## Native PyTorch quantization qualification
 
-`tests/test_quantized.py` now uses `--e2e-frontend=jit|torch_export|both` and is
-included in the export zoo job. The original matrix above is unchanged; this
-adds 11 native-QNNPACK cases across two Tract versions (22 configurations).
-The platform skip now checks QNNPACK availability instead of excluding macOS.
+`tests/test_quantized.py` uses `--e2e-frontend=jit|torch_export|both` and runs in
+export-zoo CI. Eleven native-QNNPACK cases across two Tract versions give 22
+configurations per frontend, separately from the original matrix above.
 
 | PyTorch | JIT | Export |
 | --- | ---: | ---: |
-| 1.13 | 22 passed | Not supported by this frontend |
-| 2.6 | 22 passed | 22 capture failures |
-| 2.11 | 22 passed | 22 capture failures |
-| 2.14.1 | 22 passed | 22 capture failures |
+| 1.13 | 22 passed | Frontend requires >=2.6 |
+| 2.6 | 22 passed | 22 passed |
+| 2.11 | 22 passed | 22 passed |
+| 2.14.1 | 22 passed | 22 passed |
 
 Cases cover Conv1d/Conv2d, fused Conv/BN/ReLU, Linear with/without bias,
 LinearReLU, add, two multiply inputs, ReLU and dequantize/requantize sigmoid.
-Export fails before shared NNEF lowering: packed quantized parameter objects
-lack the capture protocol, and quantization scale extraction produces
-unguardable data-dependent floating values. Pure PyTorch capture probes also
-show unsupported quantized fake/meta tensors for quantize/dequantize.
+The capture adapter uses integer payloads and explicit quantization metadata
+instead of asking FakeTensor to support native quantized storage. It copies only
+module paths containing exact supported native module classes; original modules,
+weights and ordinary submodules stay untouched. Shared module aliases are retained.
 
-The primitive `quantize_per_tensor` capture gap persists after PyTorch 2.6;
-frontend capability metadata no longer assumes it closes at 2.7. The focused
-2.11 primitive run has 14 passing tests and 14 dynamic skips; passing gap tests
-assert the expected failure stage and must not be counted as operator support.
+Private capture operators have real implementations using native quantized
+kernels and fake implementations using ordinary tensor metadata. The FX/IR
+boundary restores `quantized::*`, quantize/dequantize and ReLU operations before
+shared NNEF lowering. Private operators never reach the NNEF artifact. The
+shared arithmetic emitter uses explicit IR output qparams, not tracing samples.
+Adding native families requires capture metadata/normalization rules, not a
+second NNEF implementation; unknown carrier operations fail explicitly.
 
-These are additional measured coverage gaps, not regressions caused by adding
-the test selector. The export zoo job now includes 22 more known failing cases
-in addition to its prior 28. No blanket xfail or fallback hides these failures.
-Stored Q4/Q8 weights use a different representation and remain separately
-qualified. Native PyTorch quantization requires capture/normalization work
-before the shared quantized emitters can be exercised by the export frontend.
+The bridge's focused tests cover changed values and dynamic batch/time lengths,
+int8 payload equality in serialized weights, untouched original modules on
+success/failure, shared aliases, native-vs-fake metadata, and exact reference
+execution. Nonzero convolution padding modes, replaced-module hooks and
+nonidentity QFunctional observers are rejected rather than ignored. Integer
+payloads cannot accidentally execute unsupported operations as float tensors.
+
+Per-channel weight payloads, scales, zero points and axes survive capture and
+IR conversion, and the capture view matches native eager execution. End-to-end
+per-channel NNEF execution remains unqualified: the current shared emitter writes
+arrays that Tract's `graph.quant` reader rejects on both tested target versions.
+Weights are not silently dequantized to bypass this shared runtime limit.
+
+Explicit constant-qparam `quantize_per_tensor(...).dequantize()` now passes the
+shared primitive property test through both frontends. Dynamic activation qparams,
+per-channel activation quantization and unadapted native operator families remain
+outside this bridge. Quantized model IO qualification here uses float inputs and
+dequantized float outputs; it is not blanket support for arbitrary native
+quantized-tensor IO or all quantization APIs.
+
+The 22 newly measured native failures are closed locally. The pre-existing 28
+export-zoo failures belong to the separate dynamic-shape/audio capture limits;
+CI on each pushed commit remains the authority for the full pinned job result.
