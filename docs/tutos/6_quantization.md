@@ -1304,6 +1304,35 @@ You should observe that operators are correctly understood as Quantized with QU8
     ━━━ 1,1,11,F32
 ```
 
+### Rounding of quantized add and mul
+
+Quantized elementwise `add` and `mul` (from `FloatFunctional`, `QFunctional`
+or `torch.ops.quantized.*`) can differ from PyTorch by **one output code** on
+some elements. The exported graph is not wrong: PyTorch rounds differently
+depending on the quantized engine and on the inputs.
+
+- tract computes `add` by dequantizing both inputs to f32, adding them,
+  multiplying by `1 / output_scale` and rounding **half to even**. It computes
+  `mul` from the integer product `(a - za) * (b - zb)`, scaled by
+  `sa * sb / so`, also rounded half to even.
+- PyTorch's generic CPU kernel follows the same float recipe as tract for
+  `add`. It serves every engine other than QNNPACK (such as `fbgemm`), and
+  also QNNPACK when the inputs are `qint8` or broadcast. PyTorch's `mul`
+  uses the integer product recipe on every engine.
+- With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose
+  inputs have the same shape runs QNNPACK's fixed-point kernel instead: each
+  input is scaled by an integer multiplier, then a right shift rounds **half
+  away from zero**.
+
+The two rounding rules only disagree on exact ties, so the error never
+exceeds one code. Ties are frequent when the scale ratios are simple. For
+example, with both inputs at scale `0.05` and the output at scale `0.1`,
+every odd sum of input codes is a tie: about 22% of uniformly spread outputs
+then differ by one code from QNNPACK. Calibrated scales seldom have such
+simple ratios: on those the difference is rare. Compare against an
+`fbgemm` or `x86` reference, or allow a tolerance of one output code, when
+validating a QNNPACK model.
+
 !!! success end "Congratulation"
 
     You exported your first quantized network with `torch_to_nnef` in 8bit
