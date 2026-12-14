@@ -1413,11 +1413,19 @@ def logaddexp2(node, op_helper, **kwargs):
 
 @OP_REGISTRY.register()
 def copysign(node, op_helper, **kwargs):
-    """aten::copysign -> `|a| * sign(b)`."""
+    """aten::copysign -> `|a|` with the sign of `b`.
+
+    Float `b` reads its sign through `1 / b` so `-0.0` maps to `-|a|`;
+    integer `b` takes a division-free variant (integer divide by zero
+    fails in tract). See `copysign.nnef` for the NaN caveat.
+    """
     a = op_helper.get_or_add_tensor_variable_in_nnef(node.inputs[0])
     b = op_helper.get_or_add_tensor_variable_in_nnef(node.inputs[1])
+    fragment_name = (
+        "copysign_int" if dtype_is_whole_number(b.dtype) else "copysign"
+    )
     op_helper.add_single_output_op_from_nnef_tensors(
-        node, "copysign", inputs=[a, b]
+        node, fragment_name, inputs=[a, b]
     )
     return ["copysign"]
 
@@ -1470,8 +1478,7 @@ def signbit(node, op_helper, **kwargs):
     """aten::signbit -> `x < 0` (bool).
 
     NNEF can't see the IEEE-754 sign bit, so `signbit(-0.0)` returns
-    False here (vs PyTorch's True); same caveat as `copysign` /
-    `atan2`.
+    False here (vs PyTorch's True); same caveat as `atan2`.
     """
     inp = op_helper.get_or_add_tensor_variable_in_nnef(node.inputs[0])
     op_helper.add_single_output_op_from_nnef_tensors(

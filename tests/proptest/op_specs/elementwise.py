@@ -1169,6 +1169,89 @@ def _binary_nan_friendly_sample_st(
     return _draw()
 
 
+# `copysign` reads the sign bit of `b`: sprinkle signed zeros,
+# infinities and a negative NaN into float `b` so short sweeps still
+# hit them. A positive NaN is left out: tract can't see a NaN's sign
+# (see the `copysign-xfail` spec below).
+def _copysign_specials(dtype: torch.dtype) -> torch.Tensor:
+    # Negative NaN built from its bits (0xFFC00000): `-nan` arithmetic
+    # does not reliably flip a NaN's sign on every platform.
+    neg_nan = torch.tensor([-4194304], dtype=torch.int32).view(torch.float32)
+    specials = torch.tensor([-0.0, 0.0, float("inf"), -float("inf")])
+    return torch.cat([specials, neg_nan]).to(dtype)
+
+
+def _copysign_sample_st() -> st.SearchStrategy[OpSample]:
+    """`torch.copysign(a, b)` over f32 / f16 / int64, with signed specials."""
+
+    @st.composite
+    def _draw(draw) -> OpSample:
+        dtype = draw(dtype_st([torch.float32, torch.float16, torch.int64]))
+        domain = (
+            Interval(-100, 100)
+            if dtype == torch.int64
+            else _BINARY_FINITE_DOMAIN
+        )
+        sa, sb = draw(binary_broadcast_shapes_st(max_rank=4, max_dim=8))
+        a = draw(tensor_st(sa, dtype, finite=True, domain=domain))
+        b = draw(tensor_st(sb, dtype, finite=True, domain=domain))
+        if dtype.is_floating_point and b.numel() > 0:
+            specials = _copysign_specials(dtype)
+            picks = torch.tensor(
+                draw(
+                    st.lists(
+                        st.integers(-1, len(specials) - 1),
+                        min_size=b.numel(),
+                        max_size=b.numel(),
+                    )
+                )
+            ).reshape(b.shape)
+            b = torch.where(picks >= 0, specials[picks.clamp(min=0)], b)
+        return OpSample(inputs=(a, b), module=BinaryPrimitive(torch.copysign))
+
+    return _draw()
+
+
+def _copysign_regression_samples() -> T.Tuple[OpSample, ...]:
+    samples = []
+    for dtype in (torch.float32, torch.float16):
+        b = _copysign_specials(dtype)
+        a = torch.tensor([1.5, -2.5, 3.0, -4.0, 5.0], dtype=dtype)
+        samples.append(
+            OpSample(inputs=(a, b), module=BinaryPrimitive(torch.copysign))
+        )
+    # Integer `b` containing zeros: must not lower through a division.
+    samples.append(
+        OpSample(
+            inputs=(
+                torch.tensor([3, -4, 5, -6, 0, 7]),
+                torch.tensor([0, 0, -2, 7, -1, 0]),
+            ),
+            module=BinaryPrimitive(torch.copysign),
+        )
+    )
+    # Mixed dtypes: int `a` with float `b` (signed zeros) and the reverse.
+    samples.append(
+        OpSample(
+            inputs=(
+                torch.tensor([3, -4, 5, -6]),
+                torch.tensor([-0.0, 0.0, -2.0, 7.0]),
+            ),
+            module=BinaryPrimitive(torch.copysign),
+        )
+    )
+    samples.append(
+        OpSample(
+            inputs=(
+                torch.tensor([3.0, -4.0, 5.0, -6.0]),
+                torch.tensor([0, -1, 2, 0]),
+            ),
+            module=BinaryPrimitive(torch.copysign),
+        )
+    )
+    return tuple(samples)
+
+
 def _ldexp_sample_st() -> st.SearchStrategy[OpSample]:
     """`torch.ldexp(x, exp)` with integer-valued exponent (as float)."""
 
@@ -1328,11 +1411,32 @@ def _recent_elementwise_specs() -> T.List[OpSpec]:
         OpSpec(
             name="copysign",
             aten_ops=("copysign",),
-            sample_st=_binary_broadcast_sample_st(
-                torch.copysign, domain=_BINARY_FINITE_DOMAIN
-            ),
-            # Same -0.0 caveat as signbit; our generator avoids -0.0.
+            regression_samples=_copysign_regression_samples(),
+            sample_st=_copysign_sample_st(),
             tolerance=EXACT,
+        ),
+        OpSpec(
+            # Tract arithmetic and comparisons can't observe a NaN's sign
+            # bit, so every NaN `b` maps to `-|a|`: right for a negative
+            # NaN, wrong for a positive one (torch gives `+|a|`).
+            name="copysign-xfail",
+            regression_samples=(
+                OpSample(
+                    inputs=(
+                        torch.tensor([1.5, -2.5]),
+                        torch.tensor([float("nan"), float("nan")]),
+                    ),
+                    module=BinaryPrimitive(torch.copysign),
+                ),
+            ),
+            aten_ops=("copysign",),
+            sample_st=_copysign_sample_st(),
+            tolerance=EXACT,
+            xfail_reason=(
+                "tract can't see the sign bit of a NaN, so "
+                "`copysign(a, +nan)` returns `-|a|` vs torch's `+|a|`. "
+                "Falsifying example: b = tensor([nan])."
+            ),
         ),
         OpSpec(
             name="hypot",
