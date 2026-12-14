@@ -1848,20 +1848,27 @@ test_suite.add(
 # copysign: |a| with sign(b). Mix signs incl. `b == +0` / `b == -0`
 # (sign bit recovered through `1 / b`) and a negative NaN. A positive
 # NaN `b` is a known divergence: tract can't see a NaN's sign.
-_COPYSIGN_NEG_NAN = torch.tensor([-4194304], dtype=torch.int32).view(
-    torch.float32
-)
+# Built from bits per dtype: casting a NaN between float widths does not
+# keep its sign on every PyTorch version (1.13 drops it for float16).
+_COPYSIGN_NEG_NAN = {
+    torch.float32: torch.tensor([-4194304], dtype=torch.int32).view(
+        torch.float32
+    ),
+    torch.float16: torch.tensor([-512], dtype=torch.int16).view(torch.float16),
+}
 for _dtype in (torch.float32, torch.float16):
     test_suite.add(
         (
             torch.tensor([-1.5, 2.5, -3.0, 4.0, 5.0, -6.0, 7.0], dtype=_dtype),
             torch.cat(
                 [
-                    torch.tensor([2.0, -1.0, 0.0, -0.0, float("inf")]),
-                    torch.tensor([-float("inf")]),
-                    _COPYSIGN_NEG_NAN,
+                    torch.tensor(
+                        [2.0, -1.0, 0.0, -0.0, float("inf"), -float("inf")],
+                        dtype=_dtype,
+                    ),
+                    _COPYSIGN_NEG_NAN[_dtype],
                 ]
-            ).to(_dtype),
+            ),
         ),
         BinaryPrimitive(torch.copysign),
         inference_conditions=skip_khronos_interpreter,

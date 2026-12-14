@@ -1174,11 +1174,17 @@ def _binary_nan_friendly_sample_st(
 # hit them. A positive NaN is left out: tract can't see a NaN's sign
 # (see the `copysign-xfail` spec below).
 def _copysign_specials(dtype: torch.dtype) -> torch.Tensor:
-    # Negative NaN built from its bits (0xFFC00000): `-nan` arithmetic
-    # does not reliably flip a NaN's sign on every platform.
-    neg_nan = torch.tensor([-4194304], dtype=torch.int32).view(torch.float32)
+    # Negative NaN built from its bits in the target dtype: `-nan`
+    # arithmetic, and casts between float widths, do not keep a NaN's sign
+    # on every platform or PyTorch version.
+    if dtype == torch.float16:
+        neg_nan = torch.tensor([-512], dtype=torch.int16).view(dtype)
+    else:
+        neg_nan = torch.tensor([-4194304], dtype=torch.int32).view(
+            torch.float32
+        )
     specials = torch.tensor([-0.0, 0.0, float("inf"), -float("inf")])
-    return torch.cat([specials, neg_nan]).to(dtype)
+    return torch.cat([specials.to(dtype), neg_nan.to(dtype)])
 
 
 def _copysign_sample_st() -> st.SearchStrategy[OpSample]:
