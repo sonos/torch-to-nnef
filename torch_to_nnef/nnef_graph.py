@@ -145,22 +145,20 @@ class TorchToNGraphExtractor:
 
         def forward_clean_values_for_dyn_axes(op_node):
             """Forward clean in all child nodes."""
-            # LOGGER.debug(f"remove concrete values from {op_node.outputs}")
-            for onode in op_node.outputs:
-                onode.set_data(None)
-            for data_node_to_clean in op_node.outputs:
-                try:
-                    for user_op_node in input_data_to_ops_node.get(
-                        data_node_to_clean
-                    ):
-                        if user_op_node in explored_user_op_nodes:
-                            # LOGGER.debug(f"already explored: {user_op_node}")
-                            continue
-                        explored_user_op_nodes.add(user_op_node)
-                        forward_clean_values_for_dyn_axes(user_op_node)
-                except T2NErrorTorchNotFoundOp as exp:
-                    if data_node_to_clean not in self._torch_ir_graph.outputs:
-                        raise exp
+            pending = [op_node]
+            while pending:
+                current = pending.pop()
+                if id(current) in explored_user_op_nodes:
+                    continue
+                explored_user_op_nodes.add(id(current))
+                for output in current.outputs:
+                    output.set_data(None)
+                for output in current.outputs:
+                    try:
+                        pending.extend(input_data_to_ops_node.get(output))
+                    except T2NErrorTorchNotFoundOp:
+                        if output not in self._torch_ir_graph.outputs:
+                            raise
 
         if (
             isinstance(self._inference_target, TractNNEF)

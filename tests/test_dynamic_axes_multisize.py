@@ -8,6 +8,7 @@ detect. These guard the per-axis dynamic-shape tracking
 (``torch_to_nnef.torch_graph.dynamic_axes``).
 """
 
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -23,7 +24,10 @@ from .utils import TRACT_INFERENCES_TO_TESTS_APPROX
 
 
 def _assert_dynamic_correct(model, make_input, dynamic_axes, sizes):
-    """Export once (symbolic) then assert tract matches torch at each size."""
+    """Export once (symbolic) then assert tract matches torch at each size.
+
+    Returns the exported `graph.nnef` text for structural assertions.
+    """
     model = model.eval()
     base = TRACT_INFERENCES_TO_TESTS_APPROX[0]
     if base.version <= "0.21.5":
@@ -56,6 +60,8 @@ def _assert_dynamic_correct(model, make_input, dynamic_axes, sizes):
                 opath,
                 check_tolerance=TractCheckTolerance.APPROXIMATE,
             )
+        with tarfile.open(nnef) as archive:
+            return archive.extractfile("graph.nnef").read().decode()
 
 
 class StaticAxisSplit(nn.Module):
@@ -260,3 +266,128 @@ def test_arange_keeps_requested_dtype(dtype):
         {"input_0": {0: "S"}},
         sizes=[12, 20, 5],
     )
+
+
+class SplitShapeSizes(nn.Module):
+    """Split sizes derived from a dynamic axis, with empty sections."""
+
+    def __init__(self, axis, sections):
+        super().__init__()
+        self.axis = axis
+        self.sections = sections
+
+    def forward(self, x):
+        length = x.shape[self.axis]
+        if self.sections == "empty":
+            sizes = [0, 1, length - 1, 0]
+        else:
+            part = length // self.sections
+            sizes = [part] * (self.sections - 1)
+            sizes.append(length - part * (self.sections - 1))
+        return torch.split(x, sizes, dim=self.axis)
+
+
+@pytest.mark.parametrize("axis", [0, -1])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.int64, torch.bool])
+def test_split_empty_sections_on_dynamic_axis(axis, dtype):
+    def make_input(length):
+        shape = (length, 3) if axis == 0 else (3, length)
+        x = torch.arange(3 * length).reshape(shape)
+        if dtype == torch.bool:
+            return x % 2 == 0
+        return (x + 2**40 if dtype == torch.int64 else x).to(dtype)
+
+    _assert_dynamic_correct(
+        SplitShapeSizes(axis, "empty"),
+        make_input,
+        {"input_0": {axis % 2: "S"}},
+        sizes=[5, 1, 2, 8],
+    )
+
+
+@pytest.mark.parametrize("sections", [2, 3])
+def test_split_remainder_on_dynamic_axis(sections):
+    _assert_dynamic_correct(
+        SplitShapeSizes(1, sections),
+        lambda s: torch.rand(2, s, 4),
+        {"input_0": {1: "S"}},
+        sizes=[7, 3, 16, 11],
+    )
+
+
+class WhereShapeScalar(nn.Module):
+    """`where` mixing an int64 tensor with a dynamic size scalar."""
+
+    def forward(self, x):  # (S,), S dynamic
+        return torch.where(x > 0, x, x.shape[0])
+
+
+def test_where_with_dynamic_size_scalar():
+    _assert_dynamic_correct(
+        WhereShapeScalar(),
+        lambda s: torch.arange(s) - s // 2,
+        {"input_0": {0: "S"}},
+        sizes=[6, 3, 11],
+    )
+
+
+class PaddingAttention(nn.Module):
+    """SDPA with a key-padding mask carrying a singleton query axis."""
+
+    def forward(self, query, key, value, mask):
+        return torch.nn.functional.scaled_dot_product_attention(
+            query, key, value, attn_mask=mask
+        )
+
+
+@pytest.mark.skipif(
+    not hasattr(torch.nn.functional, "scaled_dot_product_attention"),
+    reason="SDPA requires PyTorch >= 2.0",
+)
+def test_attention_mask_query_broadcast_dynamic_sequence():
+    _assert_dynamic_correct(
+        PaddingAttention(),
+        lambda t: (
+            *(torch.randn(2, 2, t, 4) for _ in range(3)),
+            torch.randn(2, 2, 1, t),
+        ),
+        {
+            "input_0": {2: "T"},
+            "input_1": {2: "T"},
+            "input_2": {2: "T"},
+            "input_3": {3: "T"},
+        },
+        sizes=[5, 2, 9],
+    )
+
+
+class ShapeFactories(nn.Module):
+    """`*_like` factories over dynamic and static output extents."""
+
+    def __init__(self, stride):
+        super().__init__()
+        self.conv = nn.Conv1d(4, 8, 3, padding=1, stride=stride)
+
+    def forward(self, x):
+        y = self.conv(x)
+        pooled = y.mean(-1)
+        return (
+            y + torch.ones_like(y),
+            pooled + torch.zeros_like(pooled),
+            x * torch.full_like(x, 2.0),
+        )
+
+
+@pytest.mark.parametrize("stride", [1, 2])
+def test_like_factories_on_dynamic_axis(stride):
+    graph = _assert_dynamic_correct(
+        ShapeFactories(stride),
+        lambda s: torch.randn(2, 4, s),
+        {"input_0": {2: "S"}},
+        sizes=[8, 1 if stride == 1 else 3, 17],
+    )
+    # `full_like(x)` only queries the dynamic time extent of `x`; its
+    # static batch and channel extents fold into the expanded constant.
+    assert "input_0_shape_2 = slice(" in graph
+    assert "input_0_shape_0 = slice(" not in graph
+    assert "input_0_shape_1 = slice(" not in graph

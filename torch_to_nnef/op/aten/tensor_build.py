@@ -26,6 +26,7 @@ from torch_to_nnef.torch_graph import (
     FixedTensorList,
     TensorVariable,
 )
+from torch_to_nnef.torch_graph.dynamic_axes import size_query_is_dynamic
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
 
 LOGGER = logging.getLogger(__name__)
@@ -264,9 +265,16 @@ def _x_like(
             dtype = SCALAR_TYPE_TO_PYTORCH_TYPE[dtype_node.data]
 
     shape_node = input_node.shape
+    dyn_map = getattr(torch_graph, "dynamic_axis_map", {})
+    dynamic_dims = {
+        axis
+        for axis in range(input_node.rank)
+        if size_query_is_dynamic(dyn_map, input_node, axis)
+    }
     if (
         isinstance(inference_target, TractNNEF)
         and inference_target.has_dynamic_axes
+        and dynamic_dims
     ):
         # in this case we need to get full expansion of input_node shape
         input_tensor = get_or_add_tensor_variable_in_nnef(
@@ -285,6 +293,14 @@ def _x_like(
         for dim in range(
             input_node.rank
         ):  # assume always same rank at each graph run
+            if dim not in dynamic_dims:
+                shape_node.data.append(
+                    PythonConstant(
+                        name=f"{shape_tensor_name}_{dim}_constant",
+                        data=input_node.shape[dim],
+                    )
+                )
+                continue
             index_tensor_name = f"{shape_tensor_name}_{dim}"
             out = add_single_output_op(
                 g,

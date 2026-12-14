@@ -63,11 +63,18 @@ def _const_tensor(node, allow_traced=True):
     return None
 
 
-def _should_cast_for_select(inp, expected_np_dtype):
+def _should_cast_for_select(inp, expected_np_dtype, dynamic=False):
     """Return True when `select` inputs should be cast to the expected dtype."""
-    return (inp.dtype != expected_np_dtype) or (
-        np.prod(inp.shape) == 1
-        and inp.dtype not in (np.float32, np.int64, np.bool_)
+    # With dynamic axes, shape arithmetic can carry i64 metadata but become
+    # TDim in Tract. A select requires identical concrete branch dtypes; cast
+    # at this tensor boundary even when the recorded dtype already says i64.
+    return (
+        (dynamic and expected_np_dtype == np.int64)
+        or (inp.dtype != expected_np_dtype)
+        or (
+            np.prod(inp.shape) == 1
+            and inp.dtype not in (np.float32, np.int64, np.bool_)
+        )
     )
 
 
@@ -388,7 +395,11 @@ def _select_maybe_cast(op_helper, node, inputs, target_torch_dtype):
     for inp in inputs[1:]:
         if isinstance(
             op_helper.inference_target, TractNNEF
-        ) and _should_cast_for_select(inp, expected_dtype):
+        ) and _should_cast_for_select(
+            inp,
+            expected_dtype,
+            dynamic=op_helper.inference_target.has_dynamic_axes,
+        ):
             inp = _nnef_cast(op_helper, node, inp, expected_dtype_tract)
         casted_inputs.append(inp)
     return casted_inputs
