@@ -1318,9 +1318,13 @@ supports for these operators.
   `mul` from the integer product `(a - za) * (b - zb)`, scaled by
   `sa * sb / so`, also rounded half to even.
 - PyTorch's generic CPU kernel follows the same float recipe as tract for
-  `add`. It serves every engine other than QNNPACK (such as `fbgemm` or
-  `x86`), and also QNNPACK when the inputs are broadcast. PyTorch's `quint8`
-  `mul` uses the integer product recipe on every engine, so `mul` matches.
+  `add`. On x86 builds it serves every engine other than QNNPACK (such as
+  `fbgemm` or `x86`), and also QNNPACK when the inputs are broadcast.
+  PyTorch's `quint8` `mul` uses the integer product recipe on every engine,
+  so `mul` matches.
+- On Linux aarch64 builds with the Arm Compute Library (official wheels
+  since PyTorch 2.7), a same-shape `add` runs ACL's kernel on every engine
+  instead. Its tie rounding has not been checked against tract.
 - With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose
   inputs have the same shape runs QNNPACK's fixed-point kernel instead: each
   input is scaled by an integer multiplier, then a right shift rounds **half
@@ -1333,8 +1337,9 @@ the scale ratios are simple. For example, with both inputs at scale `0.05`
 and the output at scale `0.1`, every odd sum of input codes is a tie: about
 22% of uniformly spread outputs then differ by one code from QNNPACK.
 Calibrated scales seldom have such simple ratios: on those the difference is
-rare. Compare against an `fbgemm` or `x86` reference, or allow a tolerance of
-one output code, when validating a QNNPACK model.
+rare. To validate a QNNPACK model exactly, compare against an `fbgemm` or
+`x86` reference computed on an x86 machine, or allow a tolerance of one
+output code.
 
 !!! success end "Congratulation"
 
