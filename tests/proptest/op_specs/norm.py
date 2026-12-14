@@ -818,6 +818,23 @@ def _layer_norm_one_sided_affine_sample(drop: str) -> OpSample:
     return OpSample(inputs=(x,), module=_LayerNormCall(layer, True))
 
 
+class _LayerNormInputWeight(nn.Module):
+    """LayerNorm whose weight is a graph input and bias a trained constant."""
+
+    def __init__(self):
+        super().__init__()
+        self.bias = nn.Parameter(torch.tensor([0.25, -0.5, 1.0, 0.0]))
+
+    def forward(self, x, weight):
+        return torch.layer_norm(x, (4,), weight, self.bias, 1e-5, True)
+
+
+def _layer_norm_input_weight_regression_sample() -> OpSample:
+    x = torch.arange(12, dtype=torch.float32).reshape(3, 4) / 4.0
+    weight = torch.tensor([0.5, 1.5, -1.0, 2.0])
+    return OpSample(inputs=(x, weight), module=_LayerNormInputWeight().eval())
+
+
 def _layer_norm_weight_only_regression_sample() -> OpSample:
     return _layer_norm_one_sided_affine_sample("bias")
 
@@ -1089,6 +1106,7 @@ def _norm_topk_cat_kwarg_specs() -> T.List[OpSpec]:
                 _layer_norm_kwargs_regression_sample,
                 _layer_norm_weight_only_regression_sample,
                 _layer_norm_bias_only_regression_sample,
+                _layer_norm_input_weight_regression_sample,
             ),
             tolerance=TractCheckTolerance.ULTRA,
         ),

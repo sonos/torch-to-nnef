@@ -390,35 +390,38 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
         input_tensor_node.rank - r - 1
         for r, _ in enumerate(normalized_shape_node.data)
     )
-    # has_affine is only true when weight or bias is a real tensor and the
-    # pair is non-identity (not all-1 / all-0). `LayerNorm(...,
-    # elementwise_affine=False)` leaves both at None. `LayerNorm(...,
-    # bias=False)` leaves only the bias at None: fill the missing side with
-    # its identity so the trained weight is still applied.
-    weight_defined = weight_node.data is not None
-    bias_defined = bias_node.data is not None
-    if weight_defined != bias_defined:
-        present = weight_node if weight_defined else bias_node
-        fill = torch.zeros_like if weight_defined else torch.ones_like
+
+    # `None` weight/bias arrive as a PythonConstant holding None. A weight or
+    # bias fed as a graph input is a TensorVariable whose data is unknown at
+    # export time: it is real and must be applied. `LayerNorm(...,
+    # elementwise_affine=False)` leaves both at None; `LayerNorm(...,
+    # bias=False)` only the bias: fill the missing side with its identity so
+    # the trained weight is still applied.
+    def _is_missing(p_node):
+        return isinstance(p_node, PythonConstant) and p_node.data is None
+
+    weight_missing = _is_missing(weight_node)
+    bias_missing = _is_missing(bias_node)
+    if weight_missing != bias_missing:
+        present = bias_node if weight_missing else weight_node
+        fill = torch.ones if weight_missing else torch.zeros
         identity = TensorVariable(
             name=f"{node.outputs[0].export_name}_"
-            + ("bias" if weight_defined else "weight"),
-            data=fill(present.data),
-            shape=list(present.data.shape),
-            dtype=present.data.dtype,
+            + ("weight" if weight_missing else "bias"),
+            data=fill(list(present.shape), dtype=present.dtype),
+            shape=list(present.shape),
+            dtype=present.dtype,
         )
-        if weight_defined:
-            bias_node = identity
-        else:
+        if weight_missing:
             weight_node = identity
-        weight_defined = bias_defined = True
-    has_affine = (
-        weight_defined
-        and bias_defined
-        and not (
-            (bias_node.data == 0).all().tolist()
-            and (weight_node.data == 1).all().tolist()
-        )
+        else:
+            bias_node = identity
+    # Skip the affine op only when it is provably the identity.
+    has_affine = not (weight_missing and bias_missing) and not (
+        weight_node.data is not None
+        and bias_node.data is not None
+        and (bias_node.data == 0).all().tolist()
+        and (weight_node.data == 1).all().tolist()
     )
 
     upcast_f32 = (
@@ -430,6 +433,11 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     custom_fragments = []
 
     if upcast_f32 and has_affine:
+        if weight_node.data is None or bias_node.data is None:
+            raise T2NErrorNotImplemented(
+                "layer_norm with half-precision weight or bias fed as graph "
+                "inputs and force_norm_in_f32"
+            )
         # Emit weight/bias as f32 so the fragment's affine multiply/add
         # stays in the same dtype as the upcast input.
         weight_node.set_data(weight_node.data.float(), force_dtype=True)
