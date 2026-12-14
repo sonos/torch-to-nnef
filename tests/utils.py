@@ -166,6 +166,7 @@ def check_model_io_test(
     unit_test_naming=None,
     allow_same_io_names=False,
     check_io_names_qte_match=True,
+    replay_inputs=(),
 ):
     unittest_slug = datetime.now().strftime("%Y_%m_%d")
     if unit_test_naming:
@@ -240,6 +241,22 @@ def check_model_io_test(
             )
             shutil.copy(
                 outputs_npz_path, dump_test_tz_path.with_suffix(".outputs.npz")
+            )
+        # Re-check the same archive on other shapes (dynamic axes).
+        for replay_input in replay_inputs:
+            build_io(
+                model,
+                replay_input,
+                input_bundle_path=inputs_npz_path,
+                output_bundle_path=outputs_npz_path,
+                input_names=input_names,
+                output_names=output_names,
+            )
+            inference_target.tract_cli.assert_io(
+                export_path,
+                inputs_npz_path,
+                outputs_npz_path,
+                check_tolerance=inference_target.check_io_tolerance,
             )
         if callback_post_export is not None:
             callback_post_export(inference_target, export_path)

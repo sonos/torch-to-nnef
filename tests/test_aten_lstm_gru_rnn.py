@@ -10,23 +10,27 @@ also exercise this path. Here we verify:
   `params: Tensor[]` argument back to the named-attribute interface
   the per-variant `tensor_params` reads from.
 
-`torch.jit.trace` decomposes the RNN modules into individual aten ops
-that are not the `aten::lstm` / `gru` / `rnn_*` we register, so the aten
-handlers fire only on scripted-then-inlined JIT artifacts. End-to-end
-parity tests through that path are out of scope here -- the existing
-extractor tests already prove byte-identical NNEF emission since both
-paths share `emit_rnn_via_fragment`.
+Traced `nn.LSTM` / `nn.GRU` / `nn.RNN` modules go through the
+module-level extractors, so the aten handlers fire on functional
+`torch._VF.lstm` / `gru` / `rnn_*` calls inside a traced module. The
+end-to-end tests below export such calls and check them against tract.
 """
 
+from copy import deepcopy
+
+import pytest
 import torch
 from torch import nn
 
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.op.aten import aten_ops_registry
 from torch_to_nnef.op.aten.rnn import (
     _GRUAtenAdapter,
     _LSTMAtenAdapter,
     _RNNAtenAdapter,
 )
+
+from .utils import TRACT_INFERENCES_TO_TESTS_APPROX, check_model_io_test
 
 
 def test_aten_rnn_handlers_registered():
@@ -145,3 +149,90 @@ def test_rnn_adapter_recovers_hidden_size_and_nonlinearity():
     assert adapter.hidden_size == hidden
     assert adapter.nonlinearity == "relu"
     assert adapter.weight_ih_l0.shape == (hidden, in_size)
+
+
+def test_lstm_adapter_bidirectional_projection():
+    """Projected LSTM: `weight_hr` closes each direction's slab."""
+    cell = nn.LSTM(3, 4, num_layers=2, bidirectional=True, proj_size=2)
+    adapter = _LSTMAtenAdapter(
+        params_tensors=[t.detach() for t in cell._flat_weights],
+        has_biases=True,
+        num_layers=2,
+        bidirectional=True,
+        batch_first=False,
+        base_name="t",
+    )
+    assert adapter.hidden_size == 4
+    assert adapter.proj_size == 2
+    for suffix in ("0", "0_reverse", "1", "1_reverse"):
+        for name in ("weight_ih", "weight_hr"):
+            assert torch.equal(
+                getattr(adapter, f"{name}_l{suffix}"),
+                getattr(cell, f"{name}_l{suffix}"),
+            )
+
+
+def test_gru_adapter_rejects_extra_params():
+    """A params list that does not match the layout must not be sliced."""
+    cell = nn.GRU(4, 5, num_layers=1, bias=True)
+    flat = [t.detach() for t in cell._flat_weights]
+    with pytest.raises(T2NErrorNotImplemented):
+        _GRUAtenAdapter(
+            params_tensors=[*flat, flat[0]],
+            has_biases=True,
+            num_layers=1,
+            bidirectional=False,
+            batch_first=False,
+            base_name="t",
+        )
+
+
+class FunctionalRecurrent(nn.Module):
+    """Call `torch._VF` directly so tracing records `aten::<kind>`."""
+
+    def __init__(self, kind, proj_size=0):
+        super().__init__()
+        self.kind = kind
+        cls = {"lstm": nn.LSTM, "gru": nn.GRU}.get(kind, nn.RNN)
+        kwargs = {"proj_size": proj_size} if proj_size else {}
+        if cls is nn.RNN:
+            kwargs["nonlinearity"] = kind.removeprefix("rnn_")
+        self.rnn = cls(3, 4, num_layers=2, bidirectional=True, **kwargs)
+
+    def forward(self, x, h, c=None):
+        weights = self.rnn._flat_weights
+        if self.kind == "lstm":
+            y, hn, cn = torch._VF.lstm(
+                x, (h, c), weights, True, 2, 0.0, False, True, False
+            )
+            return y, hn, cn
+        y, hn = getattr(torch._VF, self.kind)(
+            x, h, weights, True, 2, 0.0, False, True, False
+        )
+        return y, hn
+
+
+@pytest.mark.parametrize(
+    "kind,proj_size",
+    [("rnn_tanh", 0), ("rnn_relu", 0), ("gru", 0), ("lstm", 0), ("lstm", 2)],
+)
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_aten_bidirectional_multi_layer_states(
+    kind, proj_size, inference_target
+):
+    inputs = (torch.randn(5, 2, 3), torch.randn(4, 2, proj_size or 4))
+    if kind == "lstm":
+        inputs += (torch.randn(4, 2, 4),)
+    names = [f"input_{i}" for i in range(len(inputs))]
+    inference_target = deepcopy(inference_target)
+    inference_target.dynamic_axes = {
+        name: {0: "T", 1: "B"} if not i else {1: "B"}
+        for i, name in enumerate(names)
+    }
+    check_model_io_test(
+        FunctionalRecurrent(kind, proj_size),
+        inputs,
+        inference_target,
+        input_names=names,
+        output_names=[f"output_{i}" for i in range(len(inputs))],
+    )
