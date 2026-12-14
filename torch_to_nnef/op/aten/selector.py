@@ -65,11 +65,13 @@ def _const_tensor(node, allow_traced=True):
 
 def _should_cast_for_select(inp, expected_np_dtype, dynamic=False):
     """Return True when `select` inputs should be cast to the expected dtype."""
-    # With dynamic axes, shape arithmetic can carry i64 metadata but become
-    # TDim in Tract. A select requires identical concrete branch dtypes; cast
-    # at this tensor boundary even when the recorded dtype already says i64.
+    # With dynamic axes, a size scalar (e.g. `x.shape[0]`) carries i64
+    # metadata but becomes TDim in Tract. A select requires identical
+    # concrete branch dtypes; cast that scalar even when the recorded dtype
+    # already says i64. Only one-element branches: Tract >= 0.23 folds a
+    # select over cast `arange`-derived tensors to a single branch.
     return (
-        (dynamic and expected_np_dtype == np.int64)
+        (dynamic and expected_np_dtype == np.int64 and np.prod(inp.shape) == 1)
         or (inp.dtype != expected_np_dtype)
         or (
             np.prod(inp.shape) == 1
