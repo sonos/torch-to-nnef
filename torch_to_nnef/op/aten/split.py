@@ -143,10 +143,10 @@ def _dynamic_split_with_sizes(
     """Keep shape-derived split lengths and cumulative offsets at runtime."""
     if (
         not isinstance(inference_target, TractNNEF)
-        or inference_target.version < "0.21.7"
+        or inference_target.version < "0.21.8"
     ):
         raise T2NErrorNotImplemented(
-            "dynamic split sizes require Tract >= 0.21.7"
+            "dynamic split sizes require Tract >= 0.21.8"
         )
     input_node, _, axis_node = node.inputs
     inputs = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
