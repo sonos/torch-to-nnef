@@ -1226,8 +1226,8 @@ def diff(node, op_helper, **kwargs):
     """Map `aten::diff(input, n, dim, prepend?, append?)` to NNEF.
 
     n-th order finite differences along `dim`: each step replaces
-    `x` with `x[1:] - x[:-1]` along `dim`. `prepend` / `append` are
-    not supported (raise `T2NErrorNotImplemented`).
+    `x` with `x[1:] - x[:-1]` along `dim`. Optional boundary tensors
+    are concatenated once, before taking any differences.
     """
     input_node = node.inputs[0]
     n_node = node.inputs[1] if len(node.inputs) >= 2 else None
@@ -1245,29 +1245,45 @@ def diff(node, op_helper, **kwargs):
         else -1
     )
     axis = pick_axis(input_node, raw_dim)
-    for opt_node, label in (
-        (prepend_node, "prepend"),
-        (append_node, "append"),
-    ):
-        if opt_node is not None and getattr(opt_node, "data", None) is not None:
-            raise T2NErrorNotImplemented(f"diff: {label} != None not supported")
-
-    size = input_node.shape[axis]
-    if not isinstance(size, int):
+    # Runtime tensors have data=None too; only a Python None means absent.
+    parts = [
+        part
+        for part in (prepend_node, input_node, append_node)
+        if isinstance(part, TensorVariable)
+    ]
+    sizes = [part.shape[axis] for part in parts]
+    if not all(isinstance(size, int) for size in sizes):
         raise T2NErrorNotImplemented(
             f"diff: dynamic size on axis {axis} not supported"
         )
+    size = sum(sizes)
     if n >= size:
         raise T2NErrorNotImplemented(
             f"diff: n={n} >= axis-{axis} size {size}; "
             "would produce an empty tensor"
         )
 
-    acc = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
+    tensors = [
+        op_helper.get_or_add_tensor_variable_in_nnef(part) for part in parts
+    ]
+    if len(tensors) > 1:
+        tensors = [
+            op_helper.add_cast_nnef_tensor(tensor, node.outputs[0].np_dtype)
+            for tensor in tensors
+        ]
+        acc = op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "concat",
+            inputs=tensors,
+            attrs={"axis": axis},
+            ensure_tuple=False,
+            output_tensor_name_suffix="_diff_concat",
+        )
+    else:
+        acc = tensors[0]
     cur_size = size
     for step in range(n):
         is_final = step == n - 1
-        suffix_left = "" if is_final else f"_diff_step_{step}_left"
         left = op_helper.add_single_output_op_from_nnef_tensors(
             node,
             "slice",
@@ -1292,7 +1308,6 @@ def diff(node, op_helper, **kwargs):
             },
             output_tensor_name_suffix=f"_diff_step_{step}_right",
         )
-        del suffix_left
         acc = op_helper.add_single_output_op_from_nnef_tensors(
             node,
             "sub",
