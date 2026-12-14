@@ -344,6 +344,9 @@ class TorchToNGraphExtractor:
                         "dtype": output.dtype,
                     },
                 )
+                # Ops built earlier may already read this tensor: define it
+                # first so the graph stays topologically sorted.
+                self.g.move_operation(len(self.g.operations) - 1, 0)
         finalize_block_weight_uses(self.g)
         if self._forced_outputs_names is not None:
             # only allow at least 1 output
@@ -356,7 +359,7 @@ class TorchToNGraphExtractor:
                     f"{len(self._forced_outputs_names)}"
                     " and quantity of outputs in NNEF graph: "
                     f"{len(self.g.outputs)}\n"
-                    f"\t- with output_names: {self._forced_inputs_names}\n"
+                    f"\t- with output_names: {self._forced_outputs_names}\n"
                     f"\t- with graph outputs: {self.g.outputs}"
                 )
             # still needed since some .remap_node in ._add_operators may araise

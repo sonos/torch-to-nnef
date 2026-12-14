@@ -367,6 +367,14 @@ class ScalarBufferOutput(nn.Module):
         return x * 2, self.state
 
 
+_CONSUMED_CONSTANT = torch.tensor([5.0])
+
+
+class ConsumedConstantOutput(nn.Module):
+    def forward(self, x):
+        return x + _CONSUMED_CONSTANT, _CONSUMED_CONSTANT
+
+
 def graph_output_names(tar_path) -> T.List[str]:
     with tarfile.open(tar_path, "r:*") as tf:
         f = tf.extractfile(tf.getmember("graph.nnef"))
@@ -386,12 +394,14 @@ def graph_output_names(tar_path) -> T.List[str]:
         (InputAndTransformedInput(), ["same", "doubled"]),
         (BufferOutput(), ["doubled", "state"]),
         (ScalarBufferOutput(), ["doubled", "state"]),
+        (ConsumedConstantOutput(), ["shifted", "constant"]),
     ],
     ids=[
         "same_tensor_twice",
         "input_and_transformed",
         "buffer_output",
         "one_element_buffer_output",
+        "consumed_constant_output",
     ],
 )
 def test_export_keeps_every_output_name(model, output_names):
