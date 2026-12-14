@@ -358,6 +358,15 @@ class BufferOutput(nn.Module):
         return x * 2, self.state
 
 
+class ScalarBufferOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.tensor([3.0]))
+
+    def forward(self, x):
+        return x * 2, self.state
+
+
 def graph_output_names(tar_path) -> T.List[str]:
     with tarfile.open(tar_path, "r:*") as tf:
         f = tf.extractfile(tf.getmember("graph.nnef"))
@@ -376,8 +385,14 @@ def graph_output_names(tar_path) -> T.List[str]:
         (SameTensorTwice(), ["a", "b"]),
         (InputAndTransformedInput(), ["same", "doubled"]),
         (BufferOutput(), ["doubled", "state"]),
+        (ScalarBufferOutput(), ["doubled", "state"]),
     ],
-    ids=["same_tensor_twice", "input_and_transformed", "buffer_output"],
+    ids=[
+        "same_tensor_twice",
+        "input_and_transformed",
+        "buffer_output",
+        "one_element_buffer_output",
+    ],
 )
 def test_export_keeps_every_output_name(model, output_names):
     with tempfile.TemporaryDirectory() as tmpdir:

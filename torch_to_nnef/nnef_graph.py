@@ -325,6 +325,25 @@ class TorchToNGraphExtractor:
             )
             for _ in self._torch_ir_graph.outputs
         ]
+        for output in self.g.outputs:
+            # A one-element constant returned as an output is otherwise
+            # inlined as a literal and left without a producer.
+            if (
+                output.producer is None
+                and output not in self.g.inputs
+                and output.data is not None
+            ):
+                add_nnef_operation(
+                    graph=self.g,
+                    type="variable",
+                    inputs=None,
+                    outputs=output,
+                    attribs={
+                        "label": output.name,
+                        "shape": list(output.shape),
+                        "dtype": output.dtype,
+                    },
+                )
         finalize_block_weight_uses(self.g)
         if self._forced_outputs_names is not None:
             # only allow at least 1 output
