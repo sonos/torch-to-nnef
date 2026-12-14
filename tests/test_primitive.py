@@ -1845,20 +1845,47 @@ test_suite.add(
     BinaryPrimitive(torch.logaddexp2),
     inference_conditions=skip_khronos_interpreter,
 )
-# copysign: |a| with sign(b). Mix signs incl. `b == 0` (PyTorch maps
-# +0 to a positive sign, result is `+|a|`). Avoid `-0.0` here: NNEF
-# `lt` can't see the IEEE-754 sign bit, so `copysign(a, -0.0)`
-# diverges from torch (same caveat as the `atan2` signed-zero
-# corner). Real-world inputs that come through copysign rarely hit
-# this corner.
-test_suite.add(
-    (
-        torch.tensor([-1.5, 2.5, -3.0, 4.0]),
-        torch.tensor([2.0, -1.0, 0.0, -3.5]),
+# copysign: |a| with sign(b). Mix signs incl. `b == +0` / `b == -0`
+# (sign bit recovered through `1 / b`) and a negative NaN. A positive
+# NaN `b` is a known divergence: tract can't see a NaN's sign.
+# Built from bits per dtype: casting a NaN between float widths does not
+# keep its sign on every PyTorch version (1.13 drops it for float16).
+_COPYSIGN_NEG_NAN = {
+    torch.float32: torch.tensor([-4194304], dtype=torch.int32).view(
+        torch.float32
     ),
+    torch.float16: torch.tensor([-512], dtype=torch.int16).view(torch.float16),
+}
+for _dtype in (torch.float32, torch.float16):
+    test_suite.add(
+        (
+            torch.tensor([-1.5, 2.5, -3.0, 4.0, 5.0, -6.0, 7.0], dtype=_dtype),
+            torch.cat(
+                [
+                    torch.tensor(
+                        [2.0, -1.0, 0.0, -0.0, float("inf"), -float("inf")],
+                        dtype=_dtype,
+                    ),
+                    _COPYSIGN_NEG_NAN[_dtype],
+                ]
+            ),
+        ),
+        BinaryPrimitive(torch.copysign),
+        inference_conditions=skip_khronos_interpreter,
+    )
+# Integer `b` with zeros must not lower through an integer division.
+test_suite.add(
+    (torch.tensor([3, -4, 5, -6, 0]), torch.tensor([0, 0, -2, 7, -1])),
     BinaryPrimitive(torch.copysign),
     inference_conditions=skip_khronos_interpreter,
 )
+# Python-scalar `b`: float signed zero and integer constants.
+for _other in (-0.0, -1, 0):
+    test_suite.add(
+        (torch.tensor([1.5, -2.0]),),
+        UnaryPrimitive(partial(torch.copysign, other=_other)),
+        inference_conditions=skip_khronos_interpreter,
+    )
 test_suite.add(
     (torch.tensor([-2.0, -0.5, 0.0, 0.5, 1.5, 3.0]),),
     UnaryPrimitive(torch.sinc),

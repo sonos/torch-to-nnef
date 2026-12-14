@@ -1,15 +1,35 @@
-# `|a|` with the sign of `b`. PyTorch treats `b == +0` and `b == -0`
-# distinctly via the sign bit; our `ge(b, 0.0)` returns true for both
-# zeros (positive-zero path), which matches `copysign(a, 0.0)` =
-# `+|a|` but diverges on `copysign(a, -0.0)`: torch returns `-|a|`,
-# we still return `+|a|`. Documented edge case; the bulk of the
-# domain matches.
+# `|a|` with the sign of `b`, for floating-point `b`.
+# NNEF / tract have no bit-level reinterpret, so the sign bit of `b`
+# is recovered arithmetically: `b > 0` covers positive finite values
+# and `+inf`; `1 / b > 0` separates `+0` (`+inf`) from `-0` (`-inf`).
+# Any NaN `b` fails both tests and yields `-|a|`: correct for a
+# negative NaN (sign bit set), but torch gives `+|a|` for a positive
+# NaN. The sign of a NaN is not observable through tract arithmetic
+# or comparisons, so both NaN signs cannot be honoured.
 fragment copysign(
     a: tensor<scalar>,
     b: tensor<scalar>
 ) -> ( output: tensor<scalar> )
 {
     abs_a       = abs(a);
-    b_nonneg    = ge(b, mul(b, 0.0));
-    output      = select(b_nonneg, abs_a, sub(mul(abs_a, 0.0), abs_a));
+    b_pos       = gt(b, 0.0);
+    b_pos_zero  = gt(div(1.0, b), 0.0);
+    b_nonneg    = or(b_pos, b_pos_zero);
+    # `neg` keeps a signed zero: `copysign(0.0, -1.0)` is `-0.0`.
+    output      = select(b_nonneg, abs_a, neg(abs_a));
+}
+
+# Integer `b` variant: no signed zero and no NaN, and dividing by an
+# integer zero would fail in tract, so `b >= 0` is exact. The zero is
+# `b - b` rather than a literal: it keeps `b`'s dtype (a literal is a
+# TDim that tract will not compare with u8) and stays valid NNEF for
+# `tensor<scalar>` parameters.
+fragment copysign_int(
+    a: tensor<scalar>,
+    b: tensor<scalar>
+) -> ( output: tensor<scalar> )
+{
+    abs_a       = abs(a);
+    b_nonneg    = ge(b, sub(b, b));
+    output      = select(b_nonneg, abs_a, neg(abs_a));
 }
