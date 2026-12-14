@@ -20,6 +20,10 @@
 - **STFT defaults** (core): support absent rectangular windows, omitted hop/window lengths, centered and uncentered ATen schemas, and window alignment where exposed by PyTorch. Preserve float64 window/input precision and complex-input defaults.
 - **Global and scalar norms** (core): support omitted/all axes, scalar ATen overloads, and explicit computation dtypes. Correct general real p-norm magnitudes, zero-order counts, and infinite-order reductions.
 
+### Changed
+
+- **Quantized add rounding** (docs): document why exported quantized `add` can differ from PyTorch by one output code. QNNPACK's same-shape `quint8` add rounds ties half away from zero in fixed point, while tract and PyTorch's generic kernel round half to even; `mul` matches on every engine. A test pins the QNNPACK case to exactly one code and every other engine, broadcast `add` and `mul` to an exact match.
+
 ## [0.25.4] - 2026-12-07
 
 ### Added
