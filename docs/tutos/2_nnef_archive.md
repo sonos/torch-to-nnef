@@ -46,7 +46,7 @@ Export results by `compression_level`:
   - If path ends with `.nnef.tgz`, writes `model.nnef.tgz` (gzip store) to honor suffix.
   - Otherwise writes `model.nnef.tar` (uncompressed tar).
 - `compression_level in 1..9` →
-  - If path ends with `.nnef.tar`, writes `model.nnef.tar` (uncompressed tar) to honor suffix.
+  - If path ends with `.nnef.tar`, raises `T2NErrorInvalidArgument`: an uncompressed tar cannot honor a gzip level.
   - Otherwise writes a gzip tar `model.nnef.tgz` with the given level.
 
 export_model_to_nnef returns the path of the created artifact (directory, `.tar`, or `.tgz`).

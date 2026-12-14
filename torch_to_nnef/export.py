@@ -203,7 +203,8 @@ def export_model_to_nnef(
             - ".../model.nnef.tgz" or ".../model.nnef.tar" → base name
               "model.nnef"; a directory when `compression_level is None`,
               otherwise an archive in the format the suffix names
-              (`compression_level` then only sets the gzip level of .tgz).
+              (`compression_level` then only sets the gzip level of .tgz;
+              ".nnef.tar" with `compression_level` in 1..9 is rejected).
             Paths without a ".nnef" suffix are rejected.
 
         inference_target:
@@ -451,8 +452,14 @@ def export_model_to_nnef(
     )
     if not any(s == ".nnef" for s in file_path_export.suffixes):
         raise T2NErrorInvalidArgument(
-            "`file_path_export` should end with '.nnef' or '.nnef.tgz',"
-            f" but found: {file_path_export.suffixes}"
+            "`file_path_export` should end with '.nnef', '.nnef.tar' or"
+            f" '.nnef.tgz', but found: {file_path_export.suffixes}"
+        )
+    if file_path_export.suffix == ".tar" and compression_level:
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` ends with '.tar' (uncompressed archive) but"
+            f" compression_level={compression_level} was requested: use"
+            " '.nnef.tgz' to compress, or compression_level=0"
         )
 
     with (
