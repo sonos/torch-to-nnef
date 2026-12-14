@@ -180,9 +180,14 @@ cargo build --release
 
 `wav-cleaner-pulse` registers the pulse and `tract_extra` op families
 (`with_pulse().with_tract_extra()`); the latter carries the
-`exp_{mean,unit}_norm` EMA-norm state across pulses. The recorded
-`pulse.delay` under-reports the true delay, so a small fixed output
-latency offset remains (correct audio, shifted in time).
+`exp_{mean,unit}_norm` EMA-norm state across pulses. It drops the
+first `delay` output samples, so the cleaned WAV is sample-aligned with
+the batched run of the same artifact. tract-pulse 0.23.1 under-reports
+that delay in `pulse.delay`: the overlap-add `Deconv` keeps its input
+delay in STFT frames instead of output samples. The wrapper adds the
+missing `frames * (hop - 1)` samples, read from the pulsed model's
+`DeconvDelay` node, and prints both values (for dpdfnet2: 480 samples,
+`pulse.delay` 162, at any pulse size).
 
 ## Known limits
 
@@ -207,9 +212,8 @@ latency offset remains (correct audio, shifted in time).
   published `tract-*` release yet, so `wav-cleaner-pulse` pins
   `sonos/tract` at the `fix/pulse-sync-inputs-dup-delay-name` rev that
   carries them (see its `Cargo.toml`). Repin to a published version once
-  one ships. Also note the recorded `pulse.delay` property under-reports
-  the true delay, so the warm-up drain leaves a small fixed output latency
-  offset (correct audio, shifted in time).
+  one ships. The recorded `pulse.delay` property under-reports the true
+  delay; `wav-cleaner-pulse` corrects it (see the pulse section above).
 
 ## Files
 
