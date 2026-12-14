@@ -5,7 +5,7 @@
 
 ### Fixed
 
-- **Finite-difference boundaries** (core): support constant and runtime `prepend` and `append` tensors in `torch.diff`, concatenating them before higher-order differences and preserving dtype promotion. This allows exporting Transformers' packed-sequence mask construction without an explicit-mask workaround.
+- **Finite-difference boundaries** (core): support constant and runtime `prepend` and `append` tensors in `torch.diff`, concatenating them before higher-order differences. Matching dtypes work on Khronos and Tract; mixed-dtype promotion requires Tract. This allows exporting Transformers' packed-sequence mask construction without an explicit-mask workaround.
 - **Graph cleanup cost** (core): check each operation's outputs against the live-tensor set instead of scanning the entire set for every operation, reducing export time for large encoder-decoder graphs.
 
 ### Added

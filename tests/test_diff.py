@@ -4,7 +4,8 @@ import pytest
 import torch
 
 from tests.proptest.comparator import assert_outputs_close_nan_aware
-from torch_to_nnef import TractNNEF
+from torch_to_nnef import KhronosNNEF, TractNNEF, export_model_to_nnef
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
 
 
@@ -64,6 +65,31 @@ def test_diff_empty_boundary():
         TractNNEF.latest(),
         tolerance=TractCheckTolerance.EXACT,
     )
+
+
+@pytest.mark.parametrize("boundaries", ["prepend", "append", "prepend_append"])
+def test_diff_khronos_boundaries(tmp_path, boundaries):
+    inputs = (torch.tensor([1.0, 4.0, 9.0]),) + tuple(
+        torch.tensor([value])
+        for name, value in [("prepend", 0.0), ("append", 16.0)]
+        if name in boundaries
+    )
+    export_model_to_nnef(
+        Diff(2, -1, boundaries),
+        inputs,
+        tmp_path / "diff.nnef",
+        KhronosNNEF.latest(),
+    )
+
+
+def test_diff_khronos_rejects_mixed_boundaries(tmp_path):
+    with pytest.raises(T2NErrorNotImplemented, match="mixed-dtype boundaries"):
+        export_model_to_nnef(
+            Diff(1, -1, "prepend"),
+            (torch.tensor([1, 4, 9]), torch.tensor([0.5])),
+            tmp_path / "diff.nnef",
+            KhronosNNEF.latest(),
+        )
 
 
 def test_diff_constant_and_computed_boundaries():

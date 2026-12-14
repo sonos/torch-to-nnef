@@ -1267,8 +1267,17 @@ def diff(node, op_helper, **kwargs):
         op_helper.get_or_add_tensor_variable_in_nnef(part) for part in parts
     ]
     if len(tensors) > 1:
+        output_dtype = node.outputs[0].np_dtype
+        needs_cast = any(tensor.dtype != output_dtype for tensor in tensors)
+        if needs_cast and not isinstance(op_helper.inference_target, TractNNEF):
+            raise T2NErrorNotImplemented(
+                "diff: mixed-dtype boundaries require TractNNEF; cast the "
+                "input and boundaries to the same dtype before export"
+            )
         tensors = [
-            op_helper.add_cast_nnef_tensor(tensor, node.outputs[0].np_dtype)
+            op_helper.add_cast_nnef_tensor(tensor, output_dtype)
+            if tensor.dtype != output_dtype
+            else tensor
             for tensor in tensors
         ]
         acc = op_helper.add_single_output_op_from_nnef_tensors(
