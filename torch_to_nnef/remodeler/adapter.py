@@ -268,6 +268,17 @@ class BoundaryAdapter(torch.nn.Module):
             tensor_vals.append(val)
         return tensor_vals
 
+    @staticmethod
+    def _rebuild_sequence(value, items):
+        """Rebuild a tuple or list only if one of its items changed."""
+        if all(new is old for new, old in zip(items, value, strict=True)):
+            return value
+        if isinstance(value, list):
+            return items
+        if hasattr(value, "_fields"):
+            return type(value)(*items)
+        return tuple(items)
+
     def _squeeze_value(self, value, name: str):
         """Squeeze one output, recursing into containers.
 
@@ -275,65 +286,55 @@ class BoundaryAdapter(torch.nn.Module):
         then ``_<index>`` or ``_<key>``). A container is rebuilt only when
         something inside it changed, so its exact type is kept otherwise.
         """
+
+        def child_name(key) -> str:
+            return f"{name}_{key}" if name else str(key)
+
         if torch.is_tensor(value):
             for axis in sorted(
                 self._output_collapse_dims.get(name, []), reverse=True
             ):
                 if 0 <= axis < value.dim() and value.size(axis) == 1:
                     value = value.squeeze(axis)
-            return value
-
-        def child_name(key) -> str:
-            return f"{name}_{key}" if name else str(key)
-
-        if isinstance(value, dict):
+        elif isinstance(value, dict):
             items = {
                 key: self._squeeze_value(item, child_name(key))
                 for key, item in value.items()
             }
-            if all(items[key] is value[key] for key in value):
-                return value
-            return type(value)(items)
-        if isinstance(value, (tuple, list)):
-            items = [
-                self._squeeze_value(item, child_name(index))
-                for index, item in enumerate(value)
-            ]
-            if all(new is old for new, old in zip(items, value, strict=True)):
-                return value
-            if isinstance(value, list):
-                return items
-            if hasattr(value, "_fields"):
-                return type(value)(*items)
-            return tuple(items)
+            if any(items[key] is not value[key] for key in value):
+                value = type(value)(items)
+        elif isinstance(value, (tuple, list)):
+            value = self._rebuild_sequence(
+                value,
+                [
+                    self._squeeze_value(item, child_name(index))
+                    for index, item in enumerate(value)
+                ],
+            )
         return value
 
     def _squeeze_outputs(self, outs):
         """Squeeze configured axes from outputs."""
-        if not self._output_collapse_dims:
-            return outs
         names = list(self._orig_output_names or [])
 
         def top_name(index: int) -> str:
             return names[index] if index < len(names) else f"output_{index}"
 
+        if not self._output_collapse_dims:
+            return outs
         if torch.is_tensor(outs):
             return self._squeeze_value(outs, top_name(0))
         if not isinstance(outs, (tuple, list)):
             # Mappings are flattened downstream; other objects are not
             # collapsible containers: keep both untouched.
             return outs
-        items = [
-            self._squeeze_value(item, top_name(index))
-            for index, item in enumerate(outs)
-        ]
-        if all(new is old for new, old in zip(items, outs, strict=True)):
-            return outs
-        if isinstance(outs, list):
-            return items
-        if hasattr(outs, "_fields"):
-            return type(outs)(*items)
-        return tuple(items)
+        return self._rebuild_sequence(
+            outs,
+            [
+                self._squeeze_value(item, top_name(index))
+                for index, item in enumerate(outs)
+            ],
+        )
 
     def forward(self, *args, **kwargs):
         assert not kwargs, "BoundaryAdapter expects positional args only"
