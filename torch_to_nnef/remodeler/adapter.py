@@ -278,14 +278,12 @@ class BoundaryAdapter(torch.nn.Module):
             return items
         if hasattr(value, "_fields"):
             return type(value)(*items)
-        if type(value) is not tuple:
-            # Tuple subclasses such as `torch.return_types.*` take one
-            # sequence; fall back to a plain tuple for anything else.
-            try:
-                return type(value)(items)
-            except TypeError:
-                pass
-        return tuple(items)
+        # Tuple subclasses such as `torch.return_types.*` take one sequence;
+        # fall back to a plain tuple for anything else.
+        try:
+            return type(value)(items)
+        except TypeError:
+            return tuple(items)
 
     def _squeeze_value(self, value, name: str):
         """Squeeze one output, recursing into containers.
