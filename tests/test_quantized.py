@@ -3,13 +3,16 @@
 import os
 import sys
 import typing as T
+from contextlib import contextmanager
 
 import pytest
 import torch
 import torch.nn.quantized as nnq
 from torch import nn
 
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import InferenceTarget, TractNNEF
+from torch_to_nnef.inference_target.tract import TractCheckTolerance
 
 from .utils import (  # noqa: E402
     TRACT_INFERENCES_TO_TESTS_APPROX,
@@ -18,13 +21,35 @@ from .utils import (  # noqa: E402
     set_seed,
 )
 
-if sys.platform.startswith("darwin"):
-    # E   RuntimeError: Didn't find engine for operation quantized:
-    # : linear_prepack NoQEngine
-    pytest.skip(
-        "skipping darwin unsuported 'test_quantized' kernels tests",
-        allow_module_level=True,
-    )
+if "qnnpack" not in torch.backends.quantized.supported_engines:
+    pytest.skip("native quantization requires qnnpack", allow_module_level=True)
+
+
+@contextmanager
+def quantized_engine():
+    """Pick qnnpack only on builds without a usable default engine.
+
+    macOS wheels start on "none"; Linux keeps its x86/fbgemm default so the
+    suite still covers that engine.
+    """
+    previous = torch.backends.quantized.engine
+    if previous not in ("none", None):
+        yield
+        return
+    torch.backends.quantized.engine = "qnnpack"
+    try:
+        yield
+    finally:
+        # Builds starting on "none" refuse to restore it: keep qnnpack.
+        if previous in torch.backends.quantized.supported_engines:
+            torch.backends.quantized.engine = previous
+
+
+@pytest.fixture(autouse=True)
+def use_quantized_engine():
+    with quantized_engine():
+        yield
+
 
 #
 # in some case bug may happen with random at specific seed
@@ -132,17 +157,20 @@ def build_test_tup(
     reduce_r = 1
     for si in shape:
         reduce_r *= si
-    return (
-        torch.arange(reduce_r).reshape(*shape).float(),
-        WithQuantDeQuant.quantize_model_and_stub(
-            mod,
-            input_shape=shape,
-            representative_data=torch.arange(reduce_r).reshape(*shape).float(),
-            safe_margin_percents=safe_margin_percents,
-            use_ao_quant=use_ao_quant,
-            use_static=use_static,
-        ),
-    )
+    with quantized_engine():
+        return (
+            torch.arange(reduce_r).reshape(*shape).float(),
+            WithQuantDeQuant.quantize_model_and_stub(
+                mod,
+                input_shape=shape,
+                representative_data=torch.arange(reduce_r)
+                .reshape(*shape)
+                .float(),
+                safe_margin_percents=safe_margin_percents,
+                use_ao_quant=use_ao_quant,
+                use_static=use_static,
+            ),
+        )
 
 
 def cond_diff_tract_0_21_0(i):
@@ -228,7 +256,6 @@ def qcheck(
     """Check basic ptq export align with tract."""
     model = torch.quantization.QuantWrapper(module)
     qconfig = torch.quantization.get_default_qconfig("qnnpack")
-    torch.backends.quantized.engine = "qnnpack"
     model.qconfig = qconfig
     model = torch.quantization.prepare(model)
     # input selected to avoid issue
@@ -272,6 +299,15 @@ def cond_ge_tract_0_21_3(i):  # tract PR on quant accuracy merged
 )
 def test_quantize_dummy_add(inference_target):
     _test_math_binary("add", [0, 2, 4, 8, 16, 8], inference_target)
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_dummy_add_relu(inference_target):
+    # Negative sums must clamp at the output zero point, not at code 0.
+    _test_math_binary("add_relu", [-8, -2, -0.5, 0, 4, 8], inference_target)
 
 
 @pytest.mark.parametrize(
@@ -354,3 +390,210 @@ def test_quantize_export(id, test_input, model, inference_target):
     check_model_io_test(
         model=model, test_input=test_input, inference_target=inference_target
     )
+
+
+def _check_cases(model, cases, inference_target):
+    for case in cases:
+        check_model_io_test(
+            model=model, test_input=case, inference_target=inference_target
+        )
+
+
+def _exact(inference_target):
+    target = TractNNEF(inference_target.version)
+    target.check_io_tolerance = TractCheckTolerance.EXACT
+    return target
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+@pytest.mark.parametrize("zero_point", [0, 1, 126, 127, 128, 255])
+@pytest.mark.parametrize("scale", [0.25, 0.1])
+def test_quantize_per_tensor_half_steps(inference_target, zero_point, scale):
+    """Quantize ties round half to even before adding the zero point."""
+    model = nn.Sequential(
+        nnq.Quantize(scale, zero_point, torch.quint8),
+        nnq.DeQuantize(),
+    ).eval()
+    steps = torch.tensor(
+        [-300, -128.5, -127.5, -2.5, -1.5, -0.5, 0.5, 1.5, 2.5]
+        + [126.5, 127.5, 254.5, 255.5, 300]
+    )
+    ties = steps * scale
+    cases = [
+        (ties.unsqueeze(0),),
+        (torch.nextafter(ties, torch.full_like(ties, -1e9)).unsqueeze(0),),
+        (torch.nextafter(ties, torch.full_like(ties, 1e9)).unsqueeze(0),),
+    ]
+    _check_cases(model, cases, _exact(inference_target))
+
+
+def _native_layer_model(scheme: str, kind: str):
+    codes = torch.arange(-6, 6, dtype=torch.int8).reshape(3, 4)
+    if kind == "conv":
+        codes = codes.reshape(3, 2, 2)
+    if scheme == "per_channel":
+        weight = torch._make_per_channel_quantized_tensor(
+            codes,
+            torch.tensor([0.125, 0.25, 0.5], dtype=torch.float64),
+            torch.zeros(3, dtype=torch.int64),
+            0,
+        )
+    else:
+        # A nonzero weight zero point must not leak into the int32 bias.
+        zero_point = 3 if scheme == "per_tensor_offset" else 0
+        weight = torch._make_per_tensor_quantized_tensor(
+            codes, 0.125, zero_point
+        )
+    layer = nnq.Linear(4, 3) if kind == "linear" else nnq.Conv1d(2, 3, 2)
+    layer.set_weight_bias(weight, torch.tensor([0.0, 0.25, -0.25]))
+    layer.scale, layer.zero_point = 0.015625, 9
+    return nn.Sequential(
+        nnq.Quantize(0.125, 7, torch.quint8),
+        layer,
+        nn.ReLU(),
+        nnq.DeQuantize(),
+    ).eval()
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("kind", ["linear", "conv"])
+@pytest.mark.parametrize(
+    "scheme", ["per_tensor", "per_tensor_offset", "per_channel"]
+)
+def test_quantize_native_layer_weights(inference_target, kind, scheme):
+    """Per-tensor and per-channel weights, with a nonzero bias."""
+    torch.manual_seed(143)
+    model = _native_layer_model(scheme, kind)
+    if kind == "linear":
+        cases = [(torch.randn(n, 4),) for n in (3, 2, 7)]
+    else:
+        cases = [(torch.randn(2, 2, n),) for n in (7, 4, 11)]
+    if (
+        scheme == "per_channel"
+        and kind == "conv"
+        and inference_target.version < "0.23.11"
+    ):
+        with pytest.raises(
+            T2NErrorNotImplemented,
+            match="per-channel native convolution requires Tract",
+        ):
+            _check_cases(model, cases[:1], inference_target)
+        return
+    _check_cases(model, cases, inference_target)
+
+
+class UnequalScaleArithmetic(nn.Module):
+    def __init__(self, operation: str):
+        super().__init__()
+        self.left = nnq.Quantize(0.125, 128, torch.quint8)
+        self.right = nnq.Quantize(0.25, 127, torch.quint8)
+        self.arithmetic = nnq.QFunctional()
+        self.arithmetic.scale = 0.125
+        self.arithmetic.zero_point = 128
+        self.operation = operation
+        self.dequant = nnq.DeQuantize()
+
+    def forward(self, left, right):
+        left, right = self.left(left), self.right(right)
+        value = getattr(self.arithmetic, self.operation)(left, right)
+        return self.dequant(value)
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("operation", ["add", "mul", "add_relu"])
+def test_quantize_unequal_scale_arithmetic(inference_target, operation):
+    model = UnequalScaleArithmetic(operation).eval()
+    # The right input's representable range exceeds the output's range.
+    # Requantizing it before addition would destroy cancellation (30 - 16).
+    left = torch.tensor([[-16.0, 15.875, 0.125, -0.125]])
+    right = torch.tensor([[30.0, -30.0, 0.25, -0.25]])
+    cases = [
+        (left, right),
+        (-left, -right),
+        (left.roll(1, -1), right.roll(2, -1)),
+        (left / 2, right / 2),
+    ]
+    _check_cases(model, cases, inference_target)
+
+
+class ResidualMLP(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.quant = torch.ao.quantization.QuantStub()
+        self.fc1 = nn.Linear(4, 8)
+        self.relu = nn.ReLU()
+        self.fc2 = nn.Linear(8, 4)
+        self.add = nnq.FloatFunctional()
+        self.dequant = torch.ao.quantization.DeQuantStub()
+
+    def forward(self, x):
+        x = self.quant(x)
+        branch = self.fc2(self.relu(self.fc1(x)))
+        return self.dequant(self.add.add(x, branch))
+
+
+class ResidualCNN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.quant = torch.ao.quantization.QuantStub()
+        self.conv1 = nn.Conv2d(2, 4, 3, padding=1)
+        self.relu = nn.ReLU()
+        self.conv2 = nn.Conv2d(4, 4, 3, padding=1)
+        self.add = nnq.FloatFunctional()
+        self.features_dequant = torch.ao.quantization.DeQuantStub()
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.head_quant = torch.ao.quantization.QuantStub()
+        self.fc = nn.Linear(4, 3)
+        self.dequant = torch.ao.quantization.DeQuantStub()
+
+    def forward(self, x):
+        x = self.relu(self.conv1(self.quant(x)))
+        x = self.features_dequant(self.add.add(x, self.conv2(x)))
+        x = self.pool(x).flatten(1)
+        return self.dequant(self.fc(self.head_quant(x)))
+
+
+def _converted_residual_model(kind: str, per_channel: bool):
+    quantization = torch.ao.quantization
+    with torch.random.fork_rng():
+        torch.manual_seed(143)
+        model = (ResidualMLP() if kind == "mlp" else ResidualCNN()).eval()
+        shape = (4,) if kind == "mlp" else (2, 7, 9)
+        pair = ["fc1", "relu"] if kind == "mlp" else ["conv1", "relu"]
+        quantization.fuse_modules(model, [pair], inplace=True)
+        model.qconfig = quantization.QConfig(
+            activation=quantization.default_observer.with_args(
+                dtype=torch.quint8, quant_min=0, quant_max=255
+            ),
+            weight=(
+                quantization.default_per_channel_weight_observer
+                if per_channel
+                else quantization.default_weight_observer
+            ),
+        )
+        prepared = quantization.prepare(model, inplace=False)
+        with torch.no_grad():
+            for scale in (0.25, 0.75, 1.5, 3.0):
+                prepared(torch.randn(5, *shape) * scale)
+        converted = quantization.convert(prepared, inplace=False)
+        cases = [(torch.randn(batch, *shape) * 0.5,) for batch in (3, 2, 6)]
+    return converted, cases
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("kind", ["mlp", "cnn"])
+@pytest.mark.parametrize("per_channel", [False, True])
+def test_quantize_converted_residual_model(inference_target, kind, per_channel):
+    """Eager prepare/convert models: fused relu layers and residual add."""
+    model, cases = _converted_residual_model(kind, per_channel)
+    if per_channel and kind == "cnn" and inference_target.version < "0.23.11":
+        with pytest.raises(
+            T2NErrorNotImplemented,
+            match="per-channel native convolution requires Tract",
+        ):
+            _check_cases(model, cases[:1], inference_target)
+        return
+    _check_cases(model, cases, inference_target)

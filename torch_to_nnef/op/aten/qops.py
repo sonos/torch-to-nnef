@@ -1,6 +1,8 @@
 import logging
 
 import numpy as np
+from nnef_tools.model import Operation as NOperation
+from nnef_tools.model import Tensor as NTensor
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import KhronosNNEF, TractNNEF
@@ -42,6 +44,28 @@ def quantize_per_tensor(g, node, name_to_tensor, inference_target, **kwargs):
         )
         tensor.quant = quant_infos
         return []
+    # PyTorch rounds the scaled value before adding zero_point. A generic
+    # Tract quantizing cast rounds after the addition, changing ties when
+    # zero_point is odd. Snap to PyTorch's grid first; the final cast only
+    # encodes an already-rounded value and applies saturation.
+    scale = np.float32(scale_node.data)
+    inverse_scale = np.float32(1.0) / scale
+    for suffix, operation, factor in (
+        ("scaled", "mul", inverse_scale),
+        ("rounded", "tract_core_round_even", None),
+        ("grid", "mul", scale),
+    ):
+        value = NTensor(
+            g,
+            name=f"{node.outputs[0].export_name}_{suffix}",
+            shape=tensor.shape,
+            dtype=np.float32,
+        )
+        operands = (tensor,)
+        if factor is not None:
+            operands += (NTensor(g, data=np.asarray(factor), dtype=np.float32),)
+        NOperation(graph=g, type=operation, inputs=operands, outputs=value)
+        tensor = value
     out = add_single_output_op(
         g,
         node,
