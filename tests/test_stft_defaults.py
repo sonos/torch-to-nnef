@@ -162,3 +162,49 @@ def test_stft_complex_default_onesided():
         (torch.randn(32),),
         TractNNEF.latest(),
     )
+
+
+class ISTFTRoundTrip(torch.nn.Module):
+    def __init__(self, n_fft, hop_length, center=True, window="hann"):
+        super().__init__()
+        self.n_fft, self.hop_length, self.center = n_fft, hop_length, center
+        build = {"hann": torch.hann_window, "hamming": torch.hamming_window}
+        self.register_buffer("window", build[window](n_fft))
+
+    def forward(self, x):
+        kwargs = {
+            "n_fft": self.n_fft,
+            "hop_length": self.hop_length,
+            "window": self.window,
+            "center": self.center,
+        }
+        spec = torch.stft(x, return_complex=True, **kwargs)
+        return torch.istft(spec, **kwargs)
+
+
+# Hann vanishes at its edges, so torch rejects it for `center=False`.
+ISTFT_DYNAMIC_CASES = [
+    (16, 4, True, "hann"),
+    (16, 3, True, "hann"),
+    (12, 5, True, "hann"),
+    (8, 4, True, "hann"),
+    (16, 4, False, "hamming"),
+    (12, 5, False, "hamming"),
+    (8, 4, False, "hamming"),
+]
+
+
+@pytest.mark.parametrize("n_fft,hop,center,window", ISTFT_DYNAMIC_CASES)
+@pytest.mark.parametrize("batch", [False, True])
+def test_istft_dynamic_overlap(tmp_path, n_fft, hop, center, window, batch):
+    # Replay lengths chosen so istft covers the whole signal (torch drops
+    # the trailing partial hop otherwise).
+    lengths = [(k - 1) * hop + (0 if center else n_fft) for k in (17, 9, 30)]
+    shape = (lambda n: (2, n)) if batch else (lambda n: (n,))
+    _check_dynamic(
+        tmp_path,
+        ISTFTRoundTrip(n_fft, hop, center=center, window=window),
+        [(torch.randn(*shape(n)),) for n in lengths],
+        {"input_0": {int(batch): "T"}},
+        TractNNEF.latest(),
+    )

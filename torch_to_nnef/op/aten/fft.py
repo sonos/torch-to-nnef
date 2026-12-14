@@ -1059,6 +1059,50 @@ def _istft_pad_window(win_data, n_fft):
     )
 
 
+def _istft_emit_ola(
+    _emit, *, ola_in, kernel_ref, bias_ref, hop, out_shape, suffix
+):
+    """Overlap-add `(B, n_fft, T)` frames with an identity `deconv`."""
+    return _emit(
+        "deconv",
+        inputs=[ola_in, kernel_ref, bias_ref],
+        attrs={
+            "dilation": [1],
+            "padding": [(0, 0)],
+            "stride": [hop],
+            "groups": 1,
+            "border": "constant",
+        },
+        suffix=suffix,
+        new_shape=out_shape,
+        force_consistent_inputs_shapes=False,
+    )
+
+
+def _istft_emit_runtime_dim(_emit, tensor, *, axis, rank, suffix):
+    """Emit `tract_core_shape_of(tensor)[axis]` as a scalar tensor."""
+    shape = _emit(
+        "tract_core_shape_of",
+        inputs=tensor,
+        suffix=f"{suffix}_shape",
+        new_shape=(rank,),
+    )
+    dim = _emit(
+        "slice",
+        inputs=shape,
+        attrs={"axes": [0], "begin": [axis], "end": [axis + 1], "stride": [1]},
+        suffix=f"{suffix}_dim_sliced",
+        new_shape=(1,),
+    )
+    return _emit(
+        "squeeze",
+        inputs=dim,
+        attrs={"axes": [0]},
+        suffix=f"{suffix}_dim",
+        new_shape=(),
+    )
+
+
 def _istft_emit_ola_norm(
     g,
     node,
@@ -1066,6 +1110,9 @@ def _istft_emit_ola_norm(
     _emit,
     *,
     ola,
+    ola_in,
+    kernel_ref,
+    bias_ref,
     inference_target,
     win_data,
     n_fft,
@@ -1078,50 +1125,57 @@ def _istft_emit_ola_norm(
 
     Static: precompute the full-length divisor offline.
 
-    Dynamic axes: use a scalar central-region COLA constant. This requires
-    the `(window, hop)` pair to be COLA-satisfying (the window^2 OLA
-    settles to a constant value across the central region). The export
-    probes a long-enough signal, checks the central plateau is flat, and
-    raises if not -- otherwise the emitted graph would silently produce
-    wrong amplitudes. Boundary samples diverge by construction; they're
-    dropped by the `center=True` crop and pulse-mode warm-up hides any
-    early divergence.
+    Dynamic axes: the divisor length follows the runtime frame count, and
+    its edge ramps (the first and last `n_fft - hop` samples) are not
+    flat, so a scalar plateau value is wrong wherever the `center` crop
+    does not hide them (any hop < n_fft / 2, or `center=False`). Build
+    the divisor in graph instead: tile `window^2` across the runtime
+    frames and overlap-add it through the same identity `deconv`.
     """
     out_name = node.outputs[0].export_name
     win_sq = win_data * win_data
 
     if inference_target.has_dynamic_axes:
-        probe_len = max(n_fft * 8, audio_len_raw)
-        probe_ola = torch.zeros(probe_len, dtype=torch.float32)
-        n_probe_frames = (probe_len - n_fft) // hop + 1
-        for i in range(n_probe_frames):
-            probe_ola[i * hop : i * hop + n_fft] += win_sq
-        # Verify the central region is constant (COLA condition). Probe a
-        # quarter-length window centred on the middle so edge ramps don't
-        # poison the check.
-        c_lo = probe_len // 2 - probe_len // 8
-        c_hi = probe_len // 2 + probe_len // 8
-        central = probe_ola[c_lo:c_hi]
-        cola_const = float(central[central.numel() // 2].item())
-        if not torch.allclose(
-            central,
-            torch.full_like(central, cola_const),
-            atol=1e-5,
-            rtol=1e-4,
-        ):
-            raise T2NErrorNotImplemented(
-                "istft under dynamic axes requires a window^2 OLA that "
-                "is constant across the signal's central region (the "
-                "divisor is baked at trace time as a single scalar). "
-                f"Got per-sample range [{central.min().item():.3e}, "
-                f"{central.max().item():.3e}] around mid={cola_const:.3e}. "
-                "Use sqrt(hann_window), sqrt(hamming_window), or a "
-                "vorbis window at hop = n_fft / 2 -- plain Hann/Hamming "
-                "at that hop satisfy COLA only for `w`, not `w^2`."
-            )
-        norm_const = PythonConstant(
-            name=f"{out_name}_istft_cola_const",
-            data=torch.tensor(max(cola_const, 1e-11), dtype=torch.float32),
+        frames_dim = _istft_emit_runtime_dim(
+            _emit, ola_in, axis=2, rank=3, suffix="_istft_frames"
+        )
+        win_sq_ref = get_or_add_tensor_variable_in_nnef(
+            g,
+            PythonConstant(
+                name=f"{out_name}_istft_win_sq",
+                data=win_sq.reshape(1, n_fft, 1),
+            ),
+            name_to_tensor,
+        )
+        win_sq_frames = _emit(
+            "tile",
+            inputs=win_sq_ref,
+            attrs={"repeats": [1, 1, nnef.Identifier(frames_dim.name)]},
+            suffix="_istft_win_sq_frames",
+            new_shape=(1, n_fft, frames_size),
+        )
+        win_sq_ola = _istft_emit_ola(
+            _emit,
+            ola_in=win_sq_frames,
+            kernel_ref=kernel_ref,
+            bias_ref=bias_ref,
+            hop=hop,
+            out_shape=(1, 1, audio_len_raw),
+            suffix="_istft_win_sq_ola",
+        )
+        eps_ref = get_or_add_tensor_variable_in_nnef(
+            g,
+            PythonConstant(
+                name=f"{out_name}_istft_ola_eps",
+                data=torch.tensor(1e-11, dtype=torch.float32),
+            ),
+            name_to_tensor,
+        )
+        norm_ref = _emit(
+            "max",
+            inputs=[win_sq_ola, eps_ref],
+            suffix="_istft_win_sq_ola_clamped",
+            new_shape=(1, 1, audio_len_raw),
         )
     else:
         window_sq_ola = torch.zeros(audio_len_raw, dtype=torch.float32)
@@ -1129,12 +1183,15 @@ def _istft_emit_ola_norm(
             window_sq_ola[i * hop : i * hop + n_fft] += win_sq
         # Clamp to avoid /0 at the boundaries.
         window_sq_ola = torch.clamp(window_sq_ola, min=1e-11)
-        norm_const = PythonConstant(
-            name=f"{out_name}_istft_win_sq_ola",
-            data=window_sq_ola.reshape(1, 1, audio_len_raw),
+        norm_ref = get_or_add_tensor_variable_in_nnef(
+            g,
+            PythonConstant(
+                name=f"{out_name}_istft_win_sq_ola",
+                data=window_sq_ola.reshape(1, 1, audio_len_raw),
+            ),
+            name_to_tensor,
         )
 
-    norm_ref = get_or_add_tensor_variable_in_nnef(g, norm_const, name_to_tensor)
     # Divisor is rank-3 `(1, 1, audio_len_raw)`; under B>1 the leading-1
     # broadcasts against `(B, 1, audio_len_raw)` so we only need to label
     # the recorded shape with the right batch.
@@ -1158,6 +1215,7 @@ def _istft_emit_finalize(
     n_fft,
     audio_len_raw,
     batch_size,
+    has_dynamic_axes,
 ):
     """Apply the optional center crop and squeeze the synthetic axes.
 
@@ -1195,6 +1253,31 @@ def _istft_emit_finalize(
             "end": [crop + final_len],
             "stride": [1],
         }
+        if has_dynamic_axes:
+            # The raw length follows the runtime frame count: derive the
+            # crop end from it instead of baking the trace-time size.
+            raw_len = _istft_emit_runtime_dim(
+                _emit,
+                channel_squeezed,
+                axis=1,
+                rank=2,
+                suffix="_istft_audio_raw",
+            )
+            crop_ref = get_or_add_tensor_variable_in_nnef(
+                g,
+                PythonConstant(
+                    name=f"{node.outputs[0].export_name}_istft_crop",
+                    data=torch.tensor(crop, dtype=torch.int64),
+                ),
+                name_to_tensor,
+            )
+            crop_end = _emit(
+                "sub",
+                inputs=[raw_len, crop_ref],
+                suffix="_istft_crop_end",
+                new_shape=(),
+            )
+            slice_attrs["end"] = [nnef.Identifier(crop_end.name)]
         if do_final_squeeze:
             cropped = _emit(
                 "slice",
@@ -1239,8 +1322,9 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
       4. Multiply by `window` (broadcast on the freq/time-of-frame axis).
       5. Overlap-add via `deconv` with an identity kernel of size
          (n_fft, 1, n_fft) and stride=`hop_length`.
-      6. Divide by the precomputed OLA of `window**2` to undo the
-         per-sample window-weight accumulation.
+      6. Divide by the OLA of `window**2` (precomputed when static, built
+         in graph under dynamic axes) to undo the per-sample
+         window-weight accumulation.
       7. If `center=True`, slice off `n_fft // 2` samples from each end.
     """
     _check_fft_target(inference_target)
@@ -1366,19 +1450,14 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
         name_to_tensor,
     )
     audio_len_raw = (frames_size - 1) * hop + n_fft
-    ola = _emit(
-        "deconv",
-        inputs=[ola_in, kernel_ref, bias_ref],
-        attrs={
-            "dilation": [1],
-            "padding": [(0, 0)],
-            "stride": [hop],
-            "groups": 1,
-            "border": "constant",
-        },
+    ola = _istft_emit_ola(
+        _emit,
+        ola_in=ola_in,
+        kernel_ref=kernel_ref,
+        bias_ref=bias_ref,
+        hop=hop,
+        out_shape=(ola_batch_size, 1, audio_len_raw),
         suffix="_istft_ola",
-        new_shape=(ola_batch_size, 1, audio_len_raw),
-        force_consistent_inputs_shapes=False,
     )
 
     # 7. Window^2 OLA normalisation + 8. center crop / squeeze synth axes.
@@ -1388,6 +1467,9 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
         name_to_tensor,
         _emit,
         ola=ola,
+        ola_in=ola_in,
+        kernel_ref=kernel_ref,
+        bias_ref=bias_ref,
         inference_target=inference_target,
         win_data=win_data,
         n_fft=n_fft,
@@ -1407,5 +1489,6 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
         n_fft=n_fft,
         audio_len_raw=audio_len_raw,
         batch_size=ola_batch_size,
+        has_dynamic_axes=inference_target.has_dynamic_axes,
     )
     return ["tract_core"]
