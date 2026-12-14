@@ -521,3 +521,41 @@ def test_output_collapse_other_output_types(kind):
         assert actual == 3
     else:
         assert actual.value.shape == (2, 1, 4)
+
+
+class _TupleSub(tuple):
+    pass
+
+
+@pytest.mark.parametrize("kind", ["namedtuple", "tuple_subclass", "empty"])
+def test_output_collapse_keeps_nested_structures(kind):
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "s"]
+
+        def forward(self, x):
+            if kind == "namedtuple":
+                return x.unsqueeze(1), _NamedOut(x.unsqueeze(1), x)
+            if kind == "tuple_subclass":
+                return x.unsqueeze(1), _TupleSub((x, x))
+            return x.unsqueeze(1), ()
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"o": [1], "s_0": [1]},
+    )
+    out, nested = adapter(value)
+    torch.testing.assert_close(out, value)
+    if kind == "namedtuple":
+        assert isinstance(nested, _NamedOut)
+        torch.testing.assert_close(nested.a, value)
+    elif kind == "tuple_subclass":
+        assert isinstance(nested, _TupleSub)
+    else:
+        assert nested == ()

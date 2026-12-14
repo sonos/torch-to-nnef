@@ -268,36 +268,72 @@ class BoundaryAdapter(torch.nn.Module):
             tensor_vals.append(val)
         return tensor_vals
 
+    def _squeeze_value(self, value, name: str):
+        """Squeeze one output, recursing into containers.
+
+        Nested names follow :func:`build_new_names_and_elements` (parent name,
+        then ``_<index>`` or ``_<key>``). A container is rebuilt only when
+        something inside it changed, so its exact type is kept otherwise.
+        """
+        if torch.is_tensor(value):
+            for axis in sorted(
+                self._output_collapse_dims.get(name, []), reverse=True
+            ):
+                if 0 <= axis < value.dim() and value.size(axis) == 1:
+                    value = value.squeeze(axis)
+            return value
+
+        def child_name(key) -> str:
+            return f"{name}_{key}" if name else str(key)
+
+        if isinstance(value, dict):
+            items = {
+                key: self._squeeze_value(item, child_name(key))
+                for key, item in value.items()
+            }
+            if all(items[key] is value[key] for key in value):
+                return value
+            return type(value)(items)
+        if isinstance(value, (tuple, list)):
+            items = [
+                self._squeeze_value(item, child_name(index))
+                for index, item in enumerate(value)
+            ]
+            if all(new is old for new, old in zip(items, value, strict=True)):
+                return value
+            if isinstance(value, list):
+                return items
+            if hasattr(value, "_fields"):
+                return type(value)(*items)
+            return tuple(items)
+        return value
+
     def _squeeze_outputs(self, outs):
         """Squeeze configured axes from outputs."""
         if not self._output_collapse_dims:
             return outs
-        was_tensor = torch.is_tensor(outs)
-        if not (was_tensor or isinstance(outs, (tuple, list))):
+        names = list(self._orig_output_names or [])
+
+        def top_name(index: int) -> str:
+            return names[index] if index < len(names) else f"output_{index}"
+
+        if torch.is_tensor(outs):
+            return self._squeeze_value(outs, top_name(0))
+        if not isinstance(outs, (tuple, list)):
             # Mappings are flattened downstream; other objects are not
             # collapsible containers: keep both untouched.
             return outs
-        is_namedtuple = isinstance(outs, tuple) and hasattr(outs, "_fields")
-        items = (outs,) if was_tensor else tuple(outs)
-        names, tensors, structure, _ = build_new_names_and_elements(
-            self._orig_output_names,
-            items,
-            default_element_name_tmpl="output_{}",
-        )
-        squeezed = []
-        for name, tensor in zip(names, tensors, strict=True):
-            for axis in sorted(
-                self._output_collapse_dims.get(name, []), reverse=True
-            ):
-                if 0 <= axis < tensor.dim() and tensor.size(axis) == 1:
-                    tensor = tensor.squeeze(axis)
-            squeezed.append(tensor)
-        rebuilt = build_structured_inputs(squeezed, structure)
-        if was_tensor:
-            return rebuilt[0]
-        if is_namedtuple:
-            return type(outs)(*rebuilt)
-        return list(rebuilt) if isinstance(outs, list) else tuple(rebuilt)
+        items = [
+            self._squeeze_value(item, top_name(index))
+            for index, item in enumerate(outs)
+        ]
+        if all(new is old for new, old in zip(items, outs, strict=True)):
+            return outs
+        if isinstance(outs, list):
+            return items
+        if hasattr(outs, "_fields"):
+            return type(outs)(*items)
+        return tuple(items)
 
     def forward(self, *args, **kwargs):
         assert not kwargs, "BoundaryAdapter expects positional args only"
