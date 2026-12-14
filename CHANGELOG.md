@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Finite-difference boundaries** (core): support constant and runtime `prepend` and `append` tensors in `torch.diff`, concatenating them before higher-order differences. Matching dtypes work on Khronos and Tract; mixed-dtype promotion requires Tract. This allows exporting Transformers' packed-sequence mask construction without an explicit-mask workaround.
+- **Graph cleanup cost** (core): check each operation's outputs against the live-tensor set instead of scanning the entire set for every operation, reducing export time for large encoder-decoder graphs.
+
 ### Added
 
 - **Runtime transposed-convolution weights** (core): export supplied and computed kernels for 1D, 2D and 3D transposed convolutions, including groups and dynamic input spatial dimensions. Kernel shapes remain fixed. Constant packed weights retain their quantized archive representation and are decoded in Tract before layout conversion; execution uses floating weights.

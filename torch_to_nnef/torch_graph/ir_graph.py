@@ -612,12 +612,12 @@ class TorchModuleIRGraph:
         while new_frontier:
             new_frontier = False
             for op in remaining_op_nodes:
-                for data_node in used_data_nodes:
-                    if data_node in op.outputs:
-                        used_op_nodes.add(op)
-                        used_data_nodes.update(op.inputs)
-                        new_frontier = True
-                        break  # look at next op
+                # Operations have few outputs, but the live tensor set can
+                # contain thousands of entries in an encoder/decoder graph.
+                if any(output in used_data_nodes for output in op.outputs):
+                    used_op_nodes.add(op)
+                    used_data_nodes.update(op.inputs)
+                    new_frontier = True
 
             remaining_data_nodes.difference_update(used_data_nodes)
             remaining_op_nodes.difference_update(used_op_nodes)
