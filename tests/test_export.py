@@ -338,6 +338,62 @@ def test_without_names():
         )
 
 
+class SameTensorTwice(nn.Module):
+    def forward(self, x):
+        b = x * 2
+        return b, b
+
+
+class InputAndTransformedInput(nn.Module):
+    def forward(self, x):
+        return x, x * 2
+
+
+class BufferOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.arange(2.0).reshape(1, 2))
+
+    def forward(self, x):
+        return x * 2, self.state
+
+
+def graph_output_names(tar_path) -> T.List[str]:
+    with tarfile.open(tar_path, "r:*") as tf:
+        f = tf.extractfile(tf.getmember("graph.nnef"))
+        assert f is not None
+        graph = f.read().decode("utf-8")
+    header = next(
+        line for line in graph.splitlines() if line.startswith("graph ")
+    )
+    outputs = header.split("->")[1].strip().strip("( );")
+    return [name.strip() for name in outputs.split(",")]
+
+
+@pytest.mark.parametrize(
+    "model,output_names",
+    [
+        (SameTensorTwice(), ["a", "b"]),
+        (InputAndTransformedInput(), ["same", "doubled"]),
+        (BufferOutput(), ["doubled", "state"]),
+    ],
+    ids=["same_tensor_twice", "input_and_transformed", "buffer_output"],
+)
+def test_export_keeps_every_output_name(model, output_names):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        export_path = Path(tmpdir) / "model.nnef.tgz"
+        exported_path = export_model_to_nnef(
+            model=model.eval(),
+            args=(torch.rand(1, 2),),
+            file_path_export=export_path,
+            input_names=["x"],
+            output_names=output_names,
+            log_level=log.INFO,
+            inference_target=INFERENCE_TARGETS_TO_TESTS[0],
+        )
+        assert graph_output_names(exported_path) == output_names
+
+
 _SAMPLES = {
     "alpha": torch.rand((10, 20)),
     "beta": torch.rand((12, 24)).bool(),
