@@ -405,11 +405,13 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     if weight_missing != bias_missing:
         present = bias_node if weight_missing else weight_node
         fill = torch.ones if weight_missing else torch.zeros
+        # Broadcastable `[1, ...]` so it follows a dynamic normalized axis.
+        identity_shape = [1] * len(present.shape)
         identity = TensorVariable(
             name=f"{node.outputs[0].export_name}_"
             + ("weight" if weight_missing else "bias"),
-            data=fill(list(present.shape), dtype=present.dtype),
-            shape=list(present.shape),
+            data=fill(identity_shape, dtype=present.dtype),
+            shape=identity_shape,
             dtype=present.dtype,
         )
         if weight_missing:
