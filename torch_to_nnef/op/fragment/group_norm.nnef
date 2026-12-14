@@ -13,11 +13,12 @@ fragment group_norm(
     input: tensor<scalar>,
     num_groups: integer,
     num_channels: integer,
-    batch_size: integer,
     epsilon: scalar )
 -> ( output: tensor<scalar> )
 {
-    per_group_input = reshape(input, shape=[batch_size, num_groups, -1]);
+    # Only the channel and flattened spatial axes are reshaped: a dynamic
+    # batch is never baked in, and inferring `-1` only divides by constants.
+    per_group_input = reshape(input, shape=[num_groups, -1], axis_start=1, axis_count=2);
     mean = sum_reduce(per_group_input, axes=[2], normalize=true);
     inv_stdvar = rsqrt(sum_reduce(sqr(per_group_input - mean), axes=[2], normalize=true) + epsilon);
 
@@ -28,5 +29,5 @@ fragment group_norm(
 
     # Project back to per-channel layout for the affine apply outside
     # this fragment.
-    output = reshape(normalized_per_group, shape=[batch_size, num_channels, -1]);
+    output = reshape(normalized_per_group, shape=[num_channels, -1], axis_start=1, axis_count=2);
 }

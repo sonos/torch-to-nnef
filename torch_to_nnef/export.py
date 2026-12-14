@@ -200,10 +200,12 @@ def export_model_to_nnef(
                 • directory when `compression_level is None`
                 • archive "model.nnef.tar" when `compression_level == 0`
                 • archive "model.nnef.tgz" when `compression_level in 1..9`
-            - ".../model.nnef.tgz" → treated as a request to use base name
-              "model.nnef"; the actual artifact still follows the rule above
-              (directory, .tar, or .tgz) depending on `compression_level`.
-            Any other suffix pattern is rejected.
+            - ".../model.nnef.tgz" or ".../model.nnef.tar" → base name
+              "model.nnef"; a directory when `compression_level is None`,
+              otherwise an archive in the format the suffix names
+              (`compression_level` then only sets the gzip level of .tgz;
+              ".nnef.tar" with `compression_level` in 1..9 is rejected).
+            Paths without a ".nnef" suffix are rejected.
 
         inference_target:
             can be `torch_to_nnef.TractNNEF` or `torch_to_nnef.KhronosNNEF`
@@ -450,8 +452,14 @@ def export_model_to_nnef(
     )
     if not any(s == ".nnef" for s in file_path_export.suffixes):
         raise T2NErrorInvalidArgument(
-            "`file_path_export` should end with '.nnef' or '.nnef.tgz',"
-            f" but found: {file_path_export.suffixes}"
+            "`file_path_export` should end with '.nnef', '.nnef.tar' or"
+            f" '.nnef.tgz', but found: {file_path_export.suffixes}"
+        )
+    if file_path_export.suffix == ".tar" and compression_level:
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` ends with '.tar' (uncompressed archive) but"
+            f" compression_level={compression_level} was requested: use"
+            " '.nnef.tgz' to compress, or compression_level=0"
         )
 
     with (
@@ -574,10 +582,13 @@ def _compute_archive_settings(
     nnef_exp_file_path = _real_export_path(file_path_export, compression_level)
     original_suffixes = file_path_export.suffixes
     wants_tgz = any(s == ".tgz" for s in original_suffixes)
+    wants_tar = file_path_export.suffix == ".tar"
     archive_format = None
     if compression_level is not None:
         if wants_tgz:
             archive_format = "tgz"
+        elif wants_tar:
+            archive_format = "tar"
         else:
             archive_format = (
                 "tgz"
@@ -686,17 +697,17 @@ def _real_export_path(
 ) -> Path:
     """Canonicalize the working export path used by the NNEF writer.
 
-    If the target path ends with `.tgz` (i.e., a user passed
-    `.../model.nnef.tgz`),
+    If the target path ends with `.tgz` or `.tar` (i.e., a user passed
+    `.../model.nnef.tgz` or `.../model.nnef.tar`),
     always treat it as the base `.../model.nnef` path for the writer, regardless
     of `compression_level`. This lets callers use the suffix to express intent
     for the final artifact format, while the writer always receives the base
-    directory path.
+    directory path (it appends the archive extension itself).
     """
     nnef_exp_file_path = Path(file_path_export)
-    # Strip only the last suffix if it's .tgz
-    # (e.g., model.nnef.tgz -> model.nnef)
-    if nnef_exp_file_path.suffix == ".tgz":
+    # Strip only the last suffix if it's an archive extension
+    # (e.g., model.nnef.tgz -> model.nnef, model.nnef.tar -> model.nnef)
+    if nnef_exp_file_path.suffix in (".tgz", ".tar"):
         nnef_exp_file_path = nnef_exp_file_path.with_suffix("")
     return nnef_exp_file_path
 

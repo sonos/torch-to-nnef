@@ -639,6 +639,7 @@ def _norm_conv_matmul_specs() -> T.List[OpSpec]:
             aten_ops=("group_norm",),
             sample_st=_group_norm_sample_st(),
             tolerance=TractCheckTolerance.SUPER,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="native_group_norm-xfail",

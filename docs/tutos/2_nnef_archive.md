@@ -36,8 +36,8 @@ You can control packaging and compression via `file_path_export` and the `compre
 Accepted path forms for `file_path_export`:
 
 - `.../model.nnef` → base name; the actual artifact depends on `compression_level`.
-- `.../model.nnef.tgz` → treated as a request to use base name `model.nnef`; the
-  actual artifact still depends on `compression_level`.
+- `.../model.nnef.tgz` or `.../model.nnef.tar` → treated as a request to use base
+  name `model.nnef` in the archive format the suffix names.
 
 Export results by `compression_level`:
 
@@ -45,7 +45,9 @@ Export results by `compression_level`:
 - `compression_level == 0` →
   - If path ends with `.nnef.tgz`, writes `model.nnef.tgz` (gzip store) to honor suffix.
   - Otherwise writes `model.nnef.tar` (uncompressed tar).
-- `compression_level in 1..9` → writes a gzip tar `model.nnef.tgz` with the given level.
+- `compression_level in 1..9` →
+  - If path ends with `.nnef.tar`, raises `T2NErrorInvalidArgument`: an uncompressed tar cannot honor a gzip level.
+  - Otherwise writes a gzip tar `model.nnef.tgz` with the given level.
 
 export_model_to_nnef returns the path of the created artifact (directory, `.tar`, or `.tgz`).
 
