@@ -1111,7 +1111,6 @@ def _istft_emit_ola_norm(
     *,
     ola,
     ola_in,
-    kernel_ref,
     bias_ref,
     inference_target,
     win_data,
@@ -1129,38 +1128,64 @@ def _istft_emit_ola_norm(
     its edge ramps (the first and last `n_fft - hop` samples) are not
     flat, so a scalar plateau value is wrong wherever the `center` crop
     does not hide them (any hop < n_fft / 2, or `center=False`). Build
-    the divisor in graph instead: tile `window^2` across the runtime
-    frames and overlap-add it through the same identity `deconv`.
+    the divisor in graph instead: overlap-add `window^2` once per runtime
+    frame. The per-frame pulse comes from the frames tensor, so in Tract
+    pulse mode the divisor shares the numerator's delay and masks.
     """
     out_name = node.outputs[0].export_name
     win_sq = win_data * win_data
 
     if inference_target.has_dynamic_axes:
-        frames_dim = _istft_emit_runtime_dim(
-            _emit, ola_in, axis=2, rank=3, suffix="_istft_frames"
+        # One unit pulse per frame, derived from the frames themselves so
+        # Tract pulse mode gives it the same stream delay and masks as the
+        # numerator. A constant (`tile`, or `mul` by 0, which Tract folds)
+        # gets its own zero-delay stream and misaligned masks instead.
+        # `x - x + 1` is non-finite only where `x` is, and those samples
+        # are already non-finite in the numerator.
+        frame_probe = _emit(
+            "slice",
+            inputs=ola_in,
+            attrs={"axes": [1], "begin": [0], "end": [1], "stride": [1]},
+            suffix="_istft_frame_probe",
+            new_shape=(batch_size, 1, frames_size),
         )
-        win_sq_ref = get_or_add_tensor_variable_in_nnef(
+        one_ref = get_or_add_tensor_variable_in_nnef(
             g,
             PythonConstant(
-                name=f"{out_name}_istft_win_sq",
-                data=win_sq.reshape(1, n_fft, 1),
+                name=f"{out_name}_istft_one",
+                data=torch.tensor(1.0, dtype=torch.float32),
             ),
             name_to_tensor,
         )
-        win_sq_frames = _emit(
-            "tile",
-            inputs=win_sq_ref,
-            attrs={"repeats": [1, 1, nnef.Identifier(frames_dim.name)]},
-            suffix="_istft_win_sq_frames",
-            new_shape=(1, n_fft, frames_size),
+        frame_zeros = _emit(
+            "sub",
+            inputs=[frame_probe, frame_probe],
+            suffix="_istft_frame_zeros",
+            new_shape=(batch_size, 1, frames_size),
+        )
+        frame_ones = _emit(
+            "add",
+            inputs=[frame_zeros, one_ref],
+            suffix="_istft_frame_ones",
+            new_shape=(batch_size, 1, frames_size),
+        )
+        # Overlap-add `window^2` once per frame: a single-channel `deconv`
+        # whose kernel is `window^2` itself.
+        win_sq_kernel_ref = get_or_add_tensor_variable_in_nnef(
+            g,
+            PythonConstant(
+                name=f"{out_name}_istft_win_sq_kernel",
+                data=win_sq.reshape(1, 1, n_fft),
+            ),
+            name_to_tensor,
         )
         win_sq_ola = _istft_emit_ola(
             _emit,
-            ola_in=win_sq_frames,
-            kernel_ref=kernel_ref,
+            ola_in=frame_ones,
+            kernel_ref=win_sq_kernel_ref,
             bias_ref=bias_ref,
             hop=hop,
-            out_shape=(1, 1, audio_len_raw),
+            out_shape=(batch_size, 1, audio_len_raw),
             suffix="_istft_win_sq_ola",
         )
         eps_ref = get_or_add_tensor_variable_in_nnef(
@@ -1175,7 +1200,7 @@ def _istft_emit_ola_norm(
             "max",
             inputs=[win_sq_ola, eps_ref],
             suffix="_istft_win_sq_ola_clamped",
-            new_shape=(1, 1, audio_len_raw),
+            new_shape=(batch_size, 1, audio_len_raw),
         )
     else:
         window_sq_ola = torch.zeros(audio_len_raw, dtype=torch.float32)
@@ -1326,6 +1351,9 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
          in graph under dynamic axes) to undo the per-sample
          window-weight accumulation.
       7. If `center=True`, slice off `n_fft // 2` samples from each end.
+
+    Known limitation: odd `n_fft` exports but Tract rejects the OLA
+    `deconv` when loading the model, with static and dynamic axes alike.
     """
     _check_fft_target(inference_target)
     input_node, window_node, n_fft, hop, win_len, center = _istft_parse_args(
@@ -1468,7 +1496,6 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
         _emit,
         ola=ola,
         ola_in=ola_in,
-        kernel_ref=kernel_ref,
         bias_ref=bias_ref,
         inference_target=inference_target,
         win_data=win_data,
