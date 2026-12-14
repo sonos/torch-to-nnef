@@ -1,5 +1,6 @@
 import types
 
+import pytest
 import torch
 
 from torch_to_nnef.remodeler import prepare_subnet_export
@@ -416,3 +417,63 @@ def test_user_declared_extension_with_label_is_not_wrongly_dropped():
         axis_registry=reg,
     )
     assert "tract_assert tg: TARGETS__BATCH==1" in prepared.custom_extensions
+
+
+@pytest.mark.parametrize("keep", [[], ["states_0", "states_1"]])
+def test_output_collapse_nested_states(keep):
+    """Flat output names must also squeeze tensors inside a state tuple."""
+
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["out", "states"]
+
+        def forward(self, x):
+            return x + 1, (x.unsqueeze(1), (x + 2).unsqueeze(1))
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=keep,
+        output_collapse_dims={"states_0": [1], "states_1": [1]},
+    )
+    actual = adapter(value)
+    states = actual if keep else actual[1]
+    torch.testing.assert_close(states[0], value)
+    torch.testing.assert_close(states[1], value + 2)
+    if not keep:
+        torch.testing.assert_close(actual[0], value + 1)
+
+
+@pytest.mark.parametrize("kind", ["list", "dict"])
+def test_output_collapse_keeps_container_type(kind):
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["a", "b"] if kind == "list" else ["o"]
+
+        def forward(self, x):
+            if kind == "list":
+                return [x.unsqueeze(1), x]
+            return {"a": x.unsqueeze(1), "b": x}
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"a": [1]} if kind == "list" else {"o_a": [1]},
+    )
+    actual = adapter(value)
+    if kind == "list":
+        assert isinstance(actual, list)
+        torch.testing.assert_close(actual[0], value)
+    else:
+        # Mapping outputs pass through unchanged, as before collapse support.
+        assert isinstance(actual, dict)
+        assert actual["a"].shape == (2, 1, 4)

@@ -272,22 +272,28 @@ class BoundaryAdapter(torch.nn.Module):
         """Squeeze configured axes from outputs."""
         if not self._output_collapse_dims:
             return outs
-        was_tuple = isinstance(outs, tuple)
-        items = outs if was_tuple else (outs,)
-        squeezed = list(items)
-        for i, name in enumerate(self._orig_output_names):
-            if i >= len(squeezed):
-                break
-            axes = self._output_collapse_dims.get(name)
-            if not axes:
-                continue
-            t = squeezed[i]
-            if torch.is_tensor(t):
-                for ax in sorted(axes, reverse=True):
-                    if 0 <= ax < t.dim() and t.size(ax) == 1:
-                        t = t.squeeze(ax)
-                squeezed[i] = t
-        return tuple(squeezed) if was_tuple else squeezed[0]
+        if isinstance(outs, dict):
+            # Mapping outputs are flattened downstream: keep them untouched.
+            return outs
+        was_tensor = torch.is_tensor(outs)
+        items = (outs,) if was_tensor else outs
+        names, tensors, structure, _ = build_new_names_and_elements(
+            self._orig_output_names,
+            items,
+            default_element_name_tmpl="output_{}",
+        )
+        squeezed = []
+        for name, tensor in zip(names, tensors, strict=True):
+            for axis in sorted(
+                self._output_collapse_dims.get(name, []), reverse=True
+            ):
+                if 0 <= axis < tensor.dim() and tensor.size(axis) == 1:
+                    tensor = tensor.squeeze(axis)
+            squeezed.append(tensor)
+        rebuilt = build_structured_inputs(squeezed, structure)
+        if was_tensor:
+            return rebuilt[0]
+        return list(rebuilt) if isinstance(outs, list) else rebuilt
 
     def forward(self, *args, **kwargs):
         assert not kwargs, "BoundaryAdapter expects positional args only"
