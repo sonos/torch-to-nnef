@@ -201,8 +201,10 @@ missing `frames * (hop - 1)` samples, read from the pulsed model's
 - **Pulse export is mask-only and an approximation of the full model.**
   `export_pulse.py` drops the `df_op` deep-filter head and swaps
   `center=True` STFT/iSTFT for `center=False` (tract pulse can't pulse a
-  `reflect` pad). DPRNN variants additionally front-pad one hop and drop
-  the `conv_lookahead` shift (pure causal). The pulsed graph is validated
+  `reflect` pad). Every variant front-pads one hop and crops it back
+  from the output, which keeps the first output samples away from the
+  near-zero window^2 edge. DPRNN variants also drop the `conv_lookahead`
+  shift (pure causal). The pulsed graph is validated
   **bit-exact against its own batched run** (modulo a fixed algorithmic
   delay), i.e. pulsification is faithful; it is not bit-identical to the
   per-frame `export.py` artifact.
