@@ -8,8 +8,9 @@
 //! Usage:
 //!     cargo run --release -- --model dpdfnet_pulse.nnef.tgz --in noisy.wav --out clean.wav --pulse 320
 //!
-//! `pulse` must be a multiple of the STFT hop. The first
-//! `pulse.delay * pulse` output samples are dropped (warm-up).
+//! `pulse` must be a multiple of the STFT hop. The first `delay` output
+//! samples are dropped (warm-up), where `delay` is tract's `pulse.delay`
+//! corrected for the overlap-add `Deconv` (see `deconv_delay_correction`).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -21,6 +22,7 @@ use tract_extra::WithTractExtra;
 use tract_nnef::prelude::*;
 use tract_pulse::model::{PulsedModel, PulsedModelExt};
 use tract_pulse::WithPulse;
+use tract_pulse_opl::ops::DeconvDelay;
 
 const STREAM_SYMBOL: &str = "STREAM";
 const SAMPLE_RATE: u32 = 16_000;
@@ -125,26 +127,60 @@ fn write_wav_mono_int16(
     Ok(())
 }
 
+/// Output samples missing from tract's `pulse.delay` for this model.
+///
+/// tract-pulse 0.23.1 sets the `DeconvDelay` output delay to its input
+/// delay plus padding, but the input delay counts STFT frames and the
+/// output counts samples: each frame of input delay is `stride` samples
+/// of output delay, not one. Every later op adds its own delay on top, so
+/// the gap carries unchanged to the output. Parallel overlap-adds of the
+/// same iSTFT (signal and window^2 divisor) must agree.
+fn deconv_delay_correction(pulsed: &PulsedModel) -> TractResult<usize> {
+    let mut correction: Option<usize> = None;
+    for node in pulsed.nodes() {
+        let Some(op) = node.op_as::<DeconvDelay>() else {
+            continue;
+        };
+        let frames_delay = pulsed
+            .outlet_fact(node.inputs[0])?
+            .stream
+            .as_ref()
+            .map(|s| s.delay)
+            .unwrap_or(0);
+        let missing = frames_delay * (op.stride - 1);
+        match correction {
+            Some(seen) if seen != missing => {
+                return Err(TractError::msg(format!(
+                    "DeconvDelay nodes disagree on the delay correction ({seen} vs {missing})"
+                )));
+            }
+            _ => correction = Some(missing),
+        }
+    }
+    Ok(correction.unwrap_or(0))
+}
+
 fn load_pulsed(
     model_path: &Path,
     pulse: usize,
-) -> TractResult<(Arc<TypedRunnableModel>, usize)> {
+) -> TractResult<(Arc<TypedRunnableModel>, usize, usize)> {
     let nnef = tract_nnef::nnef().with_pulse().with_tract_extra();
     let typed = nnef.model_for_path(model_path)?;
     let sym = typed.symbols.sym(STREAM_SYMBOL);
     let pulsed = PulsedModel::new(&typed, sym, &(pulse as i64).to_dim())?;
+    let correction = deconv_delay_correction(&pulsed)?;
     let typed_again = pulsed.into_typed()?.into_decluttered()?;
-    // Pulse delay (in output samples). Recorded as a 1-element i64 tensor
-    // under the `pulse.delay` property. Cow<Tensor> deref into Tensor
-    // so `.as_slice::<i64>()` works once cast.
-    let delay = typed_again
+    // Tract's reported pulse delay, short by `correction` samples. Recorded
+    // as a 1-element i64 tensor under the `pulse.delay` property. Cow<Tensor> deref into
+    // Tensor so `.as_slice::<i64>()` works once cast.
+    let reported = typed_again
         .properties
         .get("pulse.delay")
         .and_then(|t| t.cast_to_scalar::<i64>().ok())
         .map(|v| v as usize)
         .unwrap_or(0);
     let runnable = typed_again.into_optimized()?.into_runnable()?;
-    Ok((runnable, delay))
+    Ok((runnable, reported, reported + correction))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -154,8 +190,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.model.display(),
         args.pulse
     );
-    let (model, pulse_delay) = load_pulsed(&args.model, args.pulse)?;
-    println!("[wav-cleaner-pulse]   pulse.delay = {} samples", pulse_delay);
+    let (model, reported_delay, pulse_delay) =
+        load_pulsed(&args.model, args.pulse)?;
+    println!(
+        "[wav-cleaner-pulse]   delay = {} samples (tract pulse.delay = {})",
+        pulse_delay, reported_delay
+    );
 
     println!("[wav-cleaner-pulse] reading {}", args.input.display());
     let mut samples = read_wav_mono_f32(&args.input, SAMPLE_RATE)?;

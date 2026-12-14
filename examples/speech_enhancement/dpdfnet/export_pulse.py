@@ -28,11 +28,13 @@ Limitations:
   STFT/iSTFT replacements are installed in place of the upstream
   ``center=True`` ones.
 * Streams every variant: baseline (``dprnn_num_blocks=0``) and the
-  DPRNN variants (``--dprnn-num-blocks 2/8``). DPRNN streaming needed
-  two extra fix-ups (one-hop front-pad so all paths agree on a single
-  ``STREAM/hop`` frame count, and dropping the non-pulsable
-  ``conv_lookahead`` shift; see ``build``) plus a tract build carrying
-  the pulse Delay-name dedup and Scan/broadcast pulsification fixes.
+  DPRNN variants (``--dprnn-num-blocks 2/8``). Every variant front-pads
+  one hop and crops it back from the output, so the graph sees a single
+  ``STREAM/hop`` frame count and the first output samples never divide
+  by the near-zero window^2 edge. DPRNN streaming also drops the
+  non-pulsable ``conv_lookahead`` shift (see ``build``) and needs a
+  tract build carrying the pulse Delay-name dedup and Scan/broadcast
+  pulsification fixes.
   Validated bit-exact (pulsed == batched, modulo a fixed algorithmic
   delay).
 
@@ -372,26 +374,26 @@ def build(checkpoint: Path, dprnn_num_blocks: int = 0) -> torch.nn.Module:
         num_feat=model.nb_df,
         alpha=model.spec_norm.alpha,
     )
+    # Front-pad one hop so center=False emits `STREAM/hop` frames, and crop
+    # the matching leading output samples (StftCenterFalse.pre_pad /
+    # IstftCenterFalse.post_crop). The crop also drops the first frame's
+    # rising edge, where the iSTFT divides by a window^2 near 1e-9 and a
+    # masked spectrum turns into a full-scale spike.
+    hop = model.stft.hop
+    model.stft = StftCenterFalse(model.stft, pre_pad=hop)
+    model.istft = IstftCenterFalse(model.istft, post_crop=hop)
     if dprnn_num_blocks > 0:
         # DPRNN variants: the dual-path RNN reshapes/scans the time axis, so
         # every frame-count expression in the graph must agree symbolically
-        # for tract to pulsify the GRU scans. Two extra fix-ups vs baseline:
-        #   * front-pad one hop so center=False emits `STREAM/hop` frames,
-        #     the count the DPRNN time reshape assumes (StftCenterFalse.pre_pad
-        #     / IstftCenterFalse.post_crop);
-        #   * drop the `conv_lookahead` feature shift, which lowers to a
-        #     non-linear `min(hop_frames, lookahead)` slice that cannot pulse.
-        #     This makes the encoder purely causal (no look-ahead), which is
-        #     the correct behaviour for a real-time stream anyway.
+        # for tract to pulsify the GRU scans. The `STREAM/hop` frame count
+        # above is the one the DPRNN time reshape assumes. One extra fix-up
+        # vs baseline: drop the `conv_lookahead` feature shift, which lowers
+        # to a non-linear `min(hop_frames, lookahead)` slice that cannot
+        # pulse. This makes the encoder purely causal (no look-ahead), which
+        # is the correct behaviour for a real-time stream anyway.
         # Validated bit-exact (pulsed == batched, modulo algorithmic delay).
-        hop = model.stft.hop
-        model.stft = StftCenterFalse(model.stft, pre_pad=hop)
-        model.istft = IstftCenterFalse(model.istft, post_crop=hop)
         model.pad_feat = torch.nn.Identity()
         model.pad_spec = torch.nn.Identity()
-    else:
-        model.stft = StftCenterFalse(model.stft)
-        model.istft = IstftCenterFalse(model.istft)
     return DPDFNetMaskOnly(model).eval()
 
 
