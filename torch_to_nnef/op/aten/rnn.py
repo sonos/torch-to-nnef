@@ -532,17 +532,18 @@ def _state_index(module, layer_index, backward):
     return layer_index * (2 if module.bidirectional else 1) + int(backward)
 
 
-def _prep_states(states_0: T.Tuple, layer_index: int) -> T.Tuple:
-    """Slice the initial state down to one layer.
+def _prep_states(states_0: T.Tuple, state_index: int) -> T.Tuple:
+    """Slice the initial state down to one layer and direction.
 
     `states_0` is `(tensor_variable_or_None, torch_tensor_or_None)`. When
-    a torch tensor is present we split along the layer axis (axis 0).
+    a torch tensor is present we split along the slab axis (axis 0);
+    `state_index` comes from `_state_index`.
     """
     if isinstance(states_0[1], torch.Tensor):
         tensor_variable, torch_tensor = states_0
         return (
             tensor_variable,
-            torch_tensor.split(1)[layer_index][:, :1, :],
+            torch_tensor.split(1)[state_index][:, :1, :],
         )
     return states_0
 

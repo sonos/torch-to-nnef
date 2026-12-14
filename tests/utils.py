@@ -243,6 +243,9 @@ def check_model_io_test(
                 outputs_npz_path, dump_test_tz_path.with_suffix(".outputs.npz")
             )
         # Re-check the same archive on other shapes (dynamic axes).
+        assert not replay_inputs or isinstance(inference_target, TractNNEF), (
+            "replay_inputs needs a Tract inference target"
+        )
         for replay_input in replay_inputs:
             build_io(
                 model,
