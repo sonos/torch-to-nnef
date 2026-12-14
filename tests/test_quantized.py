@@ -331,12 +331,13 @@ class QuantizedBinaryOnGrid(nn.Module):
 def test_quantized_binary_ties_within_one_code(
     op_name, engine, broadcast, tmp_path
 ):
-    """Every (a, b) uint8 code pair stays within 1 output code of PyTorch.
+    """Every (a, b) uint8 code pair matches PyTorch, except QNNPACK add.
 
     With scale 0.05 in and 0.1 out, half of the add results are exact ties.
     QNNPACK's same-shape quint8 add rounds them half away from zero in fixed
-    point while tract rounds the float requantization half to even, so up to
-    one code of difference is expected there (see the quantization tutorial).
+    point while tract rounds the float requantization half to even, so one
+    code of difference is expected there only (see the quantization
+    tutorial). Every other engine, broadcast add and mul are bit exact.
     """
     scale, zero_point = QuantizedBinaryOnGrid.IN_QPARAMS
     codes = (torch.arange(256) - zero_point).float() * scale
@@ -370,7 +371,15 @@ def test_quantized_binary_ties_within_one_code(
     obtained = np.load(outputs)["out"]
     out_scale = QuantizedBinaryOnGrid.OUT_QPARAMS[0]
     code_diff = np.rint(np.abs(obtained - expected) / out_scale)
-    assert code_diff.max() <= 1, code_diff.max()
+    if engine == "qnnpack" and op_name == "add" and not broadcast:
+        # The only fixed-point kernel: ties (and some near ties) round
+        # differently, by exactly one code. A zero difference would mean the
+        # documented behaviour changed.
+        assert code_diff.max() == 1, code_diff.max()
+        assert code_diff.any()
+    else:
+        # Same float or integer-product recipe as tract: bit exact.
+        assert not code_diff.any(), (code_diff.max(), code_diff.mean())
 
 
 @pytest.mark.parametrize(

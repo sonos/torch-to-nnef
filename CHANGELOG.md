@@ -20,7 +20,7 @@
 
 ### Changed
 
-- **Quantized add and mul rounding** (docs): document why exported quantized `add` and `mul` can differ from PyTorch by one output code. QNNPACK's same-shape `quint8` add rounds ties half away from zero in fixed point, while tract and PyTorch's generic kernel round half to even. A test pins the difference to at most one code on tie-heavy inputs for every available engine.
+- **Quantized add rounding** (docs): document why exported quantized `add` can differ from PyTorch by one output code. QNNPACK's same-shape `quint8` add rounds ties half away from zero in fixed point, while tract and PyTorch's generic kernel round half to even; `mul` matches on every engine. A test pins the QNNPACK case to exactly one code and every other engine, broadcast `add` and `mul` to an exact match.
 
 ## [0.25.4] - 2026-12-07
 

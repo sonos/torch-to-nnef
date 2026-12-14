@@ -1306,32 +1306,35 @@ You should observe that operators are correctly understood as Quantized with QU8
 
 ### Rounding of quantized add and mul
 
-Quantized elementwise `add` and `mul` (from `FloatFunctional`, `QFunctional`
-or `torch.ops.quantized.*`) can differ from PyTorch by **one output code** on
+Quantized elementwise `add` (from `FloatFunctional`, `QFunctional` or
+`torch.ops.quantized.add`) can differ from PyTorch by **one output code** on
 some elements. The exported graph is not wrong: PyTorch rounds differently
-depending on the quantized engine and on the inputs.
+depending on the quantized engine and on the inputs. This section covers
+`quint8` activations, the only quantized activation type the exporter
+supports for these operators.
 
 - tract computes `add` by dequantizing both inputs to f32, adding them,
   multiplying by `1 / output_scale` and rounding **half to even**. It computes
   `mul` from the integer product `(a - za) * (b - zb)`, scaled by
   `sa * sb / so`, also rounded half to even.
 - PyTorch's generic CPU kernel follows the same float recipe as tract for
-  `add`. It serves every engine other than QNNPACK (such as `fbgemm`), and
-  also QNNPACK when the inputs are `qint8` or broadcast. PyTorch's `mul`
-  uses the integer product recipe on every engine.
+  `add`. It serves every engine other than QNNPACK (such as `fbgemm` or
+  `x86`), and also QNNPACK when the inputs are broadcast. PyTorch's `quint8`
+  `mul` uses the integer product recipe on every engine, so `mul` matches.
 - With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose
   inputs have the same shape runs QNNPACK's fixed-point kernel instead: each
   input is scaled by an integer multiplier, then a right shift rounds **half
   away from zero**.
 
-The two rounding rules only disagree on exact ties, so the error never
-exceeds one code. Ties are frequent when the scale ratios are simple. For
-example, with both inputs at scale `0.05` and the output at scale `0.1`,
-every odd sum of input codes is a tie: about 22% of uniformly spread outputs
-then differ by one code from QNNPACK. Calibrated scales seldom have such
-simple ratios: on those the difference is rare. Compare against an
-`fbgemm` or `x86` reference, or allow a tolerance of one output code, when
-validating a QNNPACK model.
+The two rules disagree on exact ties, and occasionally on values very close
+to a tie, where QNNPACK's fixed-point multipliers are not exact. In every
+case we measured, the difference is at most one code. Ties are frequent when
+the scale ratios are simple. For example, with both inputs at scale `0.05`
+and the output at scale `0.1`, every odd sum of input codes is a tie: about
+22% of uniformly spread outputs then differ by one code from QNNPACK.
+Calibrated scales seldom have such simple ratios: on those the difference is
+rare. Compare against an `fbgemm` or `x86` reference, or allow a tolerance of
+one output code, when validating a QNNPACK model.
 
 !!! success end "Congratulation"
 
