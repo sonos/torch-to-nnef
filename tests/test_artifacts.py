@@ -75,3 +75,29 @@ def test_artifacts_for_nneftgz_path():
         assert exported.suffix == ".tgz"
         with tarfile.open(exported, "r:*") as tf:
             assert any(m.name.endswith("graph.nnef") for m in tf.getmembers())
+
+
+def test_artifacts_for_nneftar_path():
+    with tempfile.TemporaryDirectory() as td:
+        tar_path = Path(td) / "model.nnef.tar"
+        x = torch.rand(1, 2)
+        m = Tiny()
+
+        # None -> directory at base name
+        exported = _export_and_assert(m, x, tar_path, compression_level=None)
+        assert exported.name == "model.nnef" and exported.is_dir()
+        assert (exported / "graph.nnef").exists()
+
+        # 0 and 3 -> plain tar at the requested name, honoring suffix intent
+        # (never "model.nnef.tar.tar" or "model.nnef.tar.tgz")
+        for level in (0, 3):
+            exported = _export_and_assert(
+                m, x, tar_path, compression_level=level
+            )
+            assert exported == tar_path, exported
+            with tarfile.open(exported, "r:") as tf:
+                assert "graph.nnef" in tf.getnames()
+        assert sorted(p.name for p in Path(td).iterdir()) == [
+            "model.nnef",
+            "model.nnef.tar",
+        ]
