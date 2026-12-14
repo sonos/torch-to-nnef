@@ -1,3 +1,4 @@
+import copy
 import typing as T
 
 import torch
@@ -277,6 +278,13 @@ class BoundaryAdapter(torch.nn.Module):
             return items
         if hasattr(value, "_fields"):
             return type(value)(*items)
+        if type(value) is not tuple:
+            # Tuple subclasses such as `torch.return_types.*` take one
+            # sequence; fall back to a plain tuple for anything else.
+            try:
+                return type(value)(items)
+            except TypeError:
+                pass
         return tuple(items)
 
     def _squeeze_value(self, value, name: str):
@@ -302,7 +310,11 @@ class BoundaryAdapter(torch.nn.Module):
                 for key, item in value.items()
             }
             if any(items[key] is not value[key] for key in value):
-                value = type(value)(items)
+                # Copy keeps the mapping type and its extra state
+                # (`defaultdict` factory, `ModelOutput` fields).
+                rebuilt = copy.copy(value)
+                rebuilt.update(items)
+                value = rebuilt
         elif isinstance(value, (tuple, list)):
             value = self._rebuild_sequence(
                 value,

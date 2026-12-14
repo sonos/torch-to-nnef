@@ -1,3 +1,4 @@
+import collections
 import types
 import typing as T
 
@@ -559,3 +560,29 @@ def test_output_collapse_keeps_nested_structures(kind):
         assert isinstance(nested, _TupleSub)
     else:
         assert nested == ()
+
+
+def test_output_collapse_rebuilds_nested_special_containers():
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "d", "m"]
+
+        def forward(self, x):
+            states = collections.defaultdict(list, {"h": x.unsqueeze(1)})
+            return x, states, torch.max(x.unsqueeze(1), dim=0)
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"d_h": [1], "m_0": [0]},
+    )
+    _, states, maxed = adapter(value)
+    assert isinstance(states, collections.defaultdict)
+    torch.testing.assert_close(states["h"], value)
+    assert type(maxed).__name__ == "max"
+    assert maxed.values.shape == (4,)
