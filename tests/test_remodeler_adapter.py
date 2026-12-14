@@ -1,4 +1,5 @@
 import types
+import typing as T
 
 import pytest
 import torch
@@ -477,3 +478,46 @@ def test_output_collapse_keeps_container_type(kind):
         # Mapping outputs pass through unchanged, as before collapse support.
         assert isinstance(actual, dict)
         assert actual["a"].shape == (2, 1, 4)
+
+
+class _NamedOut(T.NamedTuple):
+    a: torch.Tensor
+    b: torch.Tensor
+
+
+@pytest.mark.parametrize("kind", ["namedtuple", "int", "object"])
+def test_output_collapse_other_output_types(kind):
+    class Box:
+        def __init__(self, value):
+            self.value = value
+
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["a", "b"] if kind == "namedtuple" else ["o"]
+
+        def forward(self, x):
+            if kind == "namedtuple":
+                return _NamedOut(x.unsqueeze(1), x)
+            if kind == "int":
+                return 3
+            return Box(x.unsqueeze(1))
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"a": [1], "o": [1]},
+    )
+    actual = adapter(value)
+    if kind == "namedtuple":
+        assert isinstance(actual, _NamedOut)
+        torch.testing.assert_close(actual.a, value)
+        torch.testing.assert_close(actual.b, value)
+    elif kind == "int":
+        assert actual == 3
+    else:
+        assert actual.value.shape == (2, 1, 4)

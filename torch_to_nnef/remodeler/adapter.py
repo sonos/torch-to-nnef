@@ -272,11 +272,13 @@ class BoundaryAdapter(torch.nn.Module):
         """Squeeze configured axes from outputs."""
         if not self._output_collapse_dims:
             return outs
-        if isinstance(outs, dict):
-            # Mapping outputs are flattened downstream: keep them untouched.
-            return outs
         was_tensor = torch.is_tensor(outs)
-        items = (outs,) if was_tensor else outs
+        if not (was_tensor or isinstance(outs, (tuple, list))):
+            # Mappings are flattened downstream; other objects are not
+            # collapsible containers: keep both untouched.
+            return outs
+        is_namedtuple = isinstance(outs, tuple) and hasattr(outs, "_fields")
+        items = (outs,) if was_tensor else tuple(outs)
         names, tensors, structure, _ = build_new_names_and_elements(
             self._orig_output_names,
             items,
@@ -293,7 +295,9 @@ class BoundaryAdapter(torch.nn.Module):
         rebuilt = build_structured_inputs(squeezed, structure)
         if was_tensor:
             return rebuilt[0]
-        return list(rebuilt) if isinstance(outs, list) else rebuilt
+        if is_namedtuple:
+            return type(outs)(*rebuilt)
+        return list(rebuilt) if isinstance(outs, list) else tuple(rebuilt)
 
     def forward(self, *args, **kwargs):
         assert not kwargs, "BoundaryAdapter expects positional args only"
