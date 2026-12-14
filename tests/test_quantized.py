@@ -45,6 +45,23 @@ def quantized_engine():
             torch.backends.quantized.engine = previous
 
 
+@contextmanager
+def forced_qnnpack_engine():
+    """Run a block on qnnpack even where x86/fbgemm is the default.
+
+    fbgemm without VNNI saturates u8 x s8 pair sums at int16 when the
+    activation observer uses the full [0, 255] range, so its reference
+    output is engine dependent. qnnpack ships in Linux wheels too.
+    """
+    previous = torch.backends.quantized.engine
+    torch.backends.quantized.engine = "qnnpack"
+    try:
+        yield
+    finally:
+        if previous in torch.backends.quantized.supported_engines:
+            torch.backends.quantized.engine = previous
+
+
 @pytest.fixture(autouse=True)
 def use_quantized_engine():
     with quantized_engine():
@@ -588,12 +605,17 @@ def _converted_residual_model(kind: str, per_channel: bool):
 @pytest.mark.parametrize("per_channel", [False, True])
 def test_quantize_converted_residual_model(inference_target, kind, per_channel):
     """Eager prepare/convert models: fused relu layers and residual add."""
-    model, cases = _converted_residual_model(kind, per_channel)
-    if per_channel and kind == "cnn" and inference_target.version < "0.23.11":
-        with pytest.raises(
-            T2NErrorNotImplemented,
-            match="per-channel native convolution requires Tract",
+    with forced_qnnpack_engine():
+        model, cases = _converted_residual_model(kind, per_channel)
+        if (
+            per_channel
+            and kind == "cnn"
+            and inference_target.version < "0.23.11"
         ):
-            _check_cases(model, cases[:1], inference_target)
-        return
-    _check_cases(model, cases, inference_target)
+            with pytest.raises(
+                T2NErrorNotImplemented,
+                match="per-channel native convolution requires Tract",
+            ):
+                _check_cases(model, cases[:1], inference_target)
+            return
+        _check_cases(model, cases, inference_target)
