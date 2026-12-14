@@ -5,15 +5,18 @@ import sys
 import typing as T
 from contextlib import contextmanager
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.quantized as nnq
 from torch import nn
 
+from torch_to_nnef import export_model_to_nnef
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import InferenceTarget, TractNNEF
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
 
+from .proptest.comparator import make_no_check_target, run_tract
 from .utils import (  # noqa: E402
     TRACT_INFERENCES_TO_TESTS_APPROX,
     TestSuiteInferenceExactnessBuilder,
@@ -353,6 +356,83 @@ def test_quantize_dummy_max_relu(inference_target):
         torch.tensor([-1, -0.5, -0.3, -0.2, 0, 1]).reshape(2, 3).float(),
         inference_target=inference_target,
     )
+
+
+class QuantizedBinaryOnGrid(nn.Module):
+    """Quantized binary op whose float inputs sit exactly on the code grid."""
+
+    IN_QPARAMS = (0.05, 128)
+    OUT_QPARAMS = (0.1, 128)
+
+    def __init__(self, op_name: str):
+        super().__init__()
+        self.op_name = op_name
+
+    def forward(self, x, y):
+        scale, zero_point = self.IN_QPARAMS
+        qx = torch.quantize_per_tensor(x, scale, zero_point, torch.quint8)
+        qy = torch.quantize_per_tensor(y, scale, zero_point, torch.quint8)
+        out = getattr(torch.ops.quantized, self.op_name)(
+            qx, qy, *self.OUT_QPARAMS
+        )
+        return out.dequantize()
+
+
+@pytest.mark.parametrize("broadcast", [False, True])
+@pytest.mark.parametrize("op_name", ["add", "mul"])
+@pytest.mark.parametrize("engine", torch.backends.quantized.supported_engines)
+def test_quantized_binary_ties_within_one_code(
+    op_name, engine, broadcast, tmp_path
+):
+    """Every (a, b) uint8 code pair matches PyTorch, except QNNPACK add.
+
+    With scale 0.05 in and 0.1 out, half of the add results are exact ties.
+    QNNPACK's same-shape quint8 add rounds them half away from zero in fixed
+    point while tract rounds the float requantization half to even, so one
+    code of difference is expected there only (see the quantization
+    tutorial). Every other engine, broadcast add and mul are bit exact.
+    """
+    scale, zero_point = QuantizedBinaryOnGrid.IN_QPARAMS
+    codes = (torch.arange(256) - zero_point).float() * scale
+    if broadcast:
+        x, y = codes.reshape(256, 1), codes.reshape(1, 256)
+    else:
+        x = codes.repeat_interleave(256).reshape(256, 256)
+        y = codes.repeat(256).reshape(256, 256)
+    model = QuantizedBinaryOnGrid(op_name).eval()
+    previous_engine = torch.backends.quantized.engine
+    torch.backends.quantized.engine = engine
+    try:
+        expected = model(x, y).numpy()
+        target = make_no_check_target(TractNNEF.latest())
+        archive = export_model_to_nnef(
+            model,
+            (x, y),
+            tmp_path / "model.nnef.tgz",
+            inference_target=target,
+            input_names=["x", "y"],
+            output_names=["out"],
+        )
+    finally:
+        torch.backends.quantized.engine = previous_engine
+    inputs = tmp_path / "inputs.npz"
+    outputs = tmp_path / "outputs.npz"
+    np.savez(inputs, x=x.numpy(), y=y.numpy())
+    run_tract(
+        target.tract_cli.run_save_outputs_cmd_str(archive, inputs, outputs)
+    )
+    obtained = np.load(outputs)["out"]
+    out_scale = QuantizedBinaryOnGrid.OUT_QPARAMS[0]
+    code_diff = np.rint(np.abs(obtained - expected) / out_scale)
+    if engine == "qnnpack" and op_name == "add" and not broadcast:
+        # The only fixed-point kernel: ties (and some near ties) round
+        # differently, by exactly one code. A zero difference would mean the
+        # documented behaviour changed.
+        assert code_diff.max() == 1, code_diff.max()
+        assert code_diff.any()
+    else:
+        # Same float or integer-product recipe as tract: bit exact.
+        assert not code_diff.any(), (code_diff.max(), code_diff.mean())
 
 
 @pytest.mark.parametrize(

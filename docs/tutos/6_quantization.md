@@ -1304,6 +1304,50 @@ You should observe that operators are correctly understood as Quantized with QU8
     ━━━ 1,1,11,F32
 ```
 
+### Rounding of quantized add and mul
+
+Quantized elementwise `add` (from `FloatFunctional`, `QFunctional` or
+`torch.ops.quantized.add`) can differ from PyTorch by **one output code** on
+some elements. The exported graph is not wrong: PyTorch rounds differently
+depending on the quantized engine and on the inputs. This section covers
+`quint8` activations, the only quantized activation type the exporter
+supports for these operators.
+
+- tract computes `add` by dequantizing both inputs to f32, adding them,
+  multiplying by `1 / output_scale` and rounding **half to even**. It computes
+  `mul` from the integer product `(a - za) * (b - zb)`, scaled by
+  `sa * sb / so`, also rounded half to even.
+- PyTorch's generic CPU kernel follows the same float recipe as tract for
+  `add`. On x86 builds it serves every engine other than QNNPACK (such as
+  `fbgemm` or `x86`), and also QNNPACK when the inputs are broadcast.
+  PyTorch's `quint8` `mul` uses the integer product recipe on every engine,
+  so `mul` matches.
+- On Linux aarch64 builds with the Arm Compute Library (official wheels
+  since PyTorch 2.7), a same-shape `add` runs ACL's kernel on every engine
+  instead. Its tie rounding has not been checked against tract.
+- When the two inputs of `add` or `mul` have different scales or zero points,
+  and for `add_relu`, the exporter dequantizes both inputs, computes in f32
+  and quantizes the result with a single cast. Up to tract 0.23.11 that cast
+  rounds after adding the output zero point, so an exact tie with an odd
+  output zero point can also land one code off
+  ([sonos/tract#3860](https://github.com/sonos/tract/pull/3860) changes the
+  cast to round first).
+- With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose
+  inputs have the same shape runs QNNPACK's fixed-point kernel instead: each
+  input is scaled by an integer multiplier, then a right shift rounds **half
+  away from zero**.
+
+The two rules disagree on exact ties, and occasionally on values very close
+to a tie, where QNNPACK's fixed-point multipliers are not exact. In every
+case we measured, the difference is at most one code. Ties are frequent when
+the scale ratios are simple. For example, with both inputs at scale `0.05`
+and the output at scale `0.1`, every odd sum of input codes is a tie: about
+22% of uniformly spread outputs then differ by one code from QNNPACK.
+Calibrated scales seldom have such simple ratios: on those the difference is
+rare. To validate a QNNPACK model exactly, compare against an `fbgemm` or
+`x86` reference computed on an x86 machine, or allow a tolerance of one
+output code.
+
 !!! success end "Congratulation"
 
     You exported your first quantized network with `torch_to_nnef` in 8bit
