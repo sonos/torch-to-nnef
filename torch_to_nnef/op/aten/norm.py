@@ -17,6 +17,7 @@ from torch_to_nnef.op.helper import (
     cast_and_add_nnef_operation,
     get_or_add_tensor_variable_in_nnef,
     pick_axis,
+    resolve_attr_axis_size,
     weight_bias_and_output_tensor,
 )
 from torch_to_nnef.tensor.quant import QTensorTract
@@ -563,18 +564,23 @@ def rms_norm(g, node, name_to_tensor, inference_target, null_ref, **kwargs):
 
 
 @OP_REGISTRY.register(["group_norm", "native_group_norm"])
-def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
+def group_norm(
+    g, node, name_to_tensor, inference_target, op_helper=None, **kwargs
+):
     """Translate operators `aten::group_norm` to NNEF.
 
     Decomposed flow:
 
     1. Reshape `input` from `(B, C, *spatial)` to `(B, C, S)` where
-       `S = prod(spatial)`: the t2n emitter knows the spatial shape
-       statically and does the flatten here.
+       `S = prod(spatial)`. Every reshape only rewrites the axes it changes
+       (`axis_start`/`axis_count`), so dynamic batch or spatial axes are
+       never baked in, and Tract never has to prove that a volume divided
+       by symbolic sizes equals an equivalent product.
     2. Call the `group_norm` fragment, which works entirely in 3D
        `(B, num_groups, C/num_groups * S)` then projects back to
        `(B, C, S)`. The fragment does NOT apply scale/offset.
-    3. Reshape the 3D result back to `(B, C, *spatial)`.
+    3. Reshape the 3D result back to `(B, C, *spatial)`, with spatial sizes
+       read from the runtime input shape.
     4. Multiply by `scale` and add `offset`: both pre-unsqueezed to
        trailing-1 shape so NNEF's left-aligned broadcast extends them
        cleanly to the full input rank (this is the same pattern other
@@ -649,6 +655,26 @@ def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
         flat_spatial *= int(d)
     flat_3d_shape = (batch_size, num_channels, flat_spatial)
     final_shape = tuple(int(d) for d in input_node.shape)
+    # A rank-2 input has no spatial axis: (B, C) -> (B, C, 1) -> (B, C).
+    if input_node.rank == 2:
+        flatten_attrs = {"shape": [0, 0, 1]}
+        restore_attrs = {"shape": [0, 0]}
+    else:
+        flatten_attrs = {
+            "shape": [-1],
+            "axis_start": 2,
+            "axis_count": input_node.rank - 2,
+        }
+        restore_attrs = {
+            "shape": [
+                resolve_attr_axis_size(op_helper, input_node, axis)
+                if op_helper is not None
+                else int(input_node.shape[axis])
+                for axis in range(2, input_node.rank)
+            ],
+            "axis_start": 2,
+            "axis_count": 1,
+        }
     np_dtype = offset_node.np_dtype if upcast_f32 else input_node.np_dtype
 
     base = node.outputs[0].export_name
@@ -666,7 +692,7 @@ def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
         name=f"{input_3d_name}_op",
         inputs=(inp_ref,),
         outputs=(input_3d_tensor,),
-        attribs={"shape": list(flat_3d_shape)},
+        attribs=flatten_attrs,
     )
 
     # Call the simplified group_norm fragment in 3D.
@@ -684,7 +710,6 @@ def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
         attribs={
             "epsilon": eps_node.data,
             "num_groups": n_groups_node.data,
-            "batch_size": batch_size,
             "num_channels": num_channels,
         },
     )
@@ -702,7 +727,7 @@ def group_norm(g, node, name_to_tensor, inference_target, **kwargs):
         name=f"{reshaped_name}_op",
         inputs=(gn_3d_tensor,),
         outputs=(reshaped_tensor,),
-        attribs={"shape": list(final_shape)},
+        attribs=restore_attrs,
     )
 
     # Apply scale.

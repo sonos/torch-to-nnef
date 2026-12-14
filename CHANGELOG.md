@@ -6,6 +6,7 @@
 ### Fixed
 
 - **Finite-difference boundaries** (core): support constant and runtime `prepend` and `append` tensors in `torch.diff`, concatenating them before higher-order differences. Matching dtypes work on Khronos and Tract; mixed-dtype promotion requires Tract. This allows exporting Transformers' packed-sequence mask construction without an explicit-mask workaround.
+- **`group_norm` dynamic shapes** (core): keep batch and spatial sizes symbolic instead of baking the traced shape into its reshapes, so dynamic batch, trailing and interior spatial axes export and run on Tract. Static exports are unchanged.
 - **Graph cleanup cost** (core): check each operation's outputs against the live-tensor set instead of scanning the entire set for every operation, reducing export time for large encoder-decoder graphs.
 
 ### Added

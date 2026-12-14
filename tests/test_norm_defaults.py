@@ -1,4 +1,4 @@
-"""Global, scalar, and dtype-specific vector norm schemas."""
+"""Norm schemas (global, scalar, dtype-specific) and dynamic group norm."""
 
 import pytest
 import torch
@@ -6,6 +6,8 @@ import torch
 from tests.proptest.comparator import assert_outputs_close_nan_aware
 from tests.test_symbolic_window_ops import _check_dynamic
 from torch_to_nnef import TractNNEF
+
+from .utils import TRACT_INFERENCES_TO_TESTS_APPROX
 
 
 class Norm(torch.nn.Module):
@@ -114,4 +116,38 @@ def test_norm_empty_dynamic(tmp_path, p):
         [(torch.randn(n, 3),) for n in (2, 0, 5)],
         {"input_0": {0: "N"}},
         TractNNEF.latest(),
+    )
+
+
+def _group_norm(channels=8, groups=2):
+    norm = torch.nn.GroupNorm(groups, channels)
+    with torch.no_grad():
+        norm.weight.uniform_(0.5, 1.5)
+        norm.bias.uniform_(-0.5, 0.5)
+    return norm.eval()
+
+
+@pytest.mark.parametrize(
+    "shapes,axes",
+    [
+        # Dynamic trailing axis, e.g. audio frames after a convolution.
+        ([(1, 8, 20), (1, 8, 7), (1, 8, 33)], {2: "T"}),
+        # Dynamic batch: the per-group reshape must not bake it.
+        ([(2, 8, 5), (1, 8, 5), (5, 8, 5)], {0: "B"}),
+        # Dynamic interior spatial axis: restoring (H, W) needs runtime H.
+        ([(1, 8, 6, 4), (1, 8, 3, 4), (1, 8, 9, 4)], {2: "H"}),
+        ([(2, 8, 6, 4), (1, 8, 3, 7), (3, 8, 5, 2)], {0: "B", 2: "H", 3: "W"}),
+        # No spatial axis at all.
+        ([(3, 8), (1, 8), (6, 8)], {0: "B"}),
+    ],
+    ids=["trailing", "batch", "interior", "all_rank4", "rank2"],
+)
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_group_norm_dynamic_axes(tmp_path, shapes, axes, inference_target):
+    _check_dynamic(
+        tmp_path,
+        _group_norm(),
+        [(torch.randn(*shape),) for shape in shapes],
+        {"input_0": axes},
+        inference_target,
     )
