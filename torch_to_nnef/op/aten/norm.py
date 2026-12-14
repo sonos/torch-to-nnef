@@ -21,7 +21,7 @@ from torch_to_nnef.op.helper import (
     weight_bias_and_output_tensor,
 )
 from torch_to_nnef.tensor.quant import QTensorTract
-from torch_to_nnef.torch_graph.ir_data import PythonConstant
+from torch_to_nnef.torch_graph.ir_data import PythonConstant, TensorVariable
 
 OP_REGISTRY = AtenOpRegistry()
 
@@ -383,22 +383,37 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
         weight_node,
         bias_node,
         eps_node,
-        elementwise_affine_node,
+        _,  # cudnn_enabled selects a backend, not whether affine applies
     ) = node.inputs
 
     mean_axes = sorted(
         input_tensor_node.rank - r - 1
         for r, _ in enumerate(normalized_shape_node.data)
     )
-    # has_affine is only true when both weight and bias are real tensors and
-    # at least one is non-identity (not all-1 / all-0). `LayerNorm(...,
-    # elementwise_affine=False)` leaves both at None: the affine path would
-    # then crash trying to materialize None as an NNEF tensor.
+    # has_affine is only true when weight or bias is a real tensor and the
+    # pair is non-identity (not all-1 / all-0). `LayerNorm(...,
+    # elementwise_affine=False)` leaves both at None. `LayerNorm(...,
+    # bias=False)` leaves only the bias at None: fill the missing side with
+    # its identity so the trained weight is still applied.
     weight_defined = weight_node.data is not None
     bias_defined = bias_node.data is not None
+    if weight_defined != bias_defined:
+        present = weight_node if weight_defined else bias_node
+        fill = torch.zeros_like if weight_defined else torch.ones_like
+        identity = TensorVariable(
+            name=f"{node.outputs[0].export_name}_"
+            + ("bias" if weight_defined else "weight"),
+            data=fill(present.data),
+            shape=list(present.data.shape),
+            dtype=present.data.dtype,
+        )
+        if weight_defined:
+            bias_node = identity
+        else:
+            weight_node = identity
+        weight_defined = bias_defined = True
     has_affine = (
-        bool(elementwise_affine_node.data)
-        and weight_defined
+        weight_defined
         and bias_defined
         and not (
             (bias_node.data == 0).all().tolist()

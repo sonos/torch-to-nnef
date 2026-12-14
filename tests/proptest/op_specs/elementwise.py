@@ -448,6 +448,37 @@ def _div_explicit_none_sample_st() -> st.SearchStrategy[OpSample]:
     return _draw()
 
 
+def _div_by_dim_size(x: torch.Tensor, dim: int) -> torch.Tensor:
+    return x / x.shape[dim]
+
+
+def _div_by_dim_size_sample_st() -> st.SearchStrategy[OpSample]:
+    """Tensor divided by one of its own sizes, a Python int at trace time.
+
+    The divisor reaches the emitter as an untyped Python scalar, so
+    dtype promotion must only compare the typed tensor operand.
+    """
+
+    @st.composite
+    def _draw(draw) -> OpSample:
+        shape = draw(shape_st(min_rank=1, max_rank=4, max_dim=8))
+        x = draw(
+            tensor_st(
+                shape,
+                torch.float32,
+                finite=True,
+                domain=_BINARY_DIV_NUM_DOMAIN,
+            )
+        )
+        dim = draw(st.integers(min_value=-len(shape), max_value=len(shape) - 1))
+        return OpSample(
+            inputs=(x,),
+            module=UnaryPrimitive(partial(_div_by_dim_size, dim=dim)),
+        )
+
+    return _draw()
+
+
 def _div_rounding_sample_st() -> st.SearchStrategy[OpSample]:
     """Div with `rounding_mode in {"trunc", "floor"}`.
 
@@ -550,6 +581,20 @@ def _binary_arith_specs() -> T.List[OpSpec]:
             name="div-explicit-none",
             aten_ops=("div",),
             sample_st=_div_explicit_none_sample_st(),
+            tolerance=TractCheckTolerance.VERY,
+        ),
+        OpSpec(
+            name="div-by-dim-size",
+            aten_ops=("div",),
+            sample_st=_div_by_dim_size_sample_st(),
+            regression_samples=(
+                OpSample(
+                    inputs=(
+                        torch.arange(6, dtype=torch.float32).reshape(2, 3),
+                    ),
+                    module=UnaryPrimitive(partial(_div_by_dim_size, dim=-1)),
+                ),
+            ),
             tolerance=TractCheckTolerance.VERY,
         ),
         OpSpec(
