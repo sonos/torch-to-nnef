@@ -63,15 +63,69 @@ def _const_tensor(node, allow_traced=True):
     return None
 
 
+# Ops allowed between `tract_core_shape_of` and a select branch for that
+# branch to count as a size value (`x.shape[0]`, `x.shape[0] - 1`, ...).
+_SIZE_ARITHMETIC_OPS = {
+    "slice",
+    "squeeze",
+    "unsqueeze",
+    "reshape",
+    "tract_core_cast",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "neg",
+    "min",
+    "max",
+    "tract_core_gather",
+}
+
+
+def _is_size_value(tensor, max_depth: int = 32) -> bool:
+    """Return True when `tensor` is computed only from runtime shape sizes.
+
+    Literal constants, `arange` results, reductions and any other data path
+    return False: casting those branches lets Tract >= 0.23 fold the select
+    to a single branch and return wrong values.
+    """
+    pending = [(tensor, 0)]
+    seen = set()
+    found_shape = False
+    while pending:
+        current, depth = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        producer = getattr(current, "producer", None)
+        if producer is None:
+            # Literal operands of shape arithmetic are fine; a bare literal
+            # branch is not a size value.
+            if current is tensor:
+                return False
+            continue
+        if producer.type == "tract_core_shape_of":
+            found_shape = True
+            continue
+        if producer.type not in _SIZE_ARITHMETIC_OPS or depth >= max_depth:
+            return False
+        pending.extend((inp, depth + 1) for inp in producer.inputs)
+    return found_shape
+
+
 def _should_cast_for_select(inp, expected_np_dtype, dynamic=False):
     """Return True when `select` inputs should be cast to the expected dtype."""
-    # With dynamic axes, a size scalar (e.g. `x.shape[0]`) carries i64
+    # With dynamic axes, a size value (e.g. `x.shape[0]`) carries i64
     # metadata but becomes TDim in Tract. A select requires identical
-    # concrete branch dtypes; cast that scalar even when the recorded dtype
-    # already says i64. Only one-element branches: Tract >= 0.23 folds a
-    # select over cast `arange`-derived tensors to a single branch.
+    # concrete branch dtypes; cast that branch even when the recorded dtype
+    # already says i64. Only size values: see `_is_size_value`.
     return (
-        (dynamic and expected_np_dtype == np.int64 and np.prod(inp.shape) == 1)
+        (
+            dynamic
+            and expected_np_dtype == np.int64
+            and np.prod(inp.shape) == 1
+            and _is_size_value(inp)
+        )
         or (inp.dtype != expected_np_dtype)
         or (
             np.prod(inp.shape) == 1

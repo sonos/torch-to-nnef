@@ -23,6 +23,11 @@ from torch_to_nnef.inference_target.tract import TractCheckTolerance, build_io
 from .utils import TRACT_INFERENCES_TO_TESTS_APPROX
 
 
+def _skip_below_dynamic_split_tract():
+    if TRACT_INFERENCES_TO_TESTS_APPROX[0].version < "0.21.8":
+        pytest.skip("dynamic split sizes need tract >= 0.21.8")
+
+
 def _assert_dynamic_correct(model, make_input, dynamic_axes, sizes):
     """Export once (symbolic) then assert tract matches torch at each size.
 
@@ -290,6 +295,8 @@ class SplitShapeSizes(nn.Module):
 @pytest.mark.parametrize("axis", [0, -1])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.int64, torch.bool])
 def test_split_empty_sections_on_dynamic_axis(axis, dtype):
+    _skip_below_dynamic_split_tract()
+
     def make_input(length):
         shape = (length, 3) if axis == 0 else (3, length)
         x = torch.arange(3 * length).reshape(shape)
@@ -307,6 +314,7 @@ def test_split_empty_sections_on_dynamic_axis(axis, dtype):
 
 @pytest.mark.parametrize("sections", [2, 3])
 def test_split_remainder_on_dynamic_axis(sections):
+    _skip_below_dynamic_split_tract()
     _assert_dynamic_correct(
         SplitShapeSizes(1, sections),
         lambda s: torch.rand(2, s, 4),
