@@ -1249,6 +1249,33 @@ def _copysign_regression_samples() -> T.Tuple[OpSample, ...]:
             module=BinaryPrimitive(torch.copysign),
         )
     )
+    # Unsigned `b`: the zero it is compared with must keep its dtype.
+    for a in (
+        torch.tensor([3, 4, 0, 6], dtype=torch.uint8),
+        torch.tensor([3.0, -4.0, 5.0, -6.0]),
+    ):
+        samples.append(
+            OpSample(
+                inputs=(a, torch.tensor([0, 1, 2, 255], dtype=torch.uint8)),
+                module=BinaryPrimitive(torch.copysign),
+            )
+        )
+    # Signed zero output: `copysign(+-0.0, b < 0)` is `-0.0`. Reading
+    # that sign back as +-1 makes it visible to the value comparator,
+    # which treats the two zeros (and their reciprocals) as equal.
+    samples.append(
+        OpSample(
+            inputs=(
+                torch.tensor([0.0, -0.0, 0.0, -0.0]),
+                torch.tensor([-1.0, -2.0, 1.0, 2.0]),
+            ),
+            module=BinaryPrimitive(
+                lambda a, b: torch.copysign(
+                    torch.ones_like(a), torch.copysign(a, b)
+                )
+            ),
+        )
+    )
     return tuple(samples)
 
 

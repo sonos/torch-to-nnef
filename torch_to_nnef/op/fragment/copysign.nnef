@@ -15,17 +15,21 @@ fragment copysign(
     b_pos       = gt(b, 0.0);
     b_pos_zero  = gt(div(1.0, b), 0.0);
     b_nonneg    = or(b_pos, b_pos_zero);
-    output      = select(b_nonneg, abs_a, sub(mul(abs_a, 0.0), abs_a));
+    # `neg` keeps a signed zero: `copysign(0.0, -1.0)` is `-0.0`.
+    output      = select(b_nonneg, abs_a, neg(abs_a));
 }
 
 # Integer `b` variant: no signed zero and no NaN, and dividing by an
-# integer zero would fail in tract, so a plain `b >= 0` is exact.
+# integer zero would fail in tract, so `b >= 0` is exact. The zero is
+# `b - b` rather than a literal: it keeps `b`'s dtype (a literal is a
+# TDim that tract will not compare with u8) and stays valid NNEF for
+# `tensor<scalar>` parameters.
 fragment copysign_int(
     a: tensor<scalar>,
     b: tensor<scalar>
 ) -> ( output: tensor<scalar> )
 {
     abs_a       = abs(a);
-    b_nonneg    = ge(b, 0);
-    output      = select(b_nonneg, abs_a, sub(mul(abs_a, 0.0), abs_a));
+    b_nonneg    = ge(b, sub(b, b));
+    output      = select(b_nonneg, abs_a, neg(abs_a));
 }
