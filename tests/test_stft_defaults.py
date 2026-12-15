@@ -265,10 +265,12 @@ def _run_tract(cli, model_path, inputs_path, outputs_path, pulse=None):
     return np.concatenate([outputs[k] for k in turns], axis=-1)
 
 
-# Hamming 16/4 overlaps four frames per sample; the vorbis 320/160 cases
+# Hamming 16/4 overlaps four frames per sample, 16/3 has a hop that does
+# not divide `n_fft`; the vorbis 320/160 cases
 # mirror the DPDFNet streaming export, with and without its one-hop pad.
 PULSE_CASES = [
     ("hamming_16_4", 16, 4, torch.hamming_window(16), 0),
+    ("hamming_16_3", 16, 3, torch.hamming_window(16), 0),
     ("vorbis_320_160", 320, 160, _vorbis_window(320), 0),
     ("vorbis_320_160_pad", 320, 160, _vorbis_window(320), 160),
 ]
@@ -309,12 +311,14 @@ def test_istft_pulse_matches_batch(tmp_path, n_fft, hop, window, pre_pad):
         pulsed = _run_tract(
             cli, model_path, inputs_path, tmp_path / "pulse.npz", pulse=pulse
         )
-        # Overlap-add waits `n_fft - hop` samples for a frame to complete.
-        delay = n_fft - hop + pre_pad
+        # Overlap-add waits for a frame to complete: `n_fft - hop` samples,
+        # rounded up to whole hops.
+        ola_delay = math.ceil((n_fft - hop) / hop) * hop
+        delay = ola_delay + pre_pad
         aligned = pulsed[..., delay : delay + batch.shape[-1]]
         # Tract stops the bound stream before the last frame's tail: those
         # samples must stay bounded, not match.
-        kept = batch.shape[-1] - (n_fft - hop)
+        kept = batch.shape[-1] - ola_delay
         np.testing.assert_allclose(
             aligned[..., :kept], batch[..., :kept], atol=1e-4, rtol=1e-4
         )
