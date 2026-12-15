@@ -683,13 +683,15 @@ def fill(
     def full_fn(*args, **kwargs):
         return torch.ones(*args, **kwargs) * val_node.data
 
+    dims_nnef = list(input_node.shape[:])
     if inference_target.has_dynamic_axes:
-        dims_nnef = []
-        for ix, _ in enumerate(input_node.shape[:]):
-            soc = get_tract_dyn_axis_size_soc(op_helper, input_node, ix)
-            dims_nnef.append(soc.output_name)
-    else:
-        dims_nnef = input_node.shape[:]
+        # Query only the runtime extents, as an identifier: a plain string
+        # would be written as a quoted literal in the `tile` repeats.
+        dyn_map = getattr(torch_graph, "dynamic_axis_map", {})
+        for ix in range(input_node.rank):
+            if size_query_is_dynamic(dyn_map, input_node, ix):
+                soc = get_tract_dyn_axis_size_soc(op_helper, input_node, ix)
+                dims_nnef[ix] = nnef.Identifier(soc.output_name)
     shape_node = dims_nnef
 
     return _generic_auto_tensor_expansion(

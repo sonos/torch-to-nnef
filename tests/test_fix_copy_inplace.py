@@ -93,3 +93,50 @@ def test_indexed_write_into_zeros_buffer(inference_target):
         test_input=inp,
         inference_target=inference_target,
     )
+
+
+class InPlaceOpThroughView(torch.nn.Module):
+    """A non-`copy_` in-place op through a slice/select view.
+
+    `mask[:, :1] = -1e4` traces as `slice` + `fill_`; `buf[:, 0] += 1` as
+    `select` + `add_`. Like `copy_`, the write must reach later reads of
+    the parent buffer.
+    """
+
+    def __init__(self, write):
+        super().__init__()
+        self.write = write
+
+    def forward(self, x):
+        buf = torch.zeros(3, 5) + x.sum()
+        self.write(buf)
+        return buf * 2.0
+
+
+def _assign(buf):
+    buf[:, :1] = -1e4
+
+
+def _assign_select(buf):
+    buf[:, 0] = 7.0
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        _assign,
+        _assign_select,
+        lambda buf: buf[:, 1:3].zero_(),
+        lambda buf: buf[:, 0].add_(1.0),
+        lambda buf: buf[1].mul_(-3.0),
+        lambda buf: buf[:, :2].masked_fill_(buf[:, :2] > 0, 9.0),
+    ],
+    ids=["fill_slice", "fill_select", "zero_", "add_", "mul_", "masked_fill_"],
+)
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_inplace_op_through_view(inference_target, write):
+    check_model_io_test(
+        model=InPlaceOpThroughView(write),
+        test_input=torch.ones(2, 4),
+        inference_target=inference_target,
+    )

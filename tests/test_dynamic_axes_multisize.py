@@ -507,6 +507,50 @@ def test_attention_factory_mask_with_static_query():
     )
 
 
+class SliceAssignedFactoryMask(nn.Module):
+    """A factory mask written through a slice before SDPA (HF pattern)."""
+
+    def forward(self, query, key, value):
+        mask = torch.full((query.shape[2], key.shape[2]), 0.0)
+        mask[:, :1] = -1e4
+        return torch.nn.functional.scaled_dot_product_attention(
+            query, key, value, attn_mask=mask
+        )
+
+
+@pytest.mark.skipif(
+    not hasattr(torch.nn.functional, "scaled_dot_product_attention"),
+    reason="SDPA requires PyTorch >= 2.0",
+)
+def test_attention_slice_assigned_factory_mask():
+    _assert_dynamic_correct(
+        SliceAssignedFactoryMask(),
+        lambda t: (
+            torch.randn(1, 2, 3, 4),
+            torch.randn(1, 2, t, 4),
+            torch.randn(1, 2, t, 4),
+        ),
+        {"input_1": {2: "T"}, "input_2": {2: "T"}},
+        sizes=[5, 2, 9],
+    )
+
+
+class FillThroughDynamicView(nn.Module):
+    def forward(self, x):  # (1, 2, S, 4), S dynamic
+        mask = torch.zeros(3, x.shape[2]) + x.sum()
+        mask[:, :1].fill_(3.0)
+        return mask * 2.0
+
+
+def test_fill_through_view_on_dynamic_axis():
+    _assert_dynamic_correct(
+        FillThroughDynamicView(),
+        lambda s: torch.randn(1, 2, s, 4),
+        {"input_0": {2: "S"}},
+        sizes=[5, 2, 9],
+    )
+
+
 class FactoryConsumer(nn.Module):
     """Ops reading the static extents of a mixed-size factory output."""
 

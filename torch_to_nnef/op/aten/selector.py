@@ -1548,11 +1548,7 @@ def select_scatter(node, op_helper, inference_target, **kwargs):
         # Static whole-axis replacement: `copy` names the output
         # without pinning a static shape (input_node may be a lazily
         # tiled buffer whose IR shape is the pre-tile base).
-        op_helper.add_single_output_op_from_nnef_tensors(
-            node,
-            "copy",
-            inputs=parts[0],
-        )
+        _emit_identity(op_helper, node, parts[0])
     else:
         op_helper.add_single_output_op_from_nnef_tensors(
             node,
@@ -1563,6 +1559,21 @@ def select_scatter(node, op_helper, inference_target, **kwargs):
             force_consistent_inputs_shapes=False,
         )
     return fragments
+
+
+def _emit_identity(op_helper, node, inp):
+    """Name `inp` as the output: `copy`, or a same-dtype cast before 0.23.
+
+    Tract only defines the NNEF `copy` operator from 0.23.0.
+    """
+    target = op_helper.inference_target
+    if isinstance(target, TractNNEF) and target.version < "0.23.0":
+        dtype = TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node, "tract_core_cast", inputs=inp, attrs={"to": dtype}
+        )
+    else:
+        op_helper.add_single_output_op_from_nnef_tensors(node, "copy", inp)
 
 
 @OP_REGISTRY.register()
@@ -1655,11 +1666,7 @@ def slice_scatter(node, op_helper, inference_target, **kwargs):
         # output. `copy` names it without pinning a static shape
         # (input_node may be a lazily tiled buffer whose IR shape is the
         # pre-tile base, and src may carry symbolic dims).
-        op_helper.add_single_output_op_from_nnef_tensors(
-            node,
-            "copy",
-            inputs=parts[0],
-        )
+        _emit_identity(op_helper, node, parts[0])
     else:
         op_helper.add_single_output_op_from_nnef_tensors(
             node,
