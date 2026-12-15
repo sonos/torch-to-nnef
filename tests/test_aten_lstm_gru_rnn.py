@@ -220,9 +220,16 @@ class FunctionalRecurrent(nn.Module):
 def test_aten_bidirectional_multi_layer_states(
     kind, proj_size, inference_target
 ):
-    inputs = (torch.randn(5, 2, 3), torch.randn(4, 2, proj_size or 4))
-    if kind == "lstm":
-        inputs += (torch.randn(4, 2, 4),)
+    def sample(time, batch):
+        inputs = (
+            torch.randn(time, batch, 3),
+            torch.randn(4, batch, proj_size or 4),
+        )
+        if kind == "lstm":
+            inputs += (torch.randn(4, batch, 4),)
+        return inputs
+
+    inputs = sample(5, 2)
     names = [f"input_{i}" for i in range(len(inputs))]
     inference_target = deepcopy(inference_target)
     inference_target.dynamic_axes = {
@@ -235,4 +242,5 @@ def test_aten_bidirectional_multi_layer_states(
         inference_target,
         input_names=names,
         output_names=[f"output_{i}" for i in range(len(inputs))],
+        replay_inputs=[sample(1, 3), sample(8, 1)],
     )

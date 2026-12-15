@@ -258,10 +258,10 @@ def _bidirectional_states_check(
 
 
 @pytest.mark.parametrize("kind", ["relu", "tanh", "gru", "lstm"])
-@pytest.mark.parametrize("num_layers", [2, 3])
+@pytest.mark.parametrize("num_layers", [1, 2, 3])
 @pytest.mark.parametrize("batch_first", [False, True])
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
-def test_bidirectional_multi_layer_initial_states(
+def test_bidirectional_initial_states(
     kind, num_layers, batch_first, inference_target
 ):
     _bidirectional_states_check(kind, num_layers, batch_first, inference_target)
