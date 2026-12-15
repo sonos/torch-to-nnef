@@ -47,6 +47,7 @@ per-tensor metadata.
 | [IQ2_S](#iq2_s-for-embeddings-and-linear-weights): 2.5625 bpw, 256 weights per super-block (f16 `d`, 4-bit group scales, 1024 point grid indices and sign bits per 8 weights) | Weight-only, embeddings/gather with tract >= 0.23.10, matmul with **tract >= 0.23.12**. No convolution support. | GGML's `block_iq2_s`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizer and grid](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
 | [Q2_0_T](#q2_0_t-for-ternary-weights): 2.5 bpw, 32 ternary weights per f16 scale | Already-ternary weights, including Linear layers; **tract >= 0.23.11**. Does not insert activation quantization. | Related schemes include [BitNet b1.58](https://arxiv.org/abs/2402.17764) and [PrismML Ternary Bonsai](https://prismml.com/news/ternary-bonsai). Two-bit packing is related to GGML's [TQ2_0 family](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h); [tract defines the exact layout](https://github.com/sonos/tract/blob/main/linalg/src/frame/block_quant/q20t.rs). |
 | [Per-tensor affine int8](#per-tensor-8-bit-affine-layout): 8 bits per value, with separate scale/zero point | Weights and activations; supports integer arithmetic in quantized operators. | PyTorch's [per-tensor affine quantization API](https://docs.pytorch.org/docs/stable/generated/torch.quantize_per_tensor.html), exported as integer data plus NNEF `graph.quant` metadata. |
+| [Per-channel affine int8](#per-channel-8-bit-affine-weights): 8 bits per value, one scale/zero point per output channel | Weights of native quantized Linear (tract >= 0.22.1) and convolution (tract >= 0.23.11). | PyTorch's [per-channel affine quantization API](https://docs.pytorch.org/docs/stable/generated/torch.quantize_per_channel.html), the default for `fbgemm` and `x86` weight qconfigs. |
 
 A quantization scheme, its packed tensor layout and its file container are
 separate choices. GGML defines tensor formats; GGUF and NNEF are containers.
@@ -1171,9 +1172,19 @@ own super quant :tada:.
 Quantization in 8bit including activation is something that is built-in PyTorch
 since a while. This is great because it means this is as well represented in the
 Intermediate representation after graph is traced, hence easily exportable with
-`torch_to_nnef`. Activations use 8bit asymmetric linear quantization per
-tensor. Linear and convolution weights may also be quantized per output
-channel: linear requires tract >= 0.22.1 and convolution tract >= 0.23.11.
+`torch_to_nnef`.
+
+Native PyTorch quantized models (eager `prepare` / `convert`) are supported
+with:
+
+| Part | Supported | Not supported |
+| --- | --- | --- |
+| Activations | `quint8`, per tensor | `qint8` activations |
+| Weights | `qint8` per tensor, or per channel on the output axis (axis 0) | other per-channel axes |
+| Operators | `quantize_per_tensor`, `dequantize`, quantized `linear`, `conv1d`, `conv2d` (with fused ReLU variants), `add`, `mul`, `add_relu` (tract only) | other quantized kernels |
+
+Per-channel weights need tract >= 0.22.1 for Linear and tract >= 0.23.11 for
+convolution; older targets raise `T2NErrorNotImplemented`.
 
 ### Per-tensor 8-bit affine layout
 
@@ -1204,6 +1215,14 @@ The payload is 8 bits per stored value, plus per-tensor metadata and headers;
 there is no fixed block overhead such as Q8_1's 9 bpw. Quantized activations
 use the same affine relation but are computed at runtime, rather than stored
 as weight payloads in the archive.
+
+### Per-channel 8-bit affine weights
+
+Per-channel weights keep one scale `s[c]` and zero point `z[c]` per output
+channel: `x[c, ...] = s[c] * (q[c, ...] - z[c])`. `graph.quant` only holds
+scalar parameters, so the int8 codes are stored as-is (scale 1, zero point 0)
+and the per-channel parameters are passed to the operator itself:
+`tract_core_einsum_q` for Linear, `tract_core_qconv` for convolution.
 
 ### PTQ example
 
