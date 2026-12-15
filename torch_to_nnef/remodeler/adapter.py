@@ -273,18 +273,19 @@ class BoundaryAdapter(torch.nn.Module):
     def _rebuild_sequence(value, items):
         """Rebuild a tuple or list only if one of its items changed.
 
-        Only types with a known constructor keep their type: namedtuples
-        (rebuilt with ``_make``, which skips a custom ``__new__``) and
-        ``torch.return_types.*``. Other subclasses become a plain tuple or
-        list: their constructor is user code and is never called.
+        Only types with a known layout keep their type: namedtuples (built
+        with ``tuple.__new__``, so a custom ``__new__``, ``__init__`` or
+        ``_make`` is not run) and ``torch.return_types.*``. Other subclasses
+        become a plain tuple or list: user code is never called.
         """
         if all(new is old for new, old in zip(items, value, strict=True)):
             return value
         if isinstance(value, list):
             return items
         cls = type(value)
-        if hasattr(cls, "_make") and hasattr(cls, "_fields"):
-            return cls._make(items)
+        fields = getattr(cls, "_fields", None)
+        if isinstance(fields, tuple) and len(fields) == len(items):
+            return tuple.__new__(cls, items)
         if cls.__module__ == "torch.return_types":
             return cls(items)
         return tuple(items)

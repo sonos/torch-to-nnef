@@ -704,8 +704,6 @@ def test_output_collapse_never_calls_unknown_constructors(base, error):
     container = type(
         "Rejecting", (base,), {"frozen": False, hook: factory(error)}
     )
-    if base is tuple:
-        container.__new__ = staticmethod(container.__new__)
 
     class Decoder(torch.nn.Module):
         input_names = ["x"]
@@ -729,6 +727,45 @@ def test_output_collapse_never_calls_unknown_constructors(base, error):
     )
     _, states = adapter(value)
     assert type(states) is base
+    torch.testing.assert_close(states[0], value)
+    torch.testing.assert_close(states[1], value)
+
+
+class _OverridingNamed(_NamedOut):
+    """A namedtuple subclass whose `_make` and `__init__` reject the rebuild."""
+
+    @classmethod
+    def _make(cls, iterable, extra):
+        raise TypeError("custom _make")
+
+    def __init__(self, *args):
+        if getattr(type(self), "frozen", False):
+            raise RuntimeError("custom __init__")
+
+
+def test_output_collapse_skips_namedtuple_overrides():
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "s"]
+
+        def forward(self, x):
+            _OverridingNamed.frozen = False
+            states = _OverridingNamed(x.unsqueeze(1), x)
+            _OverridingNamed.frozen = True
+            return x, states
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"s_0": [1]},
+    )
+    _, states = adapter(value)
+    assert type(states) is _OverridingNamed
     torch.testing.assert_close(states[0], value)
     torch.testing.assert_close(states[1], value)
 
