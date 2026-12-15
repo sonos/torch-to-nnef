@@ -267,6 +267,36 @@ def test_bidirectional_initial_states(
     _bidirectional_states_check(kind, num_layers, batch_first, inference_target)
 
 
+class BidirectionalNoStates(nn.Module):
+    def __init__(self, kind):
+        super().__init__()
+        cls = {"lstm": nn.LSTM, "gru": nn.GRU}.get(kind, nn.RNN)
+        self.rnn = cls(3, 4, num_layers=2, bidirectional=True)
+
+    def forward(self, x):
+        y, state = self.rnn(x)
+        if isinstance(state, tuple):
+            return (y, *state)
+        return y, state
+
+
+@pytest.mark.parametrize("kind", ["tanh", "gru", "lstm"])
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_bidirectional_zero_initial_states(kind, inference_target):
+    """Without `h0`, zero states follow the dynamic batch."""
+    inference_target = deepcopy(inference_target)
+    inference_target.dynamic_axes = {"input_0": {0: "T", 1: "B"}}
+    n_outputs = 3 if kind == "lstm" else 2
+    check_model_io_test(
+        BidirectionalNoStates(kind),
+        (torch.randn(5, 2, 3),),
+        inference_target,
+        input_names=["input_0"],
+        output_names=[f"output_{i}" for i in range(n_outputs)],
+        replay_inputs=[(torch.randn(1, 3, 3),), (torch.randn(9, 1, 3),)],
+    )
+
+
 @pytest.mark.parametrize("num_layers", [1, 2])
 @pytest.mark.parametrize("batch_first", [False, True])
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
