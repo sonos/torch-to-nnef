@@ -450,6 +450,33 @@ def test_output_collapse_nested_states(keep):
         torch.testing.assert_close(actual[0], value + 1)
 
 
+def test_output_collapse_unnamed_root_uses_bare_indices():
+    """An empty root name gives `0`, `1_0`, like the output flattening."""
+
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = [""]
+
+        def forward(self, x):
+            # One output under an empty name: its items are `0`, `1_0`, `1_1`.
+            return ((x.unsqueeze(1), (x.unsqueeze(1), x.unsqueeze(1))),)
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"0": [1], "1_0": [1]},
+    )
+    ((first, (nested, untouched)),) = adapter(value)
+    torch.testing.assert_close(first, value)
+    torch.testing.assert_close(nested, value)
+    assert untouched.shape == (2, 1, 4)
+
+
 @pytest.mark.parametrize("kind", ["list", "dict"])
 def test_output_collapse_keeps_container_type(kind):
     class Decoder(torch.nn.Module):

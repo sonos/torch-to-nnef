@@ -222,8 +222,9 @@ Output collapse
   squeezes configured axes from each output tensor so the exported model
   produces batch-free tensors.
 - Each output can declare its own `collapse_dims` as a list of axis indices.
-- For NeMo models, the registry auto-populates output `collapse_dims` when
-  batch collapse is detected on inputs: a state fed back to a batch-collapsed
+- For NeMo models, the registry auto-populates `collapse_dims` for every
+  output listed in `outputs_keep` when batch collapse is detected on inputs
+  (outputs not listed get nothing): a state fed back to a batch-collapsed
   input (`states_0` to `states_0`, `output_states_1` to `input_states_1`)
   collapses that input's batch axis (axis 1 of `[L, B, H]` states), every
   other output collapses axis 0. Explicit config takes precedence over
