@@ -140,3 +140,49 @@ def test_inplace_op_through_view(inference_target, write):
         test_input=torch.ones(2, 4),
         inference_target=inference_target,
     )
+
+
+class ViewsTakenBeforeWrites(torch.nn.Module):
+    """Two views of one buffer taken first, then written in turn."""
+
+    def forward(self, x):
+        buf = x.clone()
+        first, second = buf[:, :2], buf[:, 1:3]
+        first.fill_(1.0)
+        second.add_(10.0)
+        return buf * 2.0, second + 0.0
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_inplace_ops_through_views_taken_before_writes(inference_target):
+    check_model_io_test(
+        model=ViewsTakenBeforeWrites(),
+        test_input=torch.arange(12.0).reshape(3, 4),
+        inference_target=inference_target,
+    )
+
+
+class OutOfPlaceDunderOnView(torch.nn.Module):
+    """`__and__` / `__rshift__` end with `_` but do not write their input."""
+
+    def forward(self, mask, packed):
+        return (
+            (mask[:, :2] & mask[:, 2:]).float(),
+            mask.float().sum(1),
+            packed[:, 0] >> 4,
+            packed.sum(1),
+        )
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_out_of_place_dunder_on_view_keeps_parent(inference_target):
+    check_model_io_test(
+        model=OutOfPlaceDunderOnView(),
+        test_input=(
+            torch.tensor(
+                [[True, False, True, True], [False, True, True, False]]
+            ),
+            torch.tensor([[200, 17], [31, 255]]),
+        ),
+        inference_target=inference_target,
+    )

@@ -110,16 +110,19 @@ def _writes_view_data(node) -> bool:
     Its output must keep the view's shape to be scattered back.
     """
     kind = node.kind()
+    # `__and__`, `__lshift__`, ... are out-of-place.
+    inplace = kind.endswith("_") and not kind.endswith("__")
     if (
-        not kind.startswith("aten::")
-        or not kind.endswith("_")
+        not (kind.startswith("aten::") and inplace)
         or kind == ATEN_COPY_
         or kind in _NON_WRITING_INPLACE
         or node.inputsSize() == 0
     ):
         return False
     out_type, dst_type = node.output().type(), node.inputsAt(0).type()
-    if not isinstance(out_type, torch.TensorType):
+    if not isinstance(out_type, torch.TensorType) or not isinstance(
+        dst_type, torch.TensorType
+    ):
         return False
     return out_type.sizes() == dst_type.sizes()
 
@@ -175,23 +178,49 @@ def _rewrite_one(graph, node, views, root, src, order) -> None:
     for use in _later_uses(root, node, order, fresh):
         use.user.replaceInputWith(root, new_root)
 
-    # Later readers of intermediate view values (and of the copy_ output,
-    # which is the tracer's post-write alias of the destination view) must
-    # see the written data: rebuild the view chain on the updated root.
-    rebuilt_parent = new_root
-    rebuilt_for_dst = None
-    for view in reversed(views):
-        clone_inputs = [rebuilt_parent] + [
-            view.inputsAt(i) for i in range(1, view.inputsSize())
-        ]
-        clone = graph.create(view.kind(), clone_inputs)
-        insert(clone)
-        clone.output().setType(view.output().type())
-        fresh.add(clone)
-        for use in _later_uses(view.output(), node, order, fresh):
-            use.user.replaceInputWith(view.output(), clone.output())
-        rebuilt_parent = clone.output()
-        rebuilt_for_dst = clone.output()
+    # Later readers of any slice/select view of the root taken before the
+    # write (the written chain, the copy_ output which is the tracer's
+    # post-write alias of the destination view, and sibling views such as
+    # `k = cache[0]` written after `v = cache[1]` is) must see the written
+    # data: rebuild those views on the updated root.
+    clones = {}
+
+    def rebuild(view):
+        if view not in clones:
+            parent = view.inputsAt(0)
+            parent_node = parent.node()
+            base = new_root if parent is root else rebuild(parent_node)
+            clone = graph.create(
+                view.kind(),
+                [base]
+                + [view.inputsAt(i) for i in range(1, view.inputsSize())],
+            )
+            insert(clone)
+            clone.output().setType(view.output().type())
+            fresh.add(clone)
+            clones[view] = clone.output()
+        return clones[view]
+
+    rebuilt_for_dst = rebuild(views[0])
+    pending = [root]
+    while pending:
+        value = pending.pop()
+        for use in list(value.uses()):
+            view = use.user
+            if (
+                view in fresh
+                or view.kind() not in _SCATTERABLE_VIEW_KINDS
+                or use.offset != 0
+                or view not in order
+                or order[view] > order[node]
+            ):
+                continue
+            pending.append(view.output())
+            later = _later_uses(view.output(), node, order, fresh)
+            if later:
+                rebuilt = rebuild(view)
+                for later_use in later:
+                    later_use.user.replaceInputWith(view.output(), rebuilt)
 
     if keep_node:
         for use in _later_uses(node.output(), node, order, fresh):
