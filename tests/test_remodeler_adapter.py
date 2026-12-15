@@ -533,6 +533,24 @@ class _VarargTuple(tuple):
         return super().__new__(cls, items)
 
 
+class _CustomNewNamed(_NamedOut):
+    """A namedtuple subclass whose constructor takes one argument."""
+
+    def __new__(cls, pair):
+        return super().__new__(cls, *pair)
+
+
+class _RaisingList(list):
+    """A list subclass that refuses to be built again after the forward."""
+
+    frozen = False
+
+    def __init__(self, *args):
+        if type(self).frozen:
+            raise ValueError("cannot rebuild")
+        super().__init__(*args)
+
+
 class _ListSub(list):
     pass
 
@@ -550,7 +568,9 @@ class _NoUpdateDict(collections.OrderedDict):
         "namedtuple",
         "tuple_subclass",
         "vararg_tuple",
+        "custom_new_namedtuple",
         "list_subclass",
+        "raising_list",
         "no_update_dict",
         "empty",
     ],
@@ -567,8 +587,15 @@ def test_output_collapse_keeps_nested_structures(kind):
                 return x.unsqueeze(1), _TupleSub((x.unsqueeze(1), x))
             if kind == "vararg_tuple":
                 return x.unsqueeze(1), _VarargTuple(x.unsqueeze(1), x)
+            if kind == "custom_new_namedtuple":
+                return x.unsqueeze(1), _CustomNewNamed((x.unsqueeze(1), x))
             if kind == "list_subclass":
                 return x.unsqueeze(1), _ListSub([x.unsqueeze(1), x])
+            if kind == "raising_list":
+                _RaisingList.frozen = False
+                states = _RaisingList([x.unsqueeze(1), x])
+                _RaisingList.frozen = True
+                return x.unsqueeze(1), states
             if kind == "no_update_dict":
                 return x.unsqueeze(1), (_NoUpdateDict(h=x.unsqueeze(1)),)
             return x.unsqueeze(1), ()
@@ -597,7 +624,9 @@ def test_output_collapse_keeps_nested_structures(kind):
         "namedtuple": _NamedOut,
         "tuple_subclass": _TupleSub,
         "vararg_tuple": tuple,
+        "custom_new_namedtuple": tuple,
         "list_subclass": _ListSub,
+        "raising_list": list,
     }[kind]
     assert type(nested) is expected_type
     assert len(nested) == 2

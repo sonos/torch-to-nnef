@@ -274,16 +274,17 @@ class BoundaryAdapter(torch.nn.Module):
         """Rebuild a tuple or list only if one of its items changed."""
         if all(new is old for new, old in zip(items, value, strict=True)):
             return value
-        if type(value) is list:
+        if type(value) is list:  # pylint: disable=unidiomatic-typecheck
             return items
-        if hasattr(value, "_fields"):
-            return type(value)(*items)
-        # Subclasses such as `torch.return_types.*` take one sequence. Keep
-        # the rebuilt object only if it holds exactly `items`: a
-        # `__new__(cls, *args)` constructor would wrap the list instead.
+        # namedtuples take one argument per field; other subclasses such as
+        # `torch.return_types.*` take one sequence. Keep the rebuilt object
+        # only if it holds exactly `items`: a `__new__(cls, *args)`
+        # constructor would wrap the list instead. Any constructor failure
+        # falls back to a plain tuple or list.
+        args = items if hasattr(value, "_fields") else [items]
         try:
-            rebuilt = type(value)(items)
-        except TypeError:
+            rebuilt = type(value)(*args)
+        except Exception:  # pylint: disable=broad-exception-caught
             rebuilt = None
         if (
             rebuilt is not None
