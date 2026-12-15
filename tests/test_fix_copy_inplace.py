@@ -186,3 +186,60 @@ def test_out_of_place_dunder_on_view_keeps_parent(inference_target):
         ),
         inference_target=inference_target,
     )
+
+
+class SiblingReadAfterWrite(torch.nn.Module):
+    """Only a sibling view taken before the write is read afterwards."""
+
+    def forward(self, x):
+        buf = x * 1.0
+        head = buf[:, :3]
+        buf[:, 1:].add_(10.0)
+        return head * 1.0
+
+
+class DirectWriteAfterView(torch.nn.Module):
+    """A view taken before a direct write of its buffer reads it after."""
+
+    def forward(self, x):
+        buf = x * 1.0
+        head = buf[:, :2]
+        buf.mul_(-2.0)
+        return head * 1.0, buf + 0.0
+
+
+class DisjointWritesThenOverlap(torch.nn.Module):
+    """Disjoint views written in turn, then a write through an old view.
+
+    `columns[2]` is taken before the writes to the other columns and must
+    still write into the buffer that holds them.
+    """
+
+    def forward(self, x):
+        buf = x * 1.0
+        columns = [buf[:, i] for i in range(4)]
+        columns[0].fill_(1.0)
+        columns[1].add_(columns[0])
+        columns[3].mul_(-1.0)
+        columns[2].copy_(columns[1] * 3.0)
+        return buf * 1.0
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        SiblingReadAfterWrite(),
+        DirectWriteAfterView(),
+        DisjointWritesThenOverlap(),
+    ],
+    ids=["sibling_read", "direct_write", "disjoint_then_old_view"],
+)
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_views_see_earlier_writes_to_their_buffer(inference_target, model):
+    if isinstance(model, DisjointWritesThenOverlap):
+        _skip_if_scatter_declutter_bug(inference_target)
+    check_model_io_test(
+        model=model,
+        test_input=torch.arange(12.0).reshape(3, 4),
+        inference_target=inference_target,
+    )

@@ -99,10 +99,13 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_RSQRT,
     ATEN_RSUB,
     ATEN_SELECT,
+    ATEN_SELECT_SCATTER,
     ATEN_SIGMOID,
     ATEN_SIGN,
     ATEN_SILU,
     ATEN_SIN,
+    ATEN_SLICE,
+    ATEN_SLICE_SCATTER,
     ATEN_SOFTMAX,
     ATEN_SOFTPLUS,
     ATEN_SPLIT,
@@ -136,6 +139,8 @@ _IDENTITY_KINDS = {
     ATEN_TYPE_AS,
     ATEN_TO_COPY,
     ATEN_DROPOUT,
+    ATEN_SELECT_SCATTER,  # output has the shape of input 0
+    ATEN_SLICE_SCATTER,
 }
 
 #: reshape-like kinds resolved from the target-shape spec.
@@ -393,6 +398,17 @@ def _rule_select(op, out, dyn_of, full) -> T.Set[int]:
     return {a - 1 if a > dim else a for a in dyn_of(src) if a != dim}
 
 
+def _rule_slice(op, out, dyn_of, full) -> T.Set[int]:
+    # the sliced axis keeps a static extent only with literal bounds
+    src = op.inputs[0]
+    res = set(dyn_of(src))
+    if len(op.inputs) >= 4 and not all(
+        isinstance(i, PythonConstant) for i in op.inputs[1:4]
+    ):
+        res.add(_const_dim(op.inputs[1], (_rank(src) or 1)))
+    return res
+
+
 def _rule_squeeze(op, out, dyn_of, full) -> T.Set[int]:
     src = op.inputs[0]
     if len(op.inputs) < 2:  # squeeze() over all size-1 axes -> unmapped
@@ -466,6 +482,7 @@ _KIND_RULES = {
     ATEN_PERMUTE: _rule_permute,
     ATEN_UNSQUEEZE: _rule_unsqueeze,
     ATEN_SELECT: _rule_select,
+    ATEN_SLICE: _rule_slice,
     ATEN_SQUEEZE: _rule_squeeze,
     ATEN_FLATTEN: _rule_flatten,
     ATEN_INDEX_SELECT: _rule_index_select,

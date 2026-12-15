@@ -551,6 +551,108 @@ def test_fill_through_view_on_dynamic_axis():
     )
 
 
+class WriteThroughViewOnDynamicAxis(nn.Module):
+    """A write through a view of an axis whose runtime size differs."""
+
+    def __init__(self, write):
+        super().__init__()
+        self.write = write
+
+    def forward(self, x):  # (2, S), S dynamic
+        return self.write(x)
+
+
+def _factory_head_fill(x):
+    mask = torch.full((x.shape[0], x.shape[1]), -1e4)
+    mask[:, :2] = 0.0
+    return mask + x
+
+
+def _factory_middle_fill(x):
+    mask = torch.zeros(x.shape[0], x.shape[1])
+    mask[:, 1:3] = 7.0
+    return mask + x
+
+
+def _factory_last_column(x):
+    mask = torch.zeros(x.shape[0], x.shape[1])
+    mask[:, -1] = 1.0
+    return mask * x
+
+
+def _negative_slice_noop(x):
+    buf = x * 1.0
+    buf[:, -2:].relu_()
+    return buf
+
+
+def _negative_select_mul(x):
+    buf = x * 1.0
+    buf[:, -1].mul_(3.0)
+    return buf
+
+
+def _negative_select_copy(x):
+    buf = x * 1.0
+    buf[:, -2] = 5.0
+    return buf
+
+
+def _new_empty_fill(x):
+    buf = x.new_empty(x.shape[1], 5).fill_(2.0)
+    buf[:, 1:3] = 7.0
+    return buf * x[0, :, None]
+
+
+def _runtime_bound(x):
+    buf = torch.ones(2, 16)
+    buf[:, : x.shape[1]] += 1.0
+    return buf + x.sum()
+
+
+def _negative_select_static_axis(x):
+    buf = torch.cat([x, x * 2.0], 0)  # (4, S): axis 0 stays static
+    buf[2, :].fill_(7.0)
+    buf.add_(1.5)
+    buf[-4, :].add_(x.mean())
+    return buf
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        _factory_head_fill,
+        _factory_middle_fill,
+        _factory_last_column,
+        _negative_slice_noop,
+        _negative_select_mul,
+        _negative_select_copy,
+        _new_empty_fill,
+        _runtime_bound,
+        _negative_select_static_axis,
+    ],
+    ids=[
+        "factory_head_fill",
+        "factory_middle_fill",
+        "factory_last_column",
+        "negative_slice_noop",
+        "negative_select_mul",
+        "negative_select_copy",
+        "new_empty_fill",
+        "runtime_bound",
+        "negative_select_static_axis",
+    ],
+)
+def test_write_through_view_on_dynamic_axis(write):
+    """Bounds of a written view count from the runtime size of the axis."""
+    _assert_dynamic_correct(
+        WriteThroughViewOnDynamicAxis(write),
+        lambda s: torch.randn(2, s),
+        {"input_0": {1: "S"}},
+        sizes=[4, 3, 7],
+    )
+
+
 class FactoryConsumer(nn.Module):
     """Ops reading the static extents of a mixed-size factory output."""
 

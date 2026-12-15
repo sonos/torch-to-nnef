@@ -144,8 +144,14 @@ def _generic_auto_tensor_expansion(
     has_dynamic_axes,
     dtype=torch.float32,
     tensor_build_fn=torch.ones,
+    ir_shape=None,
 ):
-    """In case the tensor need to be dependant on shape of another."""
+    """In case the tensor need to be dependant on shape of another.
+
+    `ir_shape`, when given, is the extent recorded on the IR node in place
+    of the one derived from `shape_node` (where runtime-sized axes count
+    as 1).
+    """
     if isinstance(shape_node, (list, tuple)) and all(
         isinstance(d, (int, str)) for d in shape_node
     ):
@@ -187,7 +193,9 @@ def _generic_auto_tensor_expansion(
     # The NNEF variable above keeps its one-element data; the IR node keeps
     # the static extents, which later converters read from its shape.
     base_tensor_node.set_data(
-        tensor_build_fn(fixed_dim, dtype=dtype),
+        tensor_build_fn(
+            fixed_dim if ir_shape is None else list(ir_shape), dtype=dtype
+        ),
         force_dtype=True,
         force_shape=True,
     )
@@ -694,6 +702,9 @@ def fill(
                 dims_nnef[ix] = nnef.Identifier(soc.output_name)
     shape_node = dims_nnef
 
+    # The output keeps the input's IR extents: only the `tile` repeats
+    # query runtime sizes. Counting a queried axis as 1 would shrink
+    # an axis the size query only conservatively flags as dynamic.
     return _generic_auto_tensor_expansion(
         shape_node,
         node,
@@ -703,6 +714,7 @@ def fill(
         has_dynamic_axes=inference_target.has_dynamic_axes,
         dtype=input_node.dtype,
         tensor_build_fn=full_fn,
+        ir_shape=input_node.shape,
     )
 
 
