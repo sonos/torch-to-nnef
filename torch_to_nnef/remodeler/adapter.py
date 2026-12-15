@@ -1,3 +1,4 @@
+import copy
 import typing as T
 
 import torch
@@ -268,26 +269,95 @@ class BoundaryAdapter(torch.nn.Module):
             tensor_vals.append(val)
         return tensor_vals
 
+    @staticmethod
+    def _rebuild_sequence(value, items):
+        """Rebuild a tuple or list only if one of its items changed."""
+        if all(new is old for new, old in zip(items, value, strict=True)):
+            return value
+        if type(value) is list:  # pylint: disable=unidiomatic-typecheck
+            return items
+        # namedtuples take one argument per field; other subclasses such as
+        # `torch.return_types.*` take one sequence. Keep the rebuilt object
+        # only if it holds exactly `items`: a `__new__(cls, *args)`
+        # constructor would wrap the list instead. Any constructor failure
+        # falls back to a plain tuple or list.
+        args = items if hasattr(value, "_fields") else [items]
+        try:
+            rebuilt = type(value)(*args)
+        except Exception:  # pylint: disable=broad-exception-caught
+            rebuilt = None
+        if (
+            rebuilt is not None
+            and len(rebuilt) == len(items)
+            and all(
+                new is item for new, item in zip(rebuilt, items, strict=True)
+            )
+        ):
+            return rebuilt
+        return items if isinstance(value, list) else tuple(items)
+
+    def _squeeze_value(self, value, name: str):
+        """Squeeze one output, recursing into containers.
+
+        Nested names follow :func:`build_new_names_and_elements` (parent name,
+        then ``_<index>`` or ``_<key>``). A container is rebuilt only when
+        something inside it changed, so its exact type is kept otherwise.
+        """
+
+        def child_name(key) -> str:
+            return f"{name}_{key}" if name else str(key)
+
+        if torch.is_tensor(value):
+            for axis in sorted(
+                self._output_collapse_dims.get(name, []), reverse=True
+            ):
+                if 0 <= axis < value.dim() and value.size(axis) == 1:
+                    value = value.squeeze(axis)
+        elif isinstance(value, dict):
+            items = {
+                key: self._squeeze_value(item, child_name(key))
+                for key, item in value.items()
+            }
+            if any(items[key] is not value[key] for key in value):
+                # Copy keeps the mapping type and its extra state
+                # (`defaultdict` factory, `ModelOutput` fields). Assign
+                # item by item: `ModelOutput.update` raises by design.
+                rebuilt = copy.copy(value)
+                for key, item in items.items():
+                    rebuilt[key] = item
+                value = rebuilt
+        elif isinstance(value, (tuple, list)):
+            value = self._rebuild_sequence(
+                value,
+                [
+                    self._squeeze_value(item, child_name(index))
+                    for index, item in enumerate(value)
+                ],
+            )
+        return value
+
     def _squeeze_outputs(self, outs):
         """Squeeze configured axes from outputs."""
+        names = list(self._orig_output_names or [])
+
+        def top_name(index: int) -> str:
+            return names[index] if index < len(names) else f"output_{index}"
+
         if not self._output_collapse_dims:
             return outs
-        was_tuple = isinstance(outs, tuple)
-        items = outs if was_tuple else (outs,)
-        squeezed = list(items)
-        for i, name in enumerate(self._orig_output_names):
-            if i >= len(squeezed):
-                break
-            axes = self._output_collapse_dims.get(name)
-            if not axes:
-                continue
-            t = squeezed[i]
-            if torch.is_tensor(t):
-                for ax in sorted(axes, reverse=True):
-                    if 0 <= ax < t.dim() and t.size(ax) == 1:
-                        t = t.squeeze(ax)
-                squeezed[i] = t
-        return tuple(squeezed) if was_tuple else squeezed[0]
+        if torch.is_tensor(outs):
+            return self._squeeze_value(outs, top_name(0))
+        if not isinstance(outs, (tuple, list)):
+            # Mappings are flattened downstream; other objects are not
+            # collapsible containers: keep both untouched.
+            return outs
+        return self._rebuild_sequence(
+            outs,
+            [
+                self._squeeze_value(item, top_name(index))
+                for index, item in enumerate(outs)
+            ],
+        )
 
     def forward(self, *args, **kwargs):
         assert not kwargs, "BoundaryAdapter expects positional args only"

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import string
 import typing as T
 
 import numpy as np
@@ -23,7 +24,10 @@ from torch_to_nnef.op.custom_extractors import (
     ModuleInfoExtractor,
 )
 from torch_to_nnef.op.extras import t2n_extra_to_nnef_tensor_and_ops
-from torch_to_nnef.op.helper import add_nnef_operation
+from torch_to_nnef.op.helper import (
+    add_nnef_operation,
+    get_or_add_tensor_variable_in_nnef,
+)
 from torch_to_nnef.op.quantized import quantized_node_to_nnef_tensor_and_ops
 from torch_to_nnef.torch_graph import (
     MAP_TO_NOP,
@@ -36,6 +40,7 @@ from torch_to_nnef.torch_graph.dynamic_axes import (
     compute_dynamic_axis_map,
     size_query_is_dynamic,
 )
+from torch_to_nnef.torch_graph.ir_data import cleanup_data_name
 from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
     VariableNamingScheme,
@@ -312,8 +317,32 @@ class TorchToNGraphExtractor:
                 inode.name = new_name
 
         self.g.outputs = [
-            name_to_tensor[_.export_name] for _ in self._torch_ir_graph.outputs
+            self._output_tensor(_, name_to_tensor)
+            for _ in self._torch_ir_graph.outputs
         ]
+        for output in self.g.outputs:
+            # A one-element constant returned as an output is otherwise
+            # inlined as a literal and left without a producer.
+            if (
+                output.producer is None
+                and output not in self.g.inputs
+                and output.data is not None
+            ):
+                add_nnef_operation(
+                    graph=self.g,
+                    type="variable",
+                    inputs=None,
+                    outputs=output,
+                    attribs={
+                        "label": getattr(output.data, "nnef_name", None)
+                        or output.name,
+                        "shape": list(output.shape),
+                        "dtype": output.dtype,
+                    },
+                )
+                # Ops built earlier may already read this tensor: define it
+                # first so the graph stays topologically sorted.
+                self.g.move_operation(len(self.g.operations) - 1, 0)
         finalize_block_weight_uses(self.g)
         if self._forced_outputs_names is not None:
             # only allow at least 1 output
@@ -326,20 +355,27 @@ class TorchToNGraphExtractor:
                     f"{len(self._forced_outputs_names)}"
                     " and quantity of outputs in NNEF graph: "
                     f"{len(self.g.outputs)}\n"
-                    f"\t- with output_names: {self._forced_inputs_names}\n"
+                    f"\t- with output_names: {self._forced_outputs_names}\n"
                     f"\t- with graph outputs: {self.g.outputs}"
                 )
             # still needed since some .remap_node in ._add_operators may araise
+            original_outputs = list(self.g.outputs)
+            named_outputs = []
             for onode, new_name in zip(
-                self.g.outputs, self._forced_outputs_names, strict=False
+                original_outputs, self._forced_outputs_names, strict=False
             ):
                 if onode.name == new_name:
+                    named_outputs.append(onode)
                     continue
-                if onode.name in self._forced_inputs_names:
+                if (
+                    onode.name in self._forced_inputs_names
+                    or sum(t is onode for t in original_outputs) > 1
+                ):
                     # Create an explicit pass-through op so the output becomes
-                    # a distinct named tensor without changing the input name.
+                    # a distinct named tensor without renaming the input or
+                    # the other outputs sharing this tensor.
                     LOGGER.info(
-                        "Output name '%s' collides with input. "
+                        "Output tensor '%s' is an input or a repeated output. "
                         "Adding identity alias '%s' to avoid shadowing.",
                         onode.name,
                         new_name,
@@ -357,13 +393,86 @@ class TorchToNGraphExtractor:
                         outputs=(alias,),
                         attribs={},
                     )
-                    # (ListView not assignable)
-                    self.g.outputs = [
-                        (alias if t is onode else t) for t in self.g.outputs
-                    ]
+                    named_outputs.append(alias)
                 else:
                     onode.name = new_name
+                    named_outputs.append(onode)
+            self.g.outputs = named_outputs
         LOGGER.info("translated internal IR to NNEF Graph object sucessfully")
+
+    def _output_tensor(self, node, name_to_tensor) -> NTensor:
+        """NNEF tensor for one graph output, defining it if needed."""
+        if node.export_name in name_to_tensor:
+            return name_to_tensor[node.export_name]
+        shared = None
+        if hasattr(node.data, "nnef_name"):
+            data_name = cleanup_data_name(node.data.nnef_name)
+            if data_name[0] in string.digits:
+                data_name = f"_{data_name}"
+            shared = name_to_tensor.get(data_name)
+            if shared is not None and not self._holds_data(shared, node.data):
+                # The name is taken by another tensor (an activation, another
+                # output or another buffer): this data needs its own variable.
+                shared = None
+        if shared is None:
+            return get_or_add_tensor_variable_in_nnef(
+                self.g,
+                node,
+                name_to_tensor,
+                force_full_output_tensor_name=node.export_name,
+            )
+        # A parameter or buffer that ops already read: alias the existing
+        # variable instead of defining its data a second time.
+        if shared.producer is None and shared not in self.g.inputs:
+            # One-element data read by ops is inlined as a literal: define
+            # it as a variable, first, so the alias has something to read.
+            add_nnef_operation(
+                graph=self.g,
+                type="variable",
+                inputs=None,
+                outputs=shared,
+                attribs={
+                    "label": node.data.nnef_name,
+                    "shape": list(shared.shape),
+                    "dtype": shared.dtype,
+                },
+            )
+            self.g.move_operation(len(self.g.operations) - 1, 0)
+        alias = NTensor(
+            self.g,
+            name=node.export_name,
+            shape=shared.shape,
+            dtype=shared.dtype,
+        )
+        add_nnef_operation(
+            graph=self.g,
+            type="identity",
+            inputs=(shared,),
+            outputs=(alias,),
+            attribs={},
+        )
+        name_to_tensor[node.export_name] = alias
+        return alias
+
+    @staticmethod
+    def _holds_data(tensor: NTensor, data) -> bool:
+        """Whether `tensor` is a constant holding exactly `data`."""
+        if tensor.producer is not None and tensor.producer.type != "variable":
+            return False
+        held = tensor.data
+        if held is None:
+            return False
+        if held is data:
+            return True
+        try:
+            held = torch.as_tensor(held)
+        except (TypeError, RuntimeError, ValueError):
+            return False
+        return (
+            held.shape == data.shape
+            and held.dtype == data.dtype
+            and torch.equal(held, data)
+        )
 
     def parse(self) -> NGraph:
         self.build_nnef_graph()

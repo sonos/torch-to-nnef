@@ -61,6 +61,13 @@ def div(node, op_helper, inference_target, torch_graph, **kwargs):
 
     used_custom_fragment = []
 
+    # Python scalars have no dtype; tensor promotion is handled below when
+    # their NNEF values are materialized. Compare only typed tensor operands.
+    tensor_dtypes = {
+        value.dtype
+        for value in (input_node, divisor_node)
+        if not isinstance(value, PythonConstant)
+    }
     for c_node in [input_node, divisor_node]:
         if (  # in case mixing precision
             any(
@@ -68,7 +75,7 @@ def div(node, op_helper, inference_target, torch_graph, **kwargs):
                 and nod.dtype.is_floating_point
                 for nod in [input_node, divisor_node]
             )
-            and len({input_node.dtype, divisor_node.dtype}) == 2
+            and len(tensor_dtypes) == 2
         ):
             LOGGER.warning(
                 "div: Mixing input of 2 different dtype: %s force cast to f32",

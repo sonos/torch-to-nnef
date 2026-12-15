@@ -772,8 +772,83 @@ def _norm_specs() -> T.List[OpSpec]:
 # Sort / scatter specs (extension of the selector family)
 
 
+class _LayerNormCall(nn.Module):
+    """`torch.layer_norm` with an explicit `cudnn_enable` argument.
+
+    `F.layer_norm` passes `torch.backends.cudnn.enabled` as the sixth
+    `aten::layer_norm` argument, so a trace taken with cuDNN disabled
+    records `cudnn_enable=False`. That flag picks a backend: it says
+    nothing about whether the affine parameters apply.
+    """
+
+    def __init__(self, layer: nn.LayerNorm, cudnn_enable: bool):
+        super().__init__()
+        self.layer = layer
+        self.cudnn_enable = cudnn_enable
+
+    def forward(self, x):
+        return torch.layer_norm(
+            x,
+            self.layer.normalized_shape,
+            self.layer.weight,
+            self.layer.bias,
+            self.layer.eps,
+            self.cudnn_enable,
+        )
+
+
+def _layer_norm_kwargs_regression_sample() -> OpSample:
+    """Trained affine parameters traced with `cudnn_enable=False`."""
+    layer = nn.LayerNorm(4).eval()
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([0.5, 1.5, -1.0, 2.0]))
+        layer.bias.copy_(torch.tensor([0.25, -0.5, 1.0, 0.0]))
+    x = torch.arange(12, dtype=torch.float32).reshape(3, 4) / 4.0
+    return OpSample(inputs=(x,), module=_LayerNormCall(layer, False))
+
+
+def _layer_norm_one_sided_affine_sample(drop: str) -> OpSample:
+    """Trained affine with only one of weight or bias (e.g. `bias=False`)."""
+    layer = nn.LayerNorm(4).eval()
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([0.5, 1.5, -1.0, 2.0]))
+        layer.bias.copy_(torch.tensor([0.25, -0.5, 1.0, 0.0]))
+    layer.register_parameter(drop, None)
+    x = torch.arange(12, dtype=torch.float32).reshape(3, 4) / 4.0
+    return OpSample(inputs=(x,), module=_LayerNormCall(layer, True))
+
+
+class _LayerNormInputWeight(nn.Module):
+    """LayerNorm whose weight is a graph input and bias a trained constant."""
+
+    def __init__(self):
+        super().__init__()
+        self.bias = nn.Parameter(torch.tensor([0.25, -0.5, 1.0, 0.0]))
+
+    def forward(self, x, weight):
+        return torch.layer_norm(x, (4,), weight, self.bias, 1e-5, True)
+
+
+def _layer_norm_input_weight_regression_sample() -> OpSample:
+    x = torch.arange(12, dtype=torch.float32).reshape(3, 4) / 4.0
+    weight = torch.tensor([0.5, 1.5, -1.0, 2.0])
+    return OpSample(inputs=(x, weight), module=_LayerNormInputWeight().eval())
+
+
+def _layer_norm_weight_only_regression_sample() -> OpSample:
+    return _layer_norm_one_sided_affine_sample("bias")
+
+
+def _layer_norm_bias_only_regression_sample() -> OpSample:
+    return _layer_norm_one_sided_affine_sample("weight")
+
+
 def _layer_norm_kwargs_sample_st() -> st.SearchStrategy[OpSample]:
-    """`nn.LayerNorm` sweeping `eps` and `elementwise_affine`."""
+    """`nn.LayerNorm` sweeping `eps`, `elementwise_affine` and `cudnn_enable`.
+
+    Affine parameters are drawn away from the identity so a dropped
+    weight or bias shows up as a value mismatch.
+    """
 
     @st.composite
     def _draw(draw) -> OpSample:
@@ -800,7 +875,22 @@ def _layer_norm_kwargs_sample_st() -> st.SearchStrategy[OpSample]:
         layer = nn.LayerNorm(
             norm_size, eps=eps, elementwise_affine=elementwise_affine
         ).eval()
-        return OpSample(inputs=(x,), module=layer)
+        if elementwise_affine:
+            weight = draw(
+                tensor_st(
+                    (norm_size,), torch.float32, domain=Interval(0.5, 1.5)
+                )
+            )
+            bias = draw(
+                tensor_st(
+                    (norm_size,), torch.float32, domain=Interval(-0.5, 0.5)
+                )
+            )
+            with torch.no_grad():
+                layer.weight.copy_(weight)
+                layer.bias.copy_(bias)
+        cudnn_enable = draw(st.booleans())
+        return OpSample(inputs=(x,), module=_LayerNormCall(layer, cudnn_enable))
 
     return _draw()
 
@@ -1012,6 +1102,12 @@ def _norm_topk_cat_kwarg_specs() -> T.List[OpSpec]:
             name="layer_norm-broad",
             aten_ops=("layer_norm",),
             sample_st=_layer_norm_kwargs_sample_st(),
+            regression_samples=(
+                _layer_norm_kwargs_regression_sample,
+                _layer_norm_weight_only_regression_sample,
+                _layer_norm_bias_only_regression_sample,
+                _layer_norm_input_weight_regression_sample,
+            ),
             tolerance=TractCheckTolerance.ULTRA,
         ),
         OpSpec(

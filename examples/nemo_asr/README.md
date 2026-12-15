@@ -183,7 +183,7 @@ Notes:
 - `collapse_dims` (outputs) takes axis indices (integers), not symbols. Only axes of size 1 are squeezed.
 - `bind_scalar_to_dim_size` binds a dynamic size as an `int64` scalar.
 - `outputs_keep` filters exported outputs; order follows the subnet's original `output_names`. The template always includes it so you can easily trim.
-- When batch collapse is detected on inputs, the NeMo registry auto-populates `outputs.collapse_dims: [0]` for all outputs of that subnet. Explicit config takes precedence.
+- When batch collapse is detected on inputs, the NeMo registry auto-populates `outputs.collapse_dims` for every output listed in that subnet's `outputs_keep`: a state fed back to a batch-collapsed input (`states_0` to `states_0`, `output_states_1` to `input_states_1`) collapses that input's batch axis, so it comes back in the input's shape; every other output gets `[0]`. Explicit config takes precedence.
 
 Boundary semantics
 
