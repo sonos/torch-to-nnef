@@ -19,6 +19,11 @@ from torch_to_nnef.op.aten.order_statistics import (
 )
 from torch_to_nnef.op.aten.quantile import emit_quantile
 from torch_to_nnef.op.aten.scatter_reduce import emit_scatter_reduce
+from torch_to_nnef.op.aten.scatter_slabs import emit_head_before_negative
+from torch_to_nnef.op.aten.select_cast import (
+    compares_range_to_literal,
+    should_cast_for_select,
+)
 from torch_to_nnef.op.helper import (
     AtenOpRegistry,
     add_tensor_variable_node_as_nnef_tensor,
@@ -61,14 +66,6 @@ def _const_tensor(node, allow_traced=True):
         if isinstance(traced, torch.Tensor):
             return traced
     return None
-
-
-def _should_cast_for_select(inp, expected_np_dtype):
-    """Return True when `select` inputs should be cast to the expected dtype."""
-    return (inp.dtype != expected_np_dtype) or (
-        np.prod(inp.shape) == 1
-        and inp.dtype not in (np.float32, np.int64, np.bool_)
-    )
 
 
 def _nnef_cast(op_helper, node, tensor, to_tract_dtype: str, suffix: str = ""):
@@ -232,6 +229,10 @@ def slice_(
             # slice start; retain the general path for strided slices.
             if upper is not None and upper < 0 and stride_node.data == 1:
                 fragment_name = "dyn_slice_begin_negative"
+        elif isinstance(begin, int) and begin == 0:
+            fragment_name = "dyn_slice_end"
+            del attrs["begin"]
+            attrs["end"] = end
         else:
             fragment_name = "dyn_slice"
             attrs["end"] = end
@@ -385,10 +386,18 @@ def _select_maybe_cast(op_helper, node, inputs, target_torch_dtype):
     casted_inputs = [decision]
     expected_dtype = TORCH_TO_NUMPY_DTYPE[target_torch_dtype]
     expected_dtype_tract = TORCH_DTYPE_TO_TRACT_STR[target_torch_dtype]
+    is_tract = isinstance(op_helper.inference_target, TractNNEF)
+    dynamic = is_tract and op_helper.inference_target.has_dynamic_axes
+    # Cast or not, Tract 0.23.11 gets `arange(S) > 1` wrong: keep such
+    # selects uncast so Tract refuses them instead of returning bad values.
+    i64_cast_allowed = not (dynamic and compares_range_to_literal(decision))
     for inp in inputs[1:]:
-        if isinstance(
-            op_helper.inference_target, TractNNEF
-        ) and _should_cast_for_select(inp, expected_dtype):
+        if is_tract and should_cast_for_select(
+            inp,
+            expected_dtype,
+            dynamic=dynamic,
+            i64_cast_allowed=i64_cast_allowed,
+        ):
             inp = _nnef_cast(op_helper, node, inp, expected_dtype_tract)
         casted_inputs.append(inp)
     return casted_inputs
@@ -462,6 +471,8 @@ def select(node, op_helper, inference_target, **kwargs):
     index = index_node.data
     if isinstance(index, torch.Tensor):
         index = index.tolist()
+    if not isinstance(index, int):
+        raise T2NErrorNotImplemented("select with an index computed at runtime")
     axis = pick_axis(input_node, axis_node.data)
     fragments = []
     if (
@@ -1459,7 +1470,9 @@ def index_reduce(node, op_helper, inference_target, **kwargs):
 
 
 @OP_REGISTRY.register()
-def select_scatter(node, op_helper, inference_target, **kwargs):
+def select_scatter(
+    node, op_helper, inference_target, torch_graph=None, **kwargs
+):
     """Map PyTorch: 'aten:select_scatter' to NNEF.
 
     `out = input.clone(); out.select(dim, index).copy_(src)` -- the
@@ -1481,8 +1494,17 @@ def select_scatter(node, op_helper, inference_target, **kwargs):
             f"select_scatter on dynamic dim {dim} not yet supported"
         )
 
+    dyn_axes = (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.has_dynamic_axes
+    )
+    dyn_map = getattr(torch_graph, "dynamic_axis_map", {})
     index = index_node.data
-    if index < 0:
+    if not isinstance(index, int):
+        raise T2NErrorNotImplemented(
+            "select_scatter with an index computed at runtime"
+        )
+    if index < 0 and not dyn_axes:
         index += dim_size
 
     fragments = []
@@ -1495,13 +1517,16 @@ def select_scatter(node, op_helper, inference_target, **kwargs):
         output_tensor_name_suffix="_ss_src_unsq",
     )
 
-    dyn_axes = (
-        isinstance(inference_target, TractNNEF)
-        and inference_target.has_dynamic_axes
-    )
-
     parts = []
-    if index > 0:
+    if index < 0:
+        # Dynamic axes: left slab [0, runtime size + index).
+        head, head_fragments = emit_head_before_negative(
+            op_helper, node, inp_ref, dim, index, "_ss_left", dyn_map
+        )
+        if head is not None:
+            parts.append(head)
+        fragments += head_fragments
+    elif index > 0:
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
                 node,
@@ -1512,20 +1537,26 @@ def select_scatter(node, op_helper, inference_target, **kwargs):
             )
         )
     parts.append(src_unsq)
-    if dyn_axes:
-        # Always emit the tail: empty when the runtime size is
-        # index + 1, the symbolic remainder otherwise.
+    if dyn_axes and index != -1:
+        # Always emit the tail, empty when the runtime size is index + 1.
+        # A valid index is within the axis, so a non-negative `index + 1`
+        # needs no clipping (a clipped begin keeps a `min` Tract cannot
+        # cancel against the head); a negative one counts from the end.
+        tail = "dyn_slice_from" if index >= 0 else "dyn_slice_begin"
+        attrs = {"axis": dim, "begin": index + 1}
+        if index < 0:
+            attrs["stride"] = 1
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
                 node,
-                "dyn_slice_begin",
+                tail,
                 inputs=inp_ref,
-                attrs={"axis": dim, "begin": index + 1, "stride": 1},
+                attrs=attrs,
                 output_tensor_name_suffix="_ss_right",
             )
         )
-        fragments += ["dyn_slice_begin", "within_bound_index"]
-    elif index + 1 < dim_size:
+        fragments += [tail, "within_bound_index"]
+    elif not dyn_axes and index + 1 < dim_size:
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
                 node,
@@ -1544,11 +1575,7 @@ def select_scatter(node, op_helper, inference_target, **kwargs):
         # Static whole-axis replacement: `copy` names the output
         # without pinning a static shape (input_node may be a lazily
         # tiled buffer whose IR shape is the pre-tile base).
-        op_helper.add_single_output_op_from_nnef_tensors(
-            node,
-            "copy",
-            inputs=parts[0],
-        )
+        _emit_identity(op_helper, node, parts[0])
     else:
         op_helper.add_single_output_op_from_nnef_tensors(
             node,
@@ -1561,8 +1588,25 @@ def select_scatter(node, op_helper, inference_target, **kwargs):
     return fragments
 
 
+def _emit_identity(op_helper, node, inp):
+    """Name `inp` as the output: `copy`, or a same-dtype cast before 0.23.
+
+    Tract only defines the NNEF `copy` operator from 0.23.0.
+    """
+    target = op_helper.inference_target
+    if isinstance(target, TractNNEF) and target.version < "0.23.0":
+        dtype = TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node, "tract_core_cast", inputs=inp, attrs={"to": dtype}
+        )
+    else:
+        op_helper.add_single_output_op_from_nnef_tensors(node, "copy", inp)
+
+
 @OP_REGISTRY.register()
-def slice_scatter(node, op_helper, inference_target, **kwargs):
+def slice_scatter(
+    node, op_helper, inference_target, torch_graph=None, **kwargs
+):
     """Map PyTorch: 'aten:slice_scatter' to NNEF.
 
     `out = input.clone(); out[..., start:end:step, ...] = src` -- the
@@ -1588,30 +1632,59 @@ def slice_scatter(node, op_helper, inference_target, **kwargs):
             f"slice_scatter on dynamic dim {dim} not yet supported"
         )
 
-    int64_max = np.iinfo(np.int64).max
-    start = start_node.data if start_node.data is not None else 0
-    # None / INT64_MAX end means "to the end of the axis", which is also
-    # symbolically true under dynamic axes (no right slab needed).
-    open_end = end_node.data is None or end_node.data == int64_max
-    end = dim_size if open_end else end_node.data
-    if start < 0:
-        start += dim_size
-    if end < 0:
-        end += dim_size
-    start = max(start, 0)
-    end = min(end, dim_size)
-
     dyn_axes = (
         isinstance(inference_target, TractNNEF)
         and inference_target.has_dynamic_axes
     )
+    dyn_map = getattr(torch_graph, "dynamic_axis_map", {})
+    int64_max = np.iinfo(np.int64).max
+    if dyn_axes:
+        # A bound computed at runtime (e.g. `buf[:, :x.shape[1]] += 1`) is
+        # passed as the tensor it is, never read as an open end. The traced
+        # size is not trusted as the runtime size (a factory output may
+        # carry a placeholder extent of 1): bounds stay as written, negative
+        # ones count from the runtime end, all clip as Python does.
+        start, end = (
+            n.data
+            if n.data is not None or isinstance(n, PythonConstant)
+            else nnef.Identifier(n.export_name)
+            for n in (start_node, end_node)
+        )
+        start = 0 if start is None else start
+        open_end = end is None or end == int64_max
+    else:
+        start = start_node.data if start_node.data is not None else 0
+        # None / INT64_MAX end means "to the end of the axis".
+        open_end = end_node.data is None or end_node.data == int64_max
+        end = dim_size if open_end else end_node.data
+        start = max(start + dim_size if start < 0 else start, 0)
+        end = min(end + dim_size if end < 0 else end, dim_size)
 
     fragments = []
     inp_ref = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
     src_ref = op_helper.get_or_add_tensor_variable_in_nnef(src_node)
 
     parts = []
-    if start > 0:
+    if isinstance(start, nnef.Identifier) or (dyn_axes and start > 0):
+        # clipped like the view it rejoins, so their extents cancel
+        parts.append(
+            op_helper.add_single_output_op_from_nnef_tensors(
+                node,
+                "dyn_slice_end",
+                inputs=inp_ref,
+                attrs={"axis": dim, "end": start, "stride": 1},
+                output_tensor_name_suffix="_sls_left",
+            )
+        )
+        fragments += ["dyn_slice_end", "within_bound_index"]
+    elif start < 0:
+        head, head_fragments = emit_head_before_negative(
+            op_helper, node, inp_ref, dim, start, "_sls_left", dyn_map
+        )
+        if head is not None:
+            parts.append(head)
+        fragments += head_fragments
+    elif start > 0:
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
                 node,
@@ -1623,8 +1696,7 @@ def slice_scatter(node, op_helper, inference_target, **kwargs):
         )
     parts.append(src_ref)
     if not open_end and dyn_axes:
-        # A literal end with dynamic axes: the traced static size is not
-        # trusted as the runtime size, emit the (possibly empty) tail.
+        # A literal end with dynamic axes: emit the (possibly empty) tail.
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
                 node,
@@ -1651,11 +1723,7 @@ def slice_scatter(node, op_helper, inference_target, **kwargs):
         # output. `copy` names it without pinning a static shape
         # (input_node may be a lazily tiled buffer whose IR shape is the
         # pre-tile base, and src may carry symbolic dims).
-        op_helper.add_single_output_op_from_nnef_tensors(
-            node,
-            "copy",
-            inputs=parts[0],
-        )
+        _emit_identity(op_helper, node, parts[0])
     else:
         op_helper.add_single_output_op_from_nnef_tensors(
             node,

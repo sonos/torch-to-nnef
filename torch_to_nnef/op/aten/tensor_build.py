@@ -26,6 +26,7 @@ from torch_to_nnef.torch_graph import (
     FixedTensorList,
     TensorVariable,
 )
+from torch_to_nnef.torch_graph.dynamic_axes import size_query_is_dynamic
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
 
 LOGGER = logging.getLogger(__name__)
@@ -143,8 +144,14 @@ def _generic_auto_tensor_expansion(
     has_dynamic_axes,
     dtype=torch.float32,
     tensor_build_fn=torch.ones,
+    ir_shape=None,
 ):
-    """In case the tensor need to be dependant on shape of another."""
+    """In case the tensor need to be dependant on shape of another.
+
+    `ir_shape`, when given, is the extent recorded on the IR node in place
+    of the one derived from `shape_node` (where runtime-sized axes count
+    as 1).
+    """
     if isinstance(shape_node, (list, tuple)) and all(
         isinstance(d, (int, str)) for d in shape_node
     ):
@@ -167,19 +174,33 @@ def _generic_auto_tensor_expansion(
             fixed_dim.append(dim_any)
 
     base_tensor_node = node.outputs[0]
-    new_output_tensor = tensor_build_fn(fixed_dim, dtype=dtype)
-    node.outputs[0].set_data(
-        new_output_tensor, force_dtype=True, force_shape=True
-    )
-    if to_expand_dim and has_dynamic_axes:
+    expand = bool(to_expand_dim) and has_dynamic_axes
+    if expand:
         LOGGER.debug(
             "the aten::ones replaced by constant traced values"
             " with additional expansion (follows NNEF spec)."
         )
+        # Store a one-element constant and tile static extents too, so its
+        # payload does not grow with them.
+        base_tensor_node.set_data(
+            tensor_build_fn([1] * len(fixed_dim), dtype=dtype),
+            force_dtype=True,
+            force_shape=True,
+        )
         cached_input = get_or_add_tensor_variable_in_nnef(
             g, base_tensor_node, name_to_tensor, name_suffix="to_be_expanded"
         )
-        repeats = [1 for _ in range(len(fixed_dim))]
+    # The NNEF variable above keeps its one-element data; the IR node keeps
+    # the static extents, which later converters read from its shape.
+    base_tensor_node.set_data(
+        tensor_build_fn(
+            fixed_dim if ir_shape is None else list(ir_shape), dtype=dtype
+        ),
+        force_dtype=True,
+        force_shape=True,
+    )
+    if expand:
+        repeats = list(fixed_dim)
         for k, v in to_expand_dim.items():
             repeats[k] = v
         if cached_input.dtype == np.int64:
@@ -264,9 +285,16 @@ def _x_like(
             dtype = SCALAR_TYPE_TO_PYTORCH_TYPE[dtype_node.data]
 
     shape_node = input_node.shape
+    dyn_map = getattr(torch_graph, "dynamic_axis_map", {})
+    dynamic_dims = {
+        axis
+        for axis in range(input_node.rank)
+        if size_query_is_dynamic(dyn_map, input_node, axis)
+    }
     if (
         isinstance(inference_target, TractNNEF)
         and inference_target.has_dynamic_axes
+        and dynamic_dims
     ):
         # in this case we need to get full expansion of input_node shape
         input_tensor = get_or_add_tensor_variable_in_nnef(
@@ -285,6 +313,14 @@ def _x_like(
         for dim in range(
             input_node.rank
         ):  # assume always same rank at each graph run
+            if dim not in dynamic_dims:
+                shape_node.data.append(
+                    PythonConstant(
+                        name=f"{shape_tensor_name}_{dim}_constant",
+                        data=input_node.shape[dim],
+                    )
+                )
+                continue
             index_tensor_name = f"{shape_tensor_name}_{dim}"
             out = add_single_output_op(
                 g,
@@ -655,15 +691,20 @@ def fill(
     def full_fn(*args, **kwargs):
         return torch.ones(*args, **kwargs) * val_node.data
 
+    dims_nnef = list(input_node.shape[:])
     if inference_target.has_dynamic_axes:
-        dims_nnef = []
-        for ix, _ in enumerate(input_node.shape[:]):
-            soc = get_tract_dyn_axis_size_soc(op_helper, input_node, ix)
-            dims_nnef.append(soc.output_name)
-    else:
-        dims_nnef = input_node.shape[:]
+        # Query only the runtime extents, as an identifier: a plain string
+        # would be written as a quoted literal in the `tile` repeats.
+        dyn_map = getattr(torch_graph, "dynamic_axis_map", {})
+        for ix in range(input_node.rank):
+            if size_query_is_dynamic(dyn_map, input_node, ix):
+                soc = get_tract_dyn_axis_size_soc(op_helper, input_node, ix)
+                dims_nnef[ix] = nnef.Identifier(soc.output_name)
     shape_node = dims_nnef
 
+    # The output keeps the input's IR extents: only the `tile` repeats
+    # query runtime sizes. Counting a queried axis as 1 would shrink
+    # an axis the size query only conservatively flags as dynamic.
     return _generic_auto_tensor_expansion(
         shape_node,
         node,
@@ -673,6 +714,7 @@ def fill(
         has_dynamic_axes=inference_target.has_dynamic_axes,
         dtype=input_node.dtype,
         tensor_build_fn=full_fn,
+        ir_shape=input_node.shape,
     )
 
 
