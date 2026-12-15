@@ -385,13 +385,13 @@ def _select_maybe_cast(op_helper, node, inputs, target_torch_dtype):
     dynamic = is_tract and op_helper.inference_target.has_dynamic_axes
     # Cast or not, Tract 0.23.11 gets `arange(S) > 1` wrong: keep such
     # selects uncast so Tract refuses them instead of returning bad values.
-    size_cast_allowed = not (dynamic and compares_range_to_literal(decision))
+    i64_cast_allowed = not (dynamic and compares_range_to_literal(decision))
     for inp in inputs[1:]:
         if is_tract and should_cast_for_select(
             inp,
             expected_dtype,
             dynamic=dynamic,
-            size_cast_allowed=size_cast_allowed,
+            i64_cast_allowed=i64_cast_allowed,
         ):
             inp = _nnef_cast(op_helper, node, inp, expected_dtype_tract)
         casted_inputs.append(inp)

@@ -349,20 +349,43 @@ class WhereReducedScalar(nn.Module):
         return torch.where(x > 0, x, x.max())
 
 
+class WhereArithmeticLiteral(nn.Module):
+    def __init__(self, branch):
+        super().__init__()
+        self.branch = branch
+
+    def forward(self, x):  # (S,), S dynamic
+        return torch.where(x > 0, self.branch(x), -1)
+
+
 @pytest.mark.parametrize(
-    "model,casts",
-    [(WhereLiteralScalar(), 1), (WhereReducedScalar(), 0)],
-    ids=["literal", "reduced"],
+    "model",
+    [
+        WhereLiteralScalar(),
+        WhereReducedScalar(),
+        WhereArithmeticLiteral(lambda x: x * 2),
+        WhereArithmeticLiteral(lambda x: x - 1),
+        WhereArithmeticLiteral(lambda x: torch.arange(x.shape[0]) * 2),
+        WhereArithmeticLiteral(lambda x: x * 2 + x.shape[0]),
+    ],
+    ids=[
+        "literal",
+        "reduced",
+        "mul_literal",
+        "sub_literal",
+        "arange_mul",
+        "mul_plus_size",
+    ],
 )
-def test_where_scalar_branch_cast(model, casts):
-    """Literals are TDim under dynamic axes and get cast; data stays i64."""
+def test_where_int64_branches_cast(model):
+    """Tract may type any i64 branch as TDim: every i64 branch is cast."""
     graph = _assert_dynamic_correct(
         model,
         lambda s: torch.arange(s) - s // 2,
         {"input_0": {0: "S"}},
         sizes=[6, 3, 9],
     )
-    assert graph.count("tract_core_cast") == casts
+    assert graph.count("tract_core_cast") >= 2
 
 
 class WhereArangeSizeScalar(nn.Module):
@@ -454,6 +477,63 @@ def test_attention_mask_query_broadcast_dynamic_sequence(
             "input_3": mask_axes,
         },
         sizes=sizes,
+    )
+
+
+class StaticQueryZerosMask(nn.Module):
+    """A mask built from mixed static and dynamic sizes, as in HF models."""
+
+    def forward(self, query, key, value):
+        mask = torch.zeros(1, 1, query.shape[2], key.shape[2])
+        return torch.nn.functional.scaled_dot_product_attention(
+            query, key, value, attn_mask=mask
+        )
+
+
+@pytest.mark.skipif(
+    not hasattr(torch.nn.functional, "scaled_dot_product_attention"),
+    reason="SDPA requires PyTorch >= 2.0",
+)
+def test_attention_factory_mask_with_static_query():
+    _assert_dynamic_correct(
+        StaticQueryZerosMask(),
+        lambda t: (
+            torch.randn(1, 2, 3, 4),
+            torch.randn(1, 2, t, 4),
+            torch.randn(1, 2, t, 4),
+        ),
+        {"input_1": {2: "T"}, "input_2": {2: "T"}},
+        sizes=[5, 2, 9],
+    )
+
+
+class FactoryConsumer(nn.Module):
+    """Ops reading the static extents of a mixed-size factory output."""
+
+    def __init__(self, consume):
+        super().__init__()
+        self.consume = consume
+
+    def forward(self, x):  # (2, S), S dynamic
+        return self.consume(torch.ones(4, x.shape[1]), x)
+
+
+@pytest.mark.parametrize(
+    "consume",
+    [
+        lambda ones, x: ones.var(0) + x[0],
+        lambda ones, x: ones.std(0) + x[0],
+        lambda ones, x: torch.ones(4, 1).expand_as(ones) + x[0],
+        lambda ones, x: ones.sum(0) + x[0],
+    ],
+    ids=["var", "std", "expand_as", "sum"],
+)
+def test_factory_keeps_static_extents(consume):
+    _assert_dynamic_correct(
+        FactoryConsumer(consume),
+        lambda s: torch.randn(2, s),
+        {"input_0": {1: "S"}},
+        sizes=[6, 3, 11],
     )
 
 
