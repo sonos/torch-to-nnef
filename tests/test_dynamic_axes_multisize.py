@@ -339,6 +339,65 @@ def test_where_with_dynamic_size_scalar():
     )
 
 
+class WhereLiteralScalar(nn.Module):
+    def forward(self, x):  # (S,), S dynamic
+        return torch.where(x > 0, x, 3)
+
+
+class WhereReducedScalar(nn.Module):
+    def forward(self, x):  # (S,), S dynamic
+        return torch.where(x > 0, x, x.max())
+
+
+@pytest.mark.parametrize(
+    "model,casts",
+    [(WhereLiteralScalar(), 1), (WhereReducedScalar(), 0)],
+    ids=["literal", "reduced"],
+)
+def test_where_scalar_branch_cast(model, casts):
+    """Literals are TDim under dynamic axes and get cast; data stays i64."""
+    graph = _assert_dynamic_correct(
+        model,
+        lambda s: torch.arange(s) - s // 2,
+        {"input_0": {0: "S"}},
+        sizes=[6, 3, 9],
+    )
+    assert graph.count("tract_core_cast") == casts
+
+
+class WhereArangeSizeScalar(nn.Module):
+    def forward(self, x):  # (S,), S dynamic
+        positions = torch.arange(x.shape[0])
+        return torch.where(positions > 1, positions, x.shape[0])
+
+
+def test_where_fed_by_arange_keeps_size_branch_uncast():
+    """Casting the size branch makes Tract 0.23 return the arange branch.
+
+    Tract then rejects the select (`I64 vs TDim`) instead of silently
+    returning wrong values.
+    """
+    base = TRACT_INFERENCES_TO_TESTS_APPROX[0]
+    target = TractNNEF(
+        version=base.version,
+        check_io=False,
+        dynamic_axes={"input_0": {0: "S"}},
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        nnef = Path(tmp) / "model.nnef.tgz"
+        export_model_to_nnef(
+            model=WhereArangeSizeScalar().eval(),
+            args=(torch.zeros(6, dtype=torch.long),),
+            file_path_export=nnef,
+            inference_target=target,
+            input_names=["input_0"],
+            output_names=["output_0"],
+        )
+        with tarfile.open(nnef) as archive:
+            graph = archive.extractfile("graph.nnef").read().decode()
+    assert "tract_core_cast" not in graph
+
+
 class PaddingAttention(nn.Module):
     """SDPA with a key-padding mask carrying a singleton query axis."""
 
@@ -419,10 +478,18 @@ class WideOnesLike(nn.Module):
         return x + torch.ones_like(x)
 
 
-def test_like_factory_constant_stays_one_element():
+class WideOnesMixedSizes(nn.Module):
+    def forward(self, x):
+        return x + torch.ones(4, 512, x.shape[2])
+
+
+@pytest.mark.parametrize(
+    "model", [WideOnesLike(), WideOnesMixedSizes()], ids=["ones_like", "ones"]
+)
+def test_factory_constant_stays_one_element(model):
     """Static extents are tiled, not stored in the expanded constant."""
     _assert_dynamic_correct(
-        WideOnesLike(),
+        model,
         lambda s: torch.randn(4, 512, s),
         {"input_0": {2: "S"}},
         sizes=[5, 2, 9],
@@ -435,7 +502,7 @@ def test_like_factory_constant_stays_one_element():
     with tempfile.TemporaryDirectory() as tmp:
         nnef = Path(tmp) / "model.nnef.tgz"
         export_model_to_nnef(
-            model=WideOnesLike().eval(),
+            model=model.eval(),
             args=(torch.randn(4, 512, 5),),
             file_path_export=nnef,
             inference_target=target,

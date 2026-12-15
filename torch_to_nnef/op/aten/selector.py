@@ -83,11 +83,11 @@ _SIZE_ARITHMETIC_OPS = {
 
 
 def _is_size_value(tensor, max_depth: int = 32) -> bool:
-    """Return True when `tensor` is computed only from runtime shape sizes.
+    """Return True when `tensor` is a literal or computed from shape sizes.
 
-    Literal constants, `arange` results, reductions and any other data path
-    return False: casting those branches lets Tract >= 0.23 fold the select
-    to a single branch and return wrong values.
+    Tract types both as TDim once axes are symbolic. Reductions, indexing
+    and any other data path return False: they are already concrete i64,
+    and casting them can break Tract's shape inference (0.22).
     """
     pending = [(tensor, 0)]
     seen = set()
@@ -99,10 +99,10 @@ def _is_size_value(tensor, max_depth: int = 32) -> bool:
         seen.add(id(current))
         producer = getattr(current, "producer", None)
         if producer is None:
-            # Literal operands of shape arithmetic are fine; a bare literal
-            # branch is not a size value.
+            # A bare integer literal branch, or a literal operand of shape
+            # arithmetic: both are TDim for Tract.
             if current is tensor:
-                return False
+                return getattr(current, "data", None) is not None
             continue
         if producer.type == "tract_core_shape_of":
             found_shape = True
@@ -113,7 +113,24 @@ def _is_size_value(tensor, max_depth: int = 32) -> bool:
     return found_shape
 
 
-def _should_cast_for_select(inp, expected_np_dtype, dynamic=False):
+def _reaches_range(tensor, max_depth: int = 64) -> bool:
+    """Return True when `tensor` is computed from a `tract_core_range`."""
+    pending, seen = [(tensor, 0)], set()
+    while pending:
+        current, depth = pending.pop()
+        producer = getattr(current, "producer", None)
+        if id(current) in seen or depth > max_depth or producer is None:
+            continue
+        seen.add(id(current))
+        if producer.type == "tract_core_range":
+            return True
+        pending.extend((inp, depth + 1) for inp in producer.inputs)
+    return False
+
+
+def _should_cast_for_select(
+    inp, expected_np_dtype, dynamic=False, size_cast_allowed=True
+):
     """Return True when `select` inputs should be cast to the expected dtype."""
     # With dynamic axes, a size value (e.g. `x.shape[0]`) carries i64
     # metadata but becomes TDim in Tract. A select requires identical
@@ -122,6 +139,7 @@ def _should_cast_for_select(inp, expected_np_dtype, dynamic=False):
     return (
         (
             dynamic
+            and size_cast_allowed
             and expected_np_dtype == np.int64
             and np.prod(inp.shape) == 1
             and _is_size_value(inp)
@@ -448,13 +466,17 @@ def _select_maybe_cast(op_helper, node, inputs, target_torch_dtype):
     casted_inputs = [decision]
     expected_dtype = TORCH_TO_NUMPY_DTYPE[target_torch_dtype]
     expected_dtype_tract = TORCH_DTYPE_TO_TRACT_STR[target_torch_dtype]
+    is_tract = isinstance(op_helper.inference_target, TractNNEF)
+    dynamic = is_tract and op_helper.inference_target.has_dynamic_axes
+    # Tract 0.23 returns the `arange` branch everywhere once a size branch
+    # is cast: leave such selects uncast so Tract refuses them instead.
+    size_cast_allowed = not (dynamic and any(map(_reaches_range, inputs)))
     for inp in inputs[1:]:
-        if isinstance(
-            op_helper.inference_target, TractNNEF
-        ) and _should_cast_for_select(
+        if is_tract and _should_cast_for_select(
             inp,
             expected_dtype,
-            dynamic=op_helper.inference_target.has_dynamic_axes,
+            dynamic=dynamic,
+            size_cast_allowed=size_cast_allowed,
         ):
             inp = _nnef_cast(op_helper, node, inp, expected_dtype_tract)
         casted_inputs.append(inp)
