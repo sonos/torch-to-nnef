@@ -1171,8 +1171,9 @@ own super quant :tada:.
 Quantization in 8bit including activation is something that is built-in PyTorch
 since a while. This is great because it means this is as well represented in the
 Intermediate representation after graph is traced, hence easily exportable with
-`torch_to_nnef`. Still, today tract only support 8bit asymmetric linear quantization
-per tensor (no per channel).
+`torch_to_nnef`. Activations use 8bit asymmetric linear quantization per
+tensor. Linear and convolution weights may also be quantized per output
+channel: linear requires tract >= 0.22.1 and convolution tract >= 0.23.11.
 
 ### Per-tensor 8-bit affine layout
 
@@ -1332,7 +1333,9 @@ supports for these operators.
   zero point an exact tie (odd zero point) or a value within one ulp of a
   tie (any zero point) can also land one code off
   ([sonos/tract#3860](https://github.com/sonos/tract/pull/3860) changes the
-  cast to round first).
+  cast to round first). This float recipe also differs from PyTorch's
+  `mul`, which multiplies the integer codes before rescaling: on unequal
+  scales, a small fraction of `mul` outputs land one code off.
 - With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose
   inputs have the same shape runs QNNPACK's fixed-point kernel instead: each
   input is scaled by an integer multiplier, then a right shift rounds **half
