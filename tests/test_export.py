@@ -14,7 +14,11 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from tests.utils import INFERENCE_TARGETS_TO_TESTS, skipif_unsupported_qtensor
+from tests.utils import (
+    INFERENCE_TARGETS_TO_TESTS,
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    skipif_unsupported_qtensor,
+)
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorTestFailed,
@@ -344,6 +348,17 @@ class SameTensorTwice(nn.Module):
         return b, b
 
 
+class InputTwice(nn.Module):
+    def forward(self, x):
+        return x, x
+
+
+class DistinctThenRepeated(nn.Module):
+    def forward(self, x):
+        b = x * 2
+        return x + 1, b, b
+
+
 class InputAndTransformedInput(nn.Module):
     def forward(self, x):
         return x, x * 2
@@ -391,6 +406,8 @@ def graph_output_names(tar_path) -> T.List[str]:
     "model,output_names",
     [
         (SameTensorTwice(), ["a", "b"]),
+        (InputTwice(), ["a", "b"]),
+        (DistinctThenRepeated(), ["c", "a", "b"]),
         (InputAndTransformedInput(), ["same", "doubled"]),
         (BufferOutput(), ["doubled", "state"]),
         (ScalarBufferOutput(), ["doubled", "state"]),
@@ -398,13 +415,20 @@ def graph_output_names(tar_path) -> T.List[str]:
     ],
     ids=[
         "same_tensor_twice",
+        "input_twice",
+        "distinct_then_repeated",
         "input_and_transformed",
         "buffer_output",
         "one_element_buffer_output",
         "consumed_constant_output",
     ],
 )
-def test_export_keeps_every_output_name(model, output_names):
+@pytest.mark.parametrize(
+    "inference_target",
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    ids=lambda target: f"tract_{target.version}",
+)
+def test_export_keeps_every_output_name(model, output_names, inference_target):
     with tempfile.TemporaryDirectory() as tmpdir:
         export_path = Path(tmpdir) / "model.nnef.tgz"
         exported_path = export_model_to_nnef(
@@ -414,7 +438,7 @@ def test_export_keeps_every_output_name(model, output_names):
             input_names=["x"],
             output_names=output_names,
             log_level=log.INFO,
-            inference_target=INFERENCE_TARGETS_TO_TESTS[0],
+            inference_target=inference_target,
         )
         assert graph_output_names(exported_path) == output_names
 

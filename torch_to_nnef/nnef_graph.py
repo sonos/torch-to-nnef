@@ -339,7 +339,8 @@ class TorchToNGraphExtractor:
                     inputs=None,
                     outputs=output,
                     attribs={
-                        "label": output.name,
+                        "label": getattr(output.data, "nnef_name", None)
+                        or output.name,
                         "shape": list(output.shape),
                         "dtype": output.dtype,
                     },
