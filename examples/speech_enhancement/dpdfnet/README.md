@@ -209,16 +209,18 @@ faithfully.
   near-zero window^2 edge. DPRNN variants also drop the `conv_lookahead`
   shift (pure causal). The pulsed graph is validated
   **bit-exact against its own batched run** (modulo a fixed algorithmic
-  delay), i.e. pulsification is faithful; it is not bit-identical to the
+  delay; baseline only at `--pulse` 320 and above), i.e. pulsification
+  is faithful; it is not bit-identical to the
   per-frame `export.py` artifact. The last output samples of a batched
   run still divide by that near-zero edge and spike (up to a few hundred
   for dpdfnet2), as eager `torch.istft` does; `wav-cleaner-pulse` never
   emits them, since it pads the stream by `delay` samples and truncates.
-- **DPRNN pulse needs tract 0.23.1 or later.** It relies on the
-  Scan-body and `MultiBroadcastTo` pulsification fixes plus the pulse
-  `Delay`-name dedup (a Concat fed by two differently-delayed pulse
-  paths); `wav-cleaner-pulse` pins the `tract-*` 0.23.1 crates that
-  carry them (see its `Cargo.toml`). The recorded `pulse.delay` property
+- **Pulse export needs tract 0.23.1 or later.** Every variant relies on
+  its `Fft` axes mapping, and DPRNN variants also on the Scan-body and
+  `MultiBroadcastTo` pulsification fixes plus the pulse `Delay`-name
+  dedup (a Concat fed by two differently-delayed pulse paths);
+  `wav-cleaner-pulse` pins the `tract-*` 0.23.1 crates that carry them
+  (see its `Cargo.toml`). The recorded `pulse.delay` property
   under-reports the true delay; `wav-cleaner-pulse` corrects it (see the
   pulse section above).
 
