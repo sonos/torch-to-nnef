@@ -392,6 +392,45 @@ class ConsumedParameterOutput(nn.Module):
         return self.lin(x), self.lin.weight
 
 
+class OneElementBiasOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lin = nn.Linear(2, 1)
+
+    def forward(self, x):
+        return self.lin(x), self.lin.bias
+
+
+class BufferNamedLikeOutput(nn.Module):
+    """Buffer `d` returned under another name, next to an output `d`."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("d", torch.rand(3))
+
+    def forward(self, x):
+        return x * 2, self.d
+
+
+class SwappedBufferNames(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("a", torch.rand(1, 2))
+        self.register_buffer("b", torch.rand(1, 2))
+
+    def forward(self, x):
+        return x * 2, self.a, self.b
+
+
+class BufferNamedLikeActivation(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("v0", torch.rand(1, 2))
+
+    def forward(self, x):
+        return x * 2, self.v0
+
+
 _CONSUMED_CONSTANT = torch.tensor([5.0])
 
 
@@ -433,6 +472,10 @@ def graph_output_names(tar_path) -> T.List[str]:
         (ScalarBufferOutput(), ["doubled", "kept"]),
         (ConsumedConstantOutput(), ["shifted", "constant"]),
         (ConsumedParameterOutput(), ["projected", "weight"]),
+        (OneElementBiasOutput(), ["projected", "bias"]),
+        (BufferNamedLikeOutput(), ["d", "s"]),
+        (SwappedBufferNames(), ["d", "b", "a"]),
+        (BufferNamedLikeActivation(), ["d", "s"]),
     ],
     ids=[
         "same_tensor_twice",
@@ -443,6 +486,10 @@ def graph_output_names(tar_path) -> T.List[str]:
         "one_element_buffer_output",
         "consumed_constant_output",
         "consumed_parameter_output",
+        "one_element_consumed_bias_output",
+        "buffer_named_like_output",
+        "swapped_buffer_names",
+        "buffer_named_like_activation",
     ],
 )
 @pytest.mark.parametrize(

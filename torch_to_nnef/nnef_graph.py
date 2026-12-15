@@ -412,6 +412,10 @@ class TorchToNGraphExtractor:
             if data_name[0] in string.digits:
                 data_name = f"_{data_name}"
             shared = name_to_tensor.get(data_name)
+            if shared is not None and not self._holds_data(shared, node.data):
+                # The name is taken by another tensor (an activation, another
+                # output or another buffer): this data needs its own variable.
+                shared = None
         if shared is None:
             return get_or_add_tensor_variable_in_nnef(
                 self.g,
@@ -421,6 +425,21 @@ class TorchToNGraphExtractor:
             )
         # A parameter or buffer that ops already read: alias the existing
         # variable instead of defining its data a second time.
+        if shared.producer is None and shared not in self.g.inputs:
+            # One-element data read by ops is inlined as a literal: define
+            # it as a variable, first, so the alias has something to read.
+            add_nnef_operation(
+                graph=self.g,
+                type="variable",
+                inputs=None,
+                outputs=shared,
+                attribs={
+                    "label": node.data.nnef_name,
+                    "shape": list(shared.shape),
+                    "dtype": shared.dtype,
+                },
+            )
+            self.g.move_operation(len(self.g.operations) - 1, 0)
         alias = NTensor(
             self.g,
             name=node.export_name,
@@ -436,6 +455,26 @@ class TorchToNGraphExtractor:
         )
         name_to_tensor[node.export_name] = alias
         return alias
+
+    @staticmethod
+    def _holds_data(tensor: NTensor, data) -> bool:
+        """Whether `tensor` is a constant holding exactly `data`."""
+        if tensor.producer is not None and tensor.producer.type != "variable":
+            return False
+        held = tensor.data
+        if held is None:
+            return False
+        if held is data:
+            return True
+        try:
+            held = torch.as_tensor(held)
+        except (TypeError, RuntimeError, ValueError):
+            return False
+        return (
+            held.shape == data.shape
+            and held.dtype == data.dtype
+            and torch.equal(held, data)
+        )
 
     def parse(self) -> NGraph:
         self.build_nnef_graph()
