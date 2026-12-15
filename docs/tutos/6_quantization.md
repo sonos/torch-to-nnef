@@ -47,6 +47,7 @@ per-tensor metadata.
 | [IQ2_S](#iq2_s-for-embeddings-and-linear-weights): 2.5625 bpw, 256 weights per super-block (f16 `d`, 4-bit group scales, 1024 point grid indices and sign bits per 8 weights) | Weight-only, embeddings/gather with tract >= 0.23.10, matmul with **tract >= 0.23.12**. No convolution support. | GGML's `block_iq2_s`: [block definitions](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h) and [reference quantizer and grid](https://github.com/ggml-org/ggml/blob/master/src/ggml-quants.c). Bytes are written exactly as GGML lays them out. |
 | [Q2_0_T](#q2_0_t-for-ternary-weights): 2.5 bpw, 32 ternary weights per f16 scale | Already-ternary weights, including Linear layers; **tract >= 0.23.11**. Does not insert activation quantization. | Related schemes include [BitNet b1.58](https://arxiv.org/abs/2402.17764) and [PrismML Ternary Bonsai](https://prismml.com/news/ternary-bonsai). Two-bit packing is related to GGML's [TQ2_0 family](https://github.com/ggml-org/ggml/blob/master/src/ggml-common.h); [tract defines the exact layout](https://github.com/sonos/tract/blob/main/linalg/src/frame/block_quant/q20t.rs). |
 | [Per-tensor affine int8](#per-tensor-8-bit-affine-layout): 8 bits per value, with separate scale/zero point | Weights and activations; supports integer arithmetic in quantized operators. | PyTorch's [per-tensor affine quantization API](https://docs.pytorch.org/docs/stable/generated/torch.quantize_per_tensor.html), exported as integer data plus NNEF `graph.quant` metadata. |
+| [Per-channel affine int8](#per-channel-8-bit-affine-weights): 8 bits per value, one scale/zero point per output channel | Weights of native quantized Linear (tract >= 0.22.1) and convolution (tract >= 0.23.11). | PyTorch's [per-channel affine quantization API](https://docs.pytorch.org/docs/stable/generated/torch.quantize_per_channel.html), the default for `fbgemm` and `x86` weight qconfigs. |
 
 A quantization scheme, its packed tensor layout and its file container are
 separate choices. GGML defines tensor formats; GGUF and NNEF are containers.
@@ -1171,8 +1172,19 @@ own super quant :tada:.
 Quantization in 8bit including activation is something that is built-in PyTorch
 since a while. This is great because it means this is as well represented in the
 Intermediate representation after graph is traced, hence easily exportable with
-`torch_to_nnef`. Still, today tract only support 8bit asymmetric linear quantization
-per tensor (no per channel).
+`torch_to_nnef`.
+
+Native PyTorch quantized models (eager `prepare` / `convert`) are supported
+with:
+
+| Part | Supported | Not supported |
+| --- | --- | --- |
+| Activations | `quint8`, per tensor | `qint8` activations |
+| Weights | `qint8` per tensor, or per channel on the output axis (axis 0) | other per-channel axes |
+| Operators | `quantize_per_tensor`, `dequantize`, quantized `linear`, `conv1d`, `conv2d` (with fused ReLU variants), `add`, `mul`, `add_relu` (tract only) | other quantized kernels |
+
+Per-channel weights need tract >= 0.22.1 for Linear and tract >= 0.23.11 for
+convolution; older targets raise `T2NErrorNotImplemented`.
 
 ### Per-tensor 8-bit affine layout
 
@@ -1203,6 +1215,14 @@ The payload is 8 bits per stored value, plus per-tensor metadata and headers;
 there is no fixed block overhead such as Q8_1's 9 bpw. Quantized activations
 use the same affine relation but are computed at runtime, rather than stored
 as weight payloads in the archive.
+
+### Per-channel 8-bit affine weights
+
+Per-channel weights keep one scale `s[c]` and zero point `z[c]` per output
+channel: `x[c, ...] = s[c] * (q[c, ...] - z[c])`. `graph.quant` only holds
+scalar parameters, so the int8 codes are stored as-is (scale 1, zero point 0)
+and the per-channel parameters are passed to the operator itself:
+`tract_core_einsum_q` for Linear, `tract_core_qconv` for convolution.
 
 ### PTQ example
 
@@ -1306,40 +1326,29 @@ You should observe that operators are correctly understood as Quantized with QU8
 
 ### Rounding of quantized add and mul
 
-Quantized elementwise `add` (from `FloatFunctional`, `QFunctional` or
-`torch.ops.quantized.add`) can differ from PyTorch by **one output code** on
-some elements. The exported graph is not wrong: PyTorch rounds differently
-depending on the quantized engine and on the inputs. This section covers
-`quint8` activations, the only quantized activation type the exporter
-supports for these operators.
+For `quint8` activations, the exported graph follows PyTorch's generic CPU
+kernel:
 
-- tract computes `add` by dequantizing both inputs to f32, adding them,
-  multiplying by `1 / output_scale` and rounding **half to even**. It computes
-  `mul` from the integer product `(a - za) * (b - zb)`, scaled by
-  `sa * sb / so`, also rounded half to even.
-- PyTorch's generic CPU kernel follows the same float recipe as tract for
-  `add`. On x86 builds it serves every engine other than QNNPACK (such as
-  `fbgemm` or `x86`), and also QNNPACK when the inputs are broadcast.
-  PyTorch's `quint8` `mul` uses the integer product recipe on every engine,
-  so `mul` matches.
-- On Linux aarch64 builds with the Arm Compute Library (official wheels
-  since PyTorch 2.7), a same-shape `add` runs ACL's kernel on every engine
-  instead. Its tie rounding has not been checked against tract.
-- With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose
-  inputs have the same shape runs QNNPACK's fixed-point kernel instead: each
-  input is scaled by an integer multiplier, then a right shift rounds **half
-  away from zero**.
+- `add` (and `add_relu`, or inputs with different scales or zero points) is
+  computed in f32 and rounded **half to even** onto the output grid.
+- `mul` multiplies the zero-point-centred integer codes, rescales by
+  `s1 * s2 / s_out` and rounds half to even: it matches `quantized::mul`
+  exactly on every engine.
 
-The two rules disagree on exact ties, and occasionally on values very close
-to a tie, where QNNPACK's fixed-point multipliers are not exact. In every
-case we measured, the difference is at most one code. Ties are frequent when
-the scale ratios are simple. For example, with both inputs at scale `0.05`
-and the output at scale `0.1`, every odd sum of input codes is a tie: about
-22% of uniformly spread outputs then differ by one code from QNNPACK.
-Calibrated scales seldom have such simple ratios: on those the difference is
-rare. To validate a QNNPACK model exactly, compare against an `fbgemm` or
-`x86` reference computed on an x86 machine, or allow a tolerance of one
-output code.
+`add` can still differ from PyTorch by **one output code** on some
+elements, depending on the engine:
+
+- `fbgemm` / `x86`, and QNNPACK with broadcast inputs, use the generic
+  kernel: results match.
+- QNNPACK with same-shape inputs uses a fixed-point kernel that rounds ties
+  **half away from zero**. Ties are frequent with simple scale ratios (both
+  inputs at `0.05`, output at `0.1`: about 22% of outputs differ), rare
+  with calibrated scales.
+- Linux aarch64 builds with the Arm Compute Library (official wheels since
+  PyTorch 2.7) run ACL's kernel, whose tie rounding has not been checked.
+
+To validate a QNNPACK model exactly, compare against an `fbgemm` or `x86`
+reference, or allow a tolerance of one output code.
 
 !!! success end "Congratulation"
 

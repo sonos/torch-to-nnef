@@ -186,8 +186,11 @@ the batched run of the same artifact. tract-pulse 0.23.1 under-reports
 that delay in `pulse.delay`: the overlap-add `Deconv` keeps its input
 delay in STFT frames instead of output samples. The wrapper adds the
 missing `frames * (hop - 1)` samples, read from the pulsed model's
-`DeconvDelay` node, and prints both values (for dpdfnet2: 480 samples,
-`pulse.delay` 162, at any pulse size).
+`DeconvDelay` node, and prints both values (for dpdfnet2 and dpdfnet8:
+480 samples, `pulse.delay` 162, at any pulse size). The baseline variant
+matches its batched run at `--pulse 320` and above (640 samples), but
+not at `--pulse 160`, where its `conv_lookahead` shift does not pulse
+faithfully.
 
 ## Known limits
 
@@ -206,16 +209,22 @@ missing `frames * (hop - 1)` samples, read from the pulsed model's
   near-zero window^2 edge. DPRNN variants also drop the `conv_lookahead`
   shift (pure causal). The pulsed graph is validated
   **bit-exact against its own batched run** (modulo a fixed algorithmic
-  delay), i.e. pulsification is faithful; it is not bit-identical to the
-  per-frame `export.py` artifact.
-- **DPRNN pulse needs an unreleased tract.** The Scan-body and
-  `MultiBroadcastTo` pulsification fixes plus the pulse `Delay`-name dedup
-  (a Concat fed by two differently-delayed pulse paths) are not in a
-  published `tract-*` release yet, so `wav-cleaner-pulse` pins
-  `sonos/tract` at the `fix/pulse-sync-inputs-dup-delay-name` rev that
-  carries them (see its `Cargo.toml`). Repin to a published version once
-  one ships. The recorded `pulse.delay` property under-reports the true
-  delay; `wav-cleaner-pulse` corrects it (see the pulse section above).
+  delay, apart from the last samples whose overlap-add is still partial:
+  up to `n_fft - hop` (160) for the DPRNN variants, about 470 for the
+  baseline, which only matches at `--pulse` 320 and above), i.e.
+  pulsification is faithful; it is not bit-identical to the
+  per-frame `export.py` artifact. The last output samples of a batched
+  run also divide by that near-zero edge and spike (up to a few hundred
+  for dpdfnet2), as eager `torch.istft` does; `wav-cleaner-pulse` never
+  emits them, since it pads the stream by `delay` samples and truncates.
+- **Pulse export needs tract 0.23.1 or later.** Every variant relies on
+  its `Fft` axes mapping, and DPRNN variants also on the Scan-body and
+  `MultiBroadcastTo` pulsification fixes plus the pulse `Delay`-name
+  dedup (a Concat fed by two differently-delayed pulse paths);
+  `wav-cleaner-pulse` pins the `tract-*` 0.23.1 crates that carry them
+  (see its `Cargo.toml`). The recorded `pulse.delay` property
+  under-reports the true delay; `wav-cleaner-pulse` corrects it (see the
+  pulse section above).
 
 ## Files
 
@@ -233,7 +242,7 @@ examples/speech_enhancement/dpdfnet/
     Cargo.toml
     src/main.rs
   wav-cleaner-pulse/   pulse-mode wrapper: tract buffers state internally,
-                       fed chunk by chunk (pinned to a sonos/tract pulse-fix rev)
+                       fed chunk by chunk (pinned to tract 0.23.1)
     Cargo.toml
     src/main.rs
 ```

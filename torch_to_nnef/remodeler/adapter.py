@@ -271,30 +271,24 @@ class BoundaryAdapter(torch.nn.Module):
 
     @staticmethod
     def _rebuild_sequence(value, items):
-        """Rebuild a tuple or list only if one of its items changed."""
+        """Rebuild a tuple or list only if one of its items changed.
+
+        Only types with a known layout keep their type: namedtuples (built
+        with ``tuple.__new__``, so a custom ``__new__``, ``__init__`` or
+        ``_make`` is not run) and ``torch.return_types.*``. Other subclasses
+        become a plain tuple or list: user code is never called.
+        """
         if all(new is old for new, old in zip(items, value, strict=True)):
             return value
-        if type(value) is list:  # pylint: disable=unidiomatic-typecheck
+        if isinstance(value, list):
             return items
-        # namedtuples take one argument per field; other subclasses such as
-        # `torch.return_types.*` take one sequence. Keep the rebuilt object
-        # only if it holds exactly `items`: a `__new__(cls, *args)`
-        # constructor would wrap the list instead. Any constructor failure
-        # falls back to a plain tuple or list.
-        args = items if hasattr(value, "_fields") else [items]
-        try:
-            rebuilt = type(value)(*args)
-        except Exception:  # pylint: disable=broad-exception-caught
-            rebuilt = None
-        if (
-            rebuilt is not None
-            and len(rebuilt) == len(items)
-            and all(
-                new is item for new, item in zip(rebuilt, items, strict=True)
-            )
-        ):
-            return rebuilt
-        return items if isinstance(value, list) else tuple(items)
+        cls = type(value)
+        fields = getattr(cls, "_fields", None)
+        if isinstance(fields, tuple) and len(fields) == len(items):
+            return tuple.__new__(cls, items)
+        if cls.__module__ == "torch.return_types":
+            return cls(items)
+        return tuple(items)
 
     def _squeeze_value(self, value, name: str):
         """Squeeze one output, recursing into containers.
