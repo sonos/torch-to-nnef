@@ -1328,8 +1328,9 @@ supports for these operators.
 - When the two inputs of `add` or `mul` have different scales or zero points,
   and for `add_relu`, the exporter dequantizes both inputs, computes in f32
   and quantizes the result with a single cast. Up to tract 0.23.11 that cast
-  rounds after adding the output zero point, so an exact tie with an odd
-  output zero point can also land one code off
+  rounds after adding the output zero point in f32, so with a nonzero output
+  zero point an exact tie (odd zero point) or a value within one ulp of a
+  tie (any zero point) can also land one code off
   ([sonos/tract#3860](https://github.com/sonos/tract/pull/3860) changes the
   cast to round first).
 - With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose

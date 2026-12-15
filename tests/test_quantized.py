@@ -531,11 +531,17 @@ def _native_layer_model(scheme: str, kind: str):
     codes = torch.arange(-6, 6, dtype=torch.int8).reshape(3, 4)
     if kind == "conv":
         codes = codes.reshape(3, 2, 2)
-    if scheme == "per_channel":
+    if scheme.startswith("per_channel"):
+        # Non-uniform zero points exercise the per-channel offset path.
+        zero_points = (
+            torch.tensor([1, -2, 3])
+            if scheme == "per_channel_offset"
+            else torch.zeros(3, dtype=torch.int64)
+        )
         weight = torch._make_per_channel_quantized_tensor(
             codes,
             torch.tensor([0.125, 0.25, 0.5], dtype=torch.float64),
-            torch.zeros(3, dtype=torch.int64),
+            zero_points.to(torch.int64),
             0,
         )
     else:
@@ -558,7 +564,8 @@ def _native_layer_model(scheme: str, kind: str):
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize("kind", ["linear", "conv"])
 @pytest.mark.parametrize(
-    "scheme", ["per_tensor", "per_tensor_offset", "per_channel"]
+    "scheme",
+    ["per_tensor", "per_tensor_offset", "per_channel", "per_channel_offset"],
 )
 def test_quantize_native_layer_weights(inference_target, kind, scheme):
     """Per-tensor and per-channel weights, with a nonzero bias."""
@@ -569,7 +576,7 @@ def test_quantize_native_layer_weights(inference_target, kind, scheme):
     else:
         cases = [(torch.randn(2, 2, n),) for n in (7, 4, 11)]
     if (
-        scheme == "per_channel"
+        scheme.startswith("per_channel")
         and kind == "conv"
         and inference_target.version < "0.23.11"
     ):
