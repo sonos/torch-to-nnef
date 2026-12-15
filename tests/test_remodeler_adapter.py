@@ -629,3 +629,68 @@ def test_output_collapse_rebuilds_nested_special_containers():
     torch.testing.assert_close(states["h"], value)
     assert type(maxed).__name__ == "max"
     assert maxed.values.shape == (4,)
+
+
+class _VarargList(list):
+    def __init__(self, *items):
+        super().__init__(items)
+
+
+def test_output_collapse_keeps_originals_and_default_names():
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o"]
+
+        def forward(self, x):
+            self.states = {"h": x.unsqueeze(1)}
+            self.items = _VarargList(x.unsqueeze(1), x)
+            # More outputs than names: the extra ones are `output_{i}`.
+            self.out = (x, self.states, self.items, x.unsqueeze(1))
+            return self.out
+
+    value = torch.randn(2, 4)
+    decoder = Decoder()
+    adapter = BoundaryAdapter(
+        decoder,
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={
+            "output_1_h": [1],
+            "output_2_0": [1],
+            "output_3": [1],
+        },
+    )
+    _, states, items, last = adapter(value)
+    torch.testing.assert_close(states["h"], value)
+    assert type(items) is list
+    torch.testing.assert_close(items[0], value)
+    torch.testing.assert_close(last, value)
+    # The model's own containers are left untouched.
+    assert decoder.states["h"].shape == (2, 1, 4)
+    assert decoder.items[0].shape == (2, 1, 4)
+
+
+def test_output_collapse_returns_unmatched_outputs_unchanged():
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "s"]
+
+        def forward(self, x):
+            self.out = (x.unsqueeze(1), (x, [x]))
+            return self.out
+
+    value = torch.randn(2, 4)
+    decoder = Decoder()
+    adapter = BoundaryAdapter(
+        decoder,
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"s_1_0": [1]},
+    )
+    assert adapter(value) is decoder.out
