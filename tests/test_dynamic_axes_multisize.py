@@ -658,6 +658,9 @@ def _negative_select_static_axis(x):
 )
 def test_write_through_view_on_dynamic_axis(write):
     """Bounds of a written view count from the runtime size of the axis."""
+    torch_major = int(torch.__version__.split(".", 1)[0])
+    if write is _slice_scatter_default_start and torch_major < 2:
+        pytest.skip("eager torch 1.x slice_scatter mishandles a None start")
     _assert_dynamic_correct(
         WriteThroughViewOnDynamicAxis(write),
         lambda s: torch.randn(2, s),
