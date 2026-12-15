@@ -274,16 +274,26 @@ class BoundaryAdapter(torch.nn.Module):
         """Rebuild a tuple or list only if one of its items changed."""
         if all(new is old for new, old in zip(items, value, strict=True)):
             return value
-        if isinstance(value, list):
+        if type(value) is list:
             return items
         if hasattr(value, "_fields"):
             return type(value)(*items)
-        # Tuple subclasses such as `torch.return_types.*` take one sequence;
-        # fall back to a plain tuple for anything else.
+        # Subclasses such as `torch.return_types.*` take one sequence. Keep
+        # the rebuilt object only if it holds exactly `items`: a
+        # `__new__(cls, *args)` constructor would wrap the list instead.
         try:
-            return type(value)(items)
+            rebuilt = type(value)(items)
         except TypeError:
-            return tuple(items)
+            rebuilt = None
+        if (
+            rebuilt is not None
+            and len(rebuilt) == len(items)
+            and all(
+                new is item for new, item in zip(rebuilt, items, strict=True)
+            )
+        ):
+            return rebuilt
+        return items if isinstance(value, list) else tuple(items)
 
     def _squeeze_value(self, value, name: str):
         """Squeeze one output, recursing into containers.
@@ -309,9 +319,11 @@ class BoundaryAdapter(torch.nn.Module):
             }
             if any(items[key] is not value[key] for key in value):
                 # Copy keeps the mapping type and its extra state
-                # (`defaultdict` factory, `ModelOutput` fields).
+                # (`defaultdict` factory, `ModelOutput` fields). Assign
+                # item by item: `ModelOutput.update` raises by design.
                 rebuilt = copy.copy(value)
-                rebuilt.update(items)
+                for key, item in items.items():
+                    rebuilt[key] = item
                 value = rebuilt
         elif isinstance(value, (tuple, list)):
             value = self._rebuild_sequence(

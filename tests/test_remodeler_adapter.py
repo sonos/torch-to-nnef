@@ -528,7 +528,33 @@ class _TupleSub(tuple):
     pass
 
 
-@pytest.mark.parametrize("kind", ["namedtuple", "tuple_subclass", "empty"])
+class _VarargTuple(tuple):
+    def __new__(cls, *items):
+        return super().__new__(cls, items)
+
+
+class _ListSub(list):
+    pass
+
+
+class _NoUpdateDict(collections.OrderedDict):
+    """Mimics `ModelOutput`, whose `update` raises."""
+
+    def update(self, *args, **kwargs):
+        raise RuntimeError("update is not supported")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "namedtuple",
+        "tuple_subclass",
+        "vararg_tuple",
+        "list_subclass",
+        "no_update_dict",
+        "empty",
+    ],
+)
 def test_output_collapse_keeps_nested_structures(kind):
     class Decoder(torch.nn.Module):
         input_names = ["x"]
@@ -538,7 +564,13 @@ def test_output_collapse_keeps_nested_structures(kind):
             if kind == "namedtuple":
                 return x.unsqueeze(1), _NamedOut(x.unsqueeze(1), x)
             if kind == "tuple_subclass":
-                return x.unsqueeze(1), _TupleSub((x, x))
+                return x.unsqueeze(1), _TupleSub((x.unsqueeze(1), x))
+            if kind == "vararg_tuple":
+                return x.unsqueeze(1), _VarargTuple(x.unsqueeze(1), x)
+            if kind == "list_subclass":
+                return x.unsqueeze(1), _ListSub([x.unsqueeze(1), x])
+            if kind == "no_update_dict":
+                return x.unsqueeze(1), (_NoUpdateDict(h=x.unsqueeze(1)),)
             return x.unsqueeze(1), ()
 
     value = torch.randn(2, 4)
@@ -549,17 +581,28 @@ def test_output_collapse_keeps_nested_structures(kind):
         {},
         {},
         outputs_keep=[],
-        output_collapse_dims={"o": [1], "s_0": [1]},
+        output_collapse_dims={"o": [1], "s_0": [1], "s_0_h": [1]},
     )
     out, nested = adapter(value)
     torch.testing.assert_close(out, value)
-    if kind == "namedtuple":
-        assert isinstance(nested, _NamedOut)
-        torch.testing.assert_close(nested.a, value)
-    elif kind == "tuple_subclass":
-        assert isinstance(nested, _TupleSub)
-    else:
+    if kind == "empty":
         assert nested == ()
+        return
+    if kind == "no_update_dict":
+        (mapping,) = nested
+        assert isinstance(mapping, _NoUpdateDict)
+        torch.testing.assert_close(mapping["h"], value)
+        return
+    expected_type = {
+        "namedtuple": _NamedOut,
+        "tuple_subclass": _TupleSub,
+        "vararg_tuple": tuple,
+        "list_subclass": _ListSub,
+    }[kind]
+    assert type(nested) is expected_type
+    assert len(nested) == 2
+    torch.testing.assert_close(nested[0], value)
+    torch.testing.assert_close(nested[1], value)
 
 
 def test_output_collapse_rebuilds_nested_special_containers():
