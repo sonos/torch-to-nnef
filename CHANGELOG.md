@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+## [0.26.0] - 2026-12-15
+
 ### Fixed
 
 - **Bidirectional recurrent states and projected LSTM** (core): slice each layer and direction's slab of a provided `h0` / `c0` in PyTorch's layer-then-direction order, so bidirectional LSTM, GRU and RNN exports with a provided `h0` / `c0` (single- or multi-layer) no longer feed a layer or its reverse direction the wrong initial state. Bidirectional `proj_size` LSTMs now pack their outputs at twice the projected width instead of twice the hidden width, so they load in Tract. Functional `aten::lstm` calls with projection weights now use the projected LSTM fragment, and aten recurrent handlers reject parameter lists whose length does not match the layer layout instead of slicing them silently.
