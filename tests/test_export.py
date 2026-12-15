@@ -1,6 +1,7 @@
 """E2E Test of the export function."""
 
 import logging as log
+import re
 import tarfile
 import tempfile
 import typing as T
@@ -382,6 +383,15 @@ class ScalarBufferOutput(nn.Module):
         return x * 2, self.state
 
 
+class ConsumedParameterOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lin = nn.Linear(2, 2)
+
+    def forward(self, x):
+        return self.lin(x), self.lin.weight
+
+
 _CONSUMED_CONSTANT = torch.tensor([5.0])
 
 
@@ -390,11 +400,21 @@ class ConsumedConstantOutput(nn.Module):
         return x + _CONSUMED_CONSTANT, _CONSUMED_CONSTANT
 
 
-def graph_output_names(tar_path) -> T.List[str]:
+def _graph_text(tar_path) -> str:
     with tarfile.open(tar_path, "r:*") as tf:
         f = tf.extractfile(tf.getmember("graph.nnef"))
         assert f is not None
-        graph = f.read().decode("utf-8")
+        return f.read().decode("utf-8")
+
+
+def graph_variable_labels(tar_path) -> T.List[str]:
+    return re.findall(
+        r"variable<\w+>\(label = '([^']+)'", _graph_text(tar_path)
+    )
+
+
+def graph_output_names(tar_path) -> T.List[str]:
+    graph = _graph_text(tar_path)
     header = next(
         line for line in graph.splitlines() if line.startswith("graph ")
     )
@@ -409,9 +429,10 @@ def graph_output_names(tar_path) -> T.List[str]:
         (InputTwice(), ["a", "b"]),
         (DistinctThenRepeated(), ["c", "a", "b"]),
         (InputAndTransformedInput(), ["same", "doubled"]),
-        (BufferOutput(), ["doubled", "state"]),
-        (ScalarBufferOutput(), ["doubled", "state"]),
+        (BufferOutput(), ["doubled", "kept"]),
+        (ScalarBufferOutput(), ["doubled", "kept"]),
         (ConsumedConstantOutput(), ["shifted", "constant"]),
+        (ConsumedParameterOutput(), ["projected", "weight"]),
     ],
     ids=[
         "same_tensor_twice",
@@ -421,6 +442,7 @@ def graph_output_names(tar_path) -> T.List[str]:
         "buffer_output",
         "one_element_buffer_output",
         "consumed_constant_output",
+        "consumed_parameter_output",
     ],
 )
 @pytest.mark.parametrize(
@@ -441,6 +463,12 @@ def test_export_keeps_every_output_name(model, output_names, inference_target):
             inference_target=inference_target,
         )
         assert graph_output_names(exported_path) == output_names
+        labels = graph_variable_labels(exported_path)
+        # Each parameter or buffer is defined once, under its own name.
+        assert len(labels) == len(set(labels))
+        names = [name for name, _ in model.named_buffers()]
+        names += [name for name, _ in model.named_parameters()]
+        assert set(names) <= set(labels)
 
 
 _SAMPLES = {

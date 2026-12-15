@@ -2,6 +2,7 @@
 
 import logging
 import os
+import string
 import typing as T
 
 import numpy as np
@@ -39,6 +40,7 @@ from torch_to_nnef.torch_graph.dynamic_axes import (
     compute_dynamic_axis_map,
     size_query_is_dynamic,
 )
+from torch_to_nnef.torch_graph.ir_data import cleanup_data_name
 from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
     VariableNamingScheme,
@@ -317,12 +319,7 @@ class TorchToNGraphExtractor:
                 inode.name = new_name
 
         self.g.outputs = [
-            get_or_add_tensor_variable_in_nnef(
-                self.g,
-                _,
-                name_to_tensor,
-                force_full_output_tensor_name=_.export_name,
-            )
+            self._output_tensor(_, name_to_tensor)
             for _ in self._torch_ir_graph.outputs
         ]
         for output in self.g.outputs:
@@ -404,6 +401,41 @@ class TorchToNGraphExtractor:
                     named_outputs.append(onode)
             self.g.outputs = named_outputs
         LOGGER.info("translated internal IR to NNEF Graph object sucessfully")
+
+    def _output_tensor(self, node, name_to_tensor) -> NTensor:
+        """NNEF tensor for one graph output, defining it if needed."""
+        if node.export_name in name_to_tensor:
+            return name_to_tensor[node.export_name]
+        shared = None
+        if hasattr(node.data, "nnef_name"):
+            data_name = cleanup_data_name(node.data.nnef_name)
+            if data_name[0] in string.digits:
+                data_name = f"_{data_name}"
+            shared = name_to_tensor.get(data_name)
+        if shared is None:
+            return get_or_add_tensor_variable_in_nnef(
+                self.g,
+                node,
+                name_to_tensor,
+                force_full_output_tensor_name=node.export_name,
+            )
+        # A parameter or buffer that ops already read: alias the existing
+        # variable instead of defining its data a second time.
+        alias = NTensor(
+            self.g,
+            name=node.export_name,
+            shape=shared.shape,
+            dtype=shared.dtype,
+        )
+        add_nnef_operation(
+            graph=self.g,
+            type="identity",
+            inputs=(shared,),
+            outputs=(alias,),
+            attribs={},
+        )
+        name_to_tensor[node.export_name] = alias
+        return alias
 
     def parse(self) -> NGraph:
         self.build_nnef_graph()
