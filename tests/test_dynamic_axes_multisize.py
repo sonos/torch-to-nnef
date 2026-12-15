@@ -398,6 +398,22 @@ def test_where_fed_by_arange_keeps_size_branch_uncast():
     assert "tract_core_cast" not in graph
 
 
+class WhereArangeLengthMask(nn.Module):
+    def forward(self, x):  # (S,), S dynamic
+        return torch.where(torch.arange(x.shape[0]) < x, x, x.shape[0] - 1)
+
+
+def test_where_arange_against_tensor_casts_size_branch():
+    """`arange` compared with a tensor is fine: the size branch is cast."""
+    graph = _assert_dynamic_correct(
+        WhereArangeLengthMask(),
+        lambda s: torch.arange(s) - s // 2,
+        {"input_0": {0: "S"}},
+        sizes=[6, 3, 11],
+    )
+    assert "tract_core_cast" in graph
+
+
 class PaddingAttention(nn.Module):
     """SDPA with a key-padding mask carrying a singleton query axis."""
 
