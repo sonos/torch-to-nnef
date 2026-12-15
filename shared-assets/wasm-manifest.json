@@ -139,6 +139,26 @@
       "path": "shared-assets/18d9736800e3c2bcb389c226a2ec48b7baaa0dcc50fc03546adea00d438fd853.wasm",
       "sha256": "18d9736800e3c2bcb389c226a2ec48b7baaa0dcc50fc03546adea00d438fd853",
       "size": 22707298
+    },
+    "v0.26/html/imageclass_wasm_bg.wasm": {
+      "path": "shared-assets/190af9c6c2a2608081581a99af768eee1755bba4ea2b15e2660cd7ea87a86938.wasm",
+      "sha256": "190af9c6c2a2608081581a99af768eee1755bba4ea2b15e2660cd7ea87a86938",
+      "size": 31410120
+    },
+    "v0.26/html/llm_wasm_bg.wasm": {
+      "path": "shared-assets/6002546d8e82adfb1289877f85dc25e421e61c28743a3b98b205987aaacaa1e7.wasm",
+      "sha256": "6002546d8e82adfb1289877f85dc25e421e61c28743a3b98b205987aaacaa1e7",
+      "size": 90730150
+    },
+    "v0.26/html/vad_wasm_bg.wasm": {
+      "path": "shared-assets/40b0f1b11d5da6029c90d596647a1405d9ba78ae7b97187ae289a9129678fbea.wasm",
+      "sha256": "40b0f1b11d5da6029c90d596647a1405d9ba78ae7b97187ae289a9129678fbea",
+      "size": 7620090
+    },
+    "v0.26/html/yolo_bg.wasm": {
+      "path": "shared-assets/18d9736800e3c2bcb389c226a2ec48b7baaa0dcc50fc03546adea00d438fd853.wasm",
+      "sha256": "18d9736800e3c2bcb389c226a2ec48b7baaa0dcc50fc03546adea00d438fd853",
+      "size": 22707298
     }
   },
   "site_prefix": "/torch-to-nnef/"

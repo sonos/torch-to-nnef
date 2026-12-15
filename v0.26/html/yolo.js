@@ -364,7 +364,7 @@ async function __wbg_init(module_or_path) {
     }
 
     if (typeof module_or_path === 'undefined') {
-        module_or_path = new URL('yolo_bg.wasm', import.meta.url);
+        module_or_path = new URL("/torch-to-nnef/shared-assets/18d9736800e3c2bcb389c226a2ec48b7baaa0dcc50fc03546adea00d438fd853.wasm", import.meta.url);
     }
     const imports = __wbg_get_imports();
 
