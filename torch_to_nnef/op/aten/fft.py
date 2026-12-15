@@ -1140,8 +1140,13 @@ def _istft_emit_ola_norm(
         # Tract pulse mode gives it the same stream delay and masks as the
         # numerator. A constant (`tile`, or `mul` by 0, which Tract folds)
         # gets its own zero-delay stream and misaligned masks instead.
-        # `x - x + 1` is non-finite only where `x` is, and those samples
-        # are already non-finite in the numerator.
+        # `x - x + 1` is non-finite only where `x` is: a non-finite frame
+        # already fills its whole span of the numerator with NaN or inf, so
+        # the output keeps the non-finite samples of the scalar-divisor
+        # graph (Tract's inverse FFT turns inf into NaN, unlike PyTorch).
+        # Tract does not fold `x - x`; if it ever does, the divisor falls
+        # back to its own stream and `test_istft_pulse_matches_batch`
+        # catches the misalignment.
         frame_probe = _emit(
             "slice",
             inputs=ola_in,
