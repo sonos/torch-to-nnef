@@ -612,11 +612,11 @@ def _runtime_bound(x):
 
 
 def _slice_scatter_default_start(x):
-    return torch.slice_scatter(x, torch.zeros(2, 2), 1, end=2)
+    return torch.slice_scatter(x, x[:, :2] * 0.0, 1, end=2)
 
 
 def _slice_scatter_default_end(x):
-    return torch.slice_scatter(x, torch.zeros(2, x.shape[1] - 2), 1, start=2)
+    return torch.slice_scatter(x, x[:, 2:] * 0.0, 1, start=2)
 
 
 def _negative_select_static_axis(x):
