@@ -294,7 +294,9 @@ def _view_rebuilder(graph, versions, new_root, fresh, insert):
     return rebuild
 
 
-def _rebuild_later_views(node, versions, order, written, fresh, rebuild):
+def _rebuild_later_views(
+    node, versions, order, written, fresh, rebuild, until=None
+):
     """Re-point later readers of views taken before the write `node`.
 
     Any slice/select view of the buffer taken before the write and not
@@ -302,10 +304,15 @@ def _rebuild_later_views(node, versions, order, written, fresh, rebuild):
     is the tracer's post-write alias of the destination view, and siblings
     such as `k = cache[0]` written after `v = cache[1]` is) must see the
     written data: its later readers get the view rebuilt on the updated
-    value.
+    value. With `until`, only readers placed before that position are
+    re-pointed.
     """
     for view in _views_before(versions, node, order, written=written):
         later = _later_uses(view.output(), node, order, fresh)
+        if until is not None:
+            later = [
+                u for u in later if u.user in order and order[u.user] < until
+            ]
         if later:
             rebuilt = rebuild(view)
             for later_use in later:
@@ -317,9 +324,19 @@ def _rewrite_direct_write(graph, node, versions, order) -> bool:
 
     The tracer already re-points later reads of the buffer itself at the
     write's output, but a view taken before the write (`a = b[:, :2];
-    b.mul_(2); return a`) still reads the old value. Returns whether
+    b.mul_(2); return a`) still reads the old value. Readers after the
+    next direct write are left to that write, so a view read once after
+    many writes is rebuilt once, not at each of them. Returns whether
     anything changed.
     """
+    next_writes = [
+        order[u.user]
+        for u in node.output().uses()
+        if u.offset == 0
+        and u.user in order
+        and order[u.user] > order[node]
+        and (u.user.kind() == ATEN_COPY_ or _writes_view_data(u.user))
+    ]
     fresh = set()
     anchor = node
 
@@ -329,7 +346,15 @@ def _rewrite_direct_write(graph, node, versions, order) -> bool:
         anchor = new_node
 
     rebuild = _view_rebuilder(graph, versions, node.output(), fresh, insert)
-    _rebuild_later_views(node, versions, order, None, fresh, rebuild)
+    _rebuild_later_views(
+        node,
+        versions,
+        order,
+        None,
+        fresh,
+        rebuild,
+        until=min(next_writes) if next_writes else None,
+    )
     return bool(fresh)
 
 

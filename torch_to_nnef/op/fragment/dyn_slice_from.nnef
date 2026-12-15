@@ -1,0 +1,22 @@
+# same as dyn_slice_begin for a begin known to be within the axis (the
+# caller guarantees 0 <= begin <= size): no clipping, so the extent is
+# exactly `size - begin`
+extension tract_registry tract_core;
+
+fragment dyn_slice_from(
+    input: tensor<scalar>,
+    axis: tensor<scalar>,
+    begin: tensor<scalar>
+) -> ( output: tensor<scalar> )
+{
+    input_shape = tract_core_shape_of(input);
+    input_dim = slice(input_shape, axes=[0], begin=[axis], end=[axis + 1], stride=[1]);
+    input_axis_size = squeeze(input_dim, axes=[0]);
+    output = slice(
+        input,
+        axes = [axis],
+        begin = [begin],
+        end = [input_axis_size],
+        stride = [1]
+    );
+}

@@ -19,6 +19,7 @@ from torch_to_nnef.op.aten.order_statistics import (
 )
 from torch_to_nnef.op.aten.quantile import emit_quantile
 from torch_to_nnef.op.aten.scatter_reduce import emit_scatter_reduce
+from torch_to_nnef.op.aten.scatter_slabs import emit_head_before_negative
 from torch_to_nnef.op.aten.select_cast import (
     compares_range_to_literal,
     should_cast_for_select,
@@ -34,7 +35,6 @@ from torch_to_nnef.op.helper import (
     resolve_attr_axis_size,
 )
 from torch_to_nnef.tensor import OpaqueTensorRef
-from torch_to_nnef.torch_graph.dynamic_axes import size_query_is_dynamic
 from torch_to_nnef.torch_graph.ir_data import PythonConstant, TensorVariable
 
 LOGGER = logging.getLogger(__name__)
@@ -229,6 +229,10 @@ def slice_(
             # slice start; retain the general path for strided slices.
             if upper is not None and upper < 0 and stride_node.data == 1:
                 fragment_name = "dyn_slice_begin_negative"
+        elif isinstance(begin, int) and begin == 0:
+            fragment_name = "dyn_slice_end"
+            del attrs["begin"]
+            attrs["end"] = end
         else:
             fragment_name = "dyn_slice"
             attrs["end"] = end
@@ -467,6 +471,8 @@ def select(node, op_helper, inference_target, **kwargs):
     index = index_node.data
     if isinstance(index, torch.Tensor):
         index = index.tolist()
+    if not isinstance(index, int):
+        raise T2NErrorNotImplemented("select with an index computed at runtime")
     axis = pick_axis(input_node, axis_node.data)
     fragments = []
     if (
@@ -1463,42 +1469,6 @@ def index_reduce(node, op_helper, inference_target, **kwargs):
     return emit_scatter_reduce(node, op_helper, index_vector=True)
 
 
-def _emit_head_before_negative(
-    op_helper, node, inp_ref, dim, end, suffix, dyn_map
-):
-    """Emit `input[..., :end]` along `dim` for a literal `end < 0`.
-
-    The bound counts from the runtime size of the axis. From Tract 0.23 a
-    literal negative end does: a computed one could fold to 0 on a static
-    axis, which Tract reads as "to the end". Older Tract only resolves a
-    computed bound against a symbolic size, so there a head that is empty
-    on a static axis is left out (`None`). Returns the slab and the
-    fragments used.
-    """
-    if op_helper.inference_target.version >= "0.23.0":
-        head = op_helper.add_single_output_op_from_nnef_tensors(
-            node,
-            "slice",
-            inputs=inp_ref,
-            attrs={"axes": [dim], "begin": [0], "end": [end]},
-            output_tensor_name_suffix=suffix,
-        )
-        return head, []
-    input_node = node.inputs[0]
-    if input_node.shape[dim] + end <= 0 and not size_query_is_dynamic(
-        dyn_map, input_node, dim
-    ):
-        return None, []
-    head = op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "dyn_slice",
-        inputs=inp_ref,
-        attrs={"axis": dim, "begin": 0, "end": end, "stride": 1},
-        output_tensor_name_suffix=suffix,
-    )
-    return head, ["dyn_slice", "within_bound_index"]
-
-
 @OP_REGISTRY.register()
 def select_scatter(
     node, op_helper, inference_target, torch_graph=None, **kwargs
@@ -1550,7 +1520,7 @@ def select_scatter(
     parts = []
     if index < 0:
         # Dynamic axes: left slab [0, runtime size + index).
-        head, head_fragments = _emit_head_before_negative(
+        head, head_fragments = emit_head_before_negative(
             op_helper, node, inp_ref, dim, index, "_ss_left", dyn_map
         )
         if head is not None:
@@ -1568,19 +1538,24 @@ def select_scatter(
         )
     parts.append(src_unsq)
     if dyn_axes and index != -1:
-        # Always emit the tail: empty when the runtime size is
-        # index + 1, the symbolic remainder otherwise. A negative
-        # `index + 1` counts from the runtime end; index -1 has no tail.
+        # Always emit the tail, empty when the runtime size is index + 1.
+        # A valid index is within the axis, so a non-negative `index + 1`
+        # needs no clipping (a clipped begin keeps a `min` Tract cannot
+        # cancel against the head); a negative one counts from the end.
+        tail = "dyn_slice_from" if index >= 0 else "dyn_slice_begin"
+        attrs = {"axis": dim, "begin": index + 1}
+        if index < 0:
+            attrs["stride"] = 1
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
                 node,
-                "dyn_slice_begin",
+                tail,
                 inputs=inp_ref,
-                attrs={"axis": dim, "begin": index + 1, "stride": 1},
+                attrs=attrs,
                 output_tensor_name_suffix="_ss_right",
             )
         )
-        fragments += ["dyn_slice_begin", "within_bound_index"]
+        fragments += [tail, "within_bound_index"]
     elif not dyn_axes and index + 1 < dim_size:
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
@@ -1670,10 +1645,13 @@ def slice_scatter(
         # carry a placeholder extent of 1): bounds stay as written, negative
         # ones count from the runtime end, all clip as Python does.
         start, end = (
-            n.data if n.data is not None else nnef.Identifier(n.export_name)
+            n.data
+            if n.data is not None or isinstance(n, PythonConstant)
+            else nnef.Identifier(n.export_name)
             for n in (start_node, end_node)
         )
-        open_end = end_node.data == int64_max
+        start = 0 if start is None else start
+        open_end = end is None or end == int64_max
     else:
         start = start_node.data if start_node.data is not None else 0
         # None / INT64_MAX end means "to the end of the axis".
@@ -1687,19 +1665,20 @@ def slice_scatter(
     src_ref = op_helper.get_or_add_tensor_variable_in_nnef(src_node)
 
     parts = []
-    if isinstance(start, nnef.Identifier):
+    if isinstance(start, nnef.Identifier) or (dyn_axes and start > 0):
+        # clipped like the view it rejoins, so their extents cancel
         parts.append(
             op_helper.add_single_output_op_from_nnef_tensors(
                 node,
-                "dyn_slice",
+                "dyn_slice_end",
                 inputs=inp_ref,
-                attrs={"axis": dim, "begin": 0, "end": start, "stride": 1},
+                attrs={"axis": dim, "end": start, "stride": 1},
                 output_tensor_name_suffix="_sls_left",
             )
         )
-        fragments += ["dyn_slice", "within_bound_index"]
+        fragments += ["dyn_slice_end", "within_bound_index"]
     elif start < 0:
-        head, head_fragments = _emit_head_before_negative(
+        head, head_fragments = emit_head_before_negative(
             op_helper, node, inp_ref, dim, start, "_sls_left", dyn_map
         )
         if head is not None:

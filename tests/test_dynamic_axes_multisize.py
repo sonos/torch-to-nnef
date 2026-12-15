@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef import export_model_to_nnef
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.inference_target.tract import TractCheckTolerance, build_io
 
@@ -610,6 +611,14 @@ def _runtime_bound(x):
     return buf + x.sum()
 
 
+def _slice_scatter_default_start(x):
+    return torch.slice_scatter(x, torch.zeros(2, 2), 1, end=2)
+
+
+def _slice_scatter_default_end(x):
+    return torch.slice_scatter(x, torch.zeros(2, x.shape[1] - 2), 1, start=2)
+
+
 def _negative_select_static_axis(x):
     buf = torch.cat([x, x * 2.0], 0)  # (4, S): axis 0 stays static
     buf[2, :].fill_(7.0)
@@ -630,6 +639,8 @@ def _negative_select_static_axis(x):
         _new_empty_fill,
         _runtime_bound,
         _negative_select_static_axis,
+        _slice_scatter_default_start,
+        _slice_scatter_default_end,
     ],
     ids=[
         "factory_head_fill",
@@ -641,6 +652,8 @@ def _negative_select_static_axis(x):
         "new_empty_fill",
         "runtime_bound",
         "negative_select_static_axis",
+        "slice_scatter_default_start",
+        "slice_scatter_default_end",
     ],
 )
 def test_write_through_view_on_dynamic_axis(write):
@@ -651,6 +664,57 @@ def test_write_through_view_on_dynamic_axis(write):
         {"input_0": {1: "S"}},
         sizes=[4, 3, 7],
     )
+
+
+def _rows_written_in_turn(x):
+    buf = torch.stack([x, x * 2.0])
+    head, tail = buf[0], buf[1]
+    tail[:, 0] = 1.0
+    head[:, 1] = 2.0
+    return head, tail, buf
+
+
+def _view_of_row_after_row_write(x):
+    buf = x * 1.0
+    row = buf[1]
+    rest = row[2:]
+    buf[1, :2] = 0.0
+    rest.add_(1.0)
+    return buf, row
+
+
+@pytest.mark.parametrize(
+    "write",
+    [_rows_written_in_turn, _view_of_row_after_row_write],
+    ids=["rows_written_in_turn", "view_of_row_after_row_write"],
+)
+def test_scatter_extents_add_up_on_dynamic_axis(write):
+    """Scatter slabs rejoin a dynamic axis with extents Tract can add up."""
+    if TRACT_INFERENCES_TO_TESTS_APPROX[0].version < "0.23.0":
+        pytest.skip("Tract < 0.23 cannot simplify the clipped extents")
+    _assert_dynamic_correct(
+        WriteThroughViewOnDynamicAxis(write),
+        lambda s: torch.randn(2, s),
+        {"input_0": {1: "S"}},
+        sizes=[4, 3, 7],
+    )
+
+
+def test_select_write_at_runtime_index_is_rejected():
+    """A select write at a size-derived index fails loudly."""
+
+    def write(x):
+        buf = x * 1.0
+        buf[:, x.shape[1] - 1] = 3.0
+        return buf
+
+    with pytest.raises(T2NErrorNotImplemented, match="computed at runtime"):
+        _assert_dynamic_correct(
+            WriteThroughViewOnDynamicAxis(write),
+            lambda s: torch.randn(2, s),
+            {"input_0": {1: "S"}},
+            sizes=[4],
+        )
 
 
 class FactoryConsumer(nn.Module):

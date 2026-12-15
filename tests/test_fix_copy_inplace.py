@@ -208,6 +208,19 @@ class DirectWriteAfterView(torch.nn.Module):
         return head * 1.0, buf + 0.0
 
 
+class ViewReadBetweenDirectWrites(torch.nn.Module):
+    """A view read between direct writes sees each of them in turn."""
+
+    def forward(self, x):
+        buf = x * 1.0
+        views = [buf[:, i % 4] for i in range(3)]
+        buf.mul_(-2.0)
+        mid = views[0] * 1.0
+        buf.add_(1.0)
+        buf.add_(1.0)
+        return mid, torch.stack(views), buf + 0.0
+
+
 class DisjointWritesThenOverlap(torch.nn.Module):
     """Disjoint views written in turn, then a write through an old view.
 
@@ -230,9 +243,15 @@ class DisjointWritesThenOverlap(torch.nn.Module):
     [
         SiblingReadAfterWrite(),
         DirectWriteAfterView(),
+        ViewReadBetweenDirectWrites(),
         DisjointWritesThenOverlap(),
     ],
-    ids=["sibling_read", "direct_write", "disjoint_then_old_view"],
+    ids=[
+        "sibling_read",
+        "direct_write",
+        "read_between_direct_writes",
+        "disjoint_then_old_view",
+    ],
 )
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_views_see_earlier_writes_to_their_buffer(inference_target, model):
