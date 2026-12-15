@@ -260,3 +260,28 @@ def test_arange_keeps_requested_dtype(dtype):
         {"input_0": {0: "S"}},
         sizes=[12, 20, 5],
     )
+
+
+class _LayerNormOneSidedInput(nn.Module):
+    """LayerNorm over a dynamic axis with one affine side fed as input."""
+
+    def __init__(self, side: str):
+        super().__init__()
+        self.side = side
+
+    def forward(self, x, param):
+        size = x.shape[-1]
+        if self.side == "weight":
+            return torch.layer_norm(x, (size,), param, None, 1e-5, True)
+        return torch.layer_norm(x, (size,), None, param, 1e-5, True)
+
+
+@pytest.mark.parametrize("side", ["weight", "bias"])
+def test_layer_norm_one_sided_input_on_dynamic_axis(side):
+    """The synthesized identity must broadcast over the dynamic axis."""
+    _assert_dynamic_correct(
+        _LayerNormOneSidedInput(side),
+        lambda s: (torch.randn(2, s), torch.randn(s) + 2),
+        {"input_0": {1: "N"}, "input_1": {0: "N"}},
+        [4, 7],
+    )

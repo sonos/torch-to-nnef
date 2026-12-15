@@ -1,6 +1,7 @@
 """E2E Test of the export function."""
 
 import logging as log
+import re
 import tarfile
 import tempfile
 import typing as T
@@ -14,7 +15,11 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from tests.utils import INFERENCE_TARGETS_TO_TESTS, skipif_unsupported_qtensor
+from tests.utils import (
+    INFERENCE_TARGETS_TO_TESTS,
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    skipif_unsupported_qtensor,
+)
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorTestFailed,
@@ -336,6 +341,181 @@ def test_without_names():
             log_level=log.INFO,
             inference_target=INFERENCE_TARGETS_TO_TESTS[0],
         )
+
+
+class SameTensorTwice(nn.Module):
+    def forward(self, x):
+        b = x * 2
+        return b, b
+
+
+class InputTwice(nn.Module):
+    def forward(self, x):
+        return x, x
+
+
+class DistinctThenRepeated(nn.Module):
+    def forward(self, x):
+        b = x * 2
+        return x + 1, b, b
+
+
+class InputAndTransformedInput(nn.Module):
+    def forward(self, x):
+        return x, x * 2
+
+
+class BufferOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.arange(2.0).reshape(1, 2))
+
+    def forward(self, x):
+        return x * 2, self.state
+
+
+class ScalarBufferOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.tensor([3.0]))
+
+    def forward(self, x):
+        return x * 2, self.state
+
+
+class ConsumedParameterOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lin = nn.Linear(2, 2)
+
+    def forward(self, x):
+        return self.lin(x), self.lin.weight
+
+
+class OneElementBiasOutput(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lin = nn.Linear(2, 1)
+
+    def forward(self, x):
+        return self.lin(x), self.lin.bias
+
+
+class BufferNamedLikeOutput(nn.Module):
+    """Buffer `d` returned under another name, next to an output `d`."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("d", torch.rand(3))
+
+    def forward(self, x):
+        return x * 2, self.d
+
+
+class SwappedBufferNames(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("a", torch.rand(1, 2))
+        self.register_buffer("b", torch.rand(1, 2))
+
+    def forward(self, x):
+        return x * 2, self.a, self.b
+
+
+class BufferNamedLikeActivation(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("v0", torch.rand(1, 2))
+
+    def forward(self, x):
+        return x * 2, self.v0
+
+
+_CONSUMED_CONSTANT = torch.tensor([5.0])
+
+
+class ConsumedConstantOutput(nn.Module):
+    def forward(self, x):
+        return x + _CONSUMED_CONSTANT, _CONSUMED_CONSTANT
+
+
+def _graph_text(tar_path) -> str:
+    with tarfile.open(tar_path, "r:*") as tf:
+        f = tf.extractfile(tf.getmember("graph.nnef"))
+        assert f is not None
+        return f.read().decode("utf-8")
+
+
+def graph_variable_labels(tar_path) -> T.List[str]:
+    return re.findall(
+        r"variable<\w+>\(label = '([^']+)'", _graph_text(tar_path)
+    )
+
+
+def graph_output_names(tar_path) -> T.List[str]:
+    graph = _graph_text(tar_path)
+    header = next(
+        line for line in graph.splitlines() if line.startswith("graph ")
+    )
+    outputs = header.split("->")[1].strip().strip("( );")
+    return [name.strip() for name in outputs.split(",")]
+
+
+@pytest.mark.parametrize(
+    "model,output_names",
+    [
+        (SameTensorTwice(), ["a", "b"]),
+        (InputTwice(), ["a", "b"]),
+        (DistinctThenRepeated(), ["c", "a", "b"]),
+        (InputAndTransformedInput(), ["same", "doubled"]),
+        (BufferOutput(), ["doubled", "kept"]),
+        (ScalarBufferOutput(), ["doubled", "kept"]),
+        (ConsumedConstantOutput(), ["shifted", "constant"]),
+        (ConsumedParameterOutput(), ["projected", "weight"]),
+        (OneElementBiasOutput(), ["projected", "bias"]),
+        (BufferNamedLikeOutput(), ["d", "s"]),
+        (SwappedBufferNames(), ["d", "b", "a"]),
+        (BufferNamedLikeActivation(), ["d", "s"]),
+    ],
+    ids=[
+        "same_tensor_twice",
+        "input_twice",
+        "distinct_then_repeated",
+        "input_and_transformed",
+        "buffer_output",
+        "one_element_buffer_output",
+        "consumed_constant_output",
+        "consumed_parameter_output",
+        "one_element_consumed_bias_output",
+        "buffer_named_like_output",
+        "swapped_buffer_names",
+        "buffer_named_like_activation",
+    ],
+)
+@pytest.mark.parametrize(
+    "inference_target",
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    ids=lambda target: f"tract_{target.version}",
+)
+def test_export_keeps_every_output_name(model, output_names, inference_target):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        export_path = Path(tmpdir) / "model.nnef.tgz"
+        exported_path = export_model_to_nnef(
+            model=model.eval(),
+            args=(torch.rand(1, 2),),
+            file_path_export=export_path,
+            input_names=["x"],
+            output_names=output_names,
+            log_level=log.INFO,
+            inference_target=inference_target,
+        )
+        assert graph_output_names(exported_path) == output_names
+        labels = graph_variable_labels(exported_path)
+        # Each parameter or buffer is defined once, under its own name.
+        assert len(labels) == len(set(labels))
+        names = [name for name, _ in model.named_buffers()]
+        names += [name for name, _ in model.named_parameters()]
+        assert set(names) <= set(labels)
 
 
 _SAMPLES = {
