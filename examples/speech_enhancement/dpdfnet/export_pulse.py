@@ -36,8 +36,9 @@ Limitations:
   needs tract >= 0.23.1 (``Fft`` axes mapping, Scan/broadcast
   pulsification).
   Validated bit-exact (pulsed == batched, modulo a fixed algorithmic
-  delay and the partial overlap-add tail); the baseline only matches at
-  ``--pulse`` 320 and above.
+  delay and the partial overlap-add tail: up to ``n_fft - hop`` samples
+  for the DPRNN variants, about 470 for the baseline); the baseline only
+  matches at ``--pulse`` 320 and above.
 
 ``ErbNorm`` / ``SpecNorm`` keep their per-frame EMA: their forwards
 are routed through ``t2n_extra::exp_{mean,unit}_norm`` (lowered to

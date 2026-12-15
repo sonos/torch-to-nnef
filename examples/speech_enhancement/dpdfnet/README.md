@@ -209,8 +209,9 @@ faithfully.
   near-zero window^2 edge. DPRNN variants also drop the `conv_lookahead`
   shift (pure causal). The pulsed graph is validated
   **bit-exact against its own batched run** (modulo a fixed algorithmic
-  delay, apart from the last `n_fft - hop` samples whose overlap-add is
-  still partial; baseline only at `--pulse` 320 and above), i.e.
+  delay, apart from the last samples whose overlap-add is still partial:
+  up to `n_fft - hop` (160) for the DPRNN variants, about 470 for the
+  baseline, which only matches at `--pulse` 320 and above), i.e.
   pulsification is faithful; it is not bit-identical to the
   per-frame `export.py` artifact. The last output samples of a batched
   run also divide by that near-zero edge and spike (up to a few hundred
