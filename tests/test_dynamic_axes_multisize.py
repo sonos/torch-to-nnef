@@ -352,20 +352,33 @@ class PaddingAttention(nn.Module):
     not hasattr(torch.nn.functional, "scaled_dot_product_attention"),
     reason="SDPA requires PyTorch >= 2.0",
 )
-def test_attention_mask_query_broadcast_dynamic_sequence():
+@pytest.mark.parametrize(
+    "mask_query,mask_axes,sizes",
+    [
+        # Key-padding mask: singleton query axis tiled by the query length.
+        (lambda t: 1, {3: "T"}, [5, 2, 9]),
+        # Full mask traced at length 1: its query axis is dynamic, so the
+        # tile factor is `query / mask_query`, not the query length alone.
+        (lambda t: t, {2: "T", 3: "T"}, [1, 5, 3]),
+    ],
+    ids=["key_padding", "full_mask_traced_at_1"],
+)
+def test_attention_mask_query_broadcast_dynamic_sequence(
+    mask_query, mask_axes, sizes
+):
     _assert_dynamic_correct(
         PaddingAttention(),
         lambda t: (
             *(torch.randn(2, 2, t, 4) for _ in range(3)),
-            torch.randn(2, 2, 1, t),
+            torch.randn(2, 2, mask_query(t), t),
         ),
         {
             "input_0": {2: "T"},
             "input_1": {2: "T"},
             "input_2": {2: "T"},
-            "input_3": {3: "T"},
+            "input_3": mask_axes,
         },
-        sizes=[5, 2, 9],
+        sizes=sizes,
     )
 
 
