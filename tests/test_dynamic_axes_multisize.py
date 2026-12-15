@@ -408,7 +408,7 @@ def test_like_factories_on_dynamic_axis(stride):
         sizes=[8, 1 if stride == 1 else 3, 17],
     )
     # `full_like(x)` only queries the dynamic time extent of `x`; its
-    # static batch and channel extents fold into the expanded constant.
+    # static batch and channel extents become literal tile repeats.
     assert "input_0_shape_2 = slice(" in graph
     assert "input_0_shape_0 = slice(" not in graph
     assert "input_0_shape_1 = slice(" not in graph
