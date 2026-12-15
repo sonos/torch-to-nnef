@@ -279,12 +279,13 @@ class BoundaryAdapter(torch.nn.Module):
         # namedtuples take one argument per field; other subclasses such as
         # `torch.return_types.*` take one sequence. Keep the rebuilt object
         # only if it holds exactly `items`: a `__new__(cls, *args)`
-        # constructor would wrap the list instead. Any constructor failure
-        # falls back to a plain tuple or list.
+        # constructor would wrap the list instead. A constructor that rejects
+        # its arguments (wrong signature, failed validation) falls back to a
+        # plain tuple or list; any other error is a real bug and propagates.
         args = items if hasattr(value, "_fields") else [items]
         try:
             rebuilt = type(value)(*args)
-        except Exception:  # pylint: disable=broad-exception-caught
+        except (TypeError, ValueError):
             rebuilt = None
         if (
             rebuilt is not None

@@ -661,6 +661,44 @@ def test_output_collapse_keeps_nested_structures(kind):
     torch.testing.assert_close(nested[1], value)
 
 
+class _BrokenList(list):
+    """A list subclass whose constructor fails for an unrelated reason."""
+
+    frozen = False
+
+    def __init__(self, *args):
+        if type(self).frozen:
+            raise RuntimeError("broken constructor")
+        super().__init__(*args)
+
+
+def test_output_collapse_surfaces_unexpected_constructor_errors():
+    """Only argument rejections fall back; other errors are real bugs."""
+
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "s"]
+
+        def forward(self, x):
+            _BrokenList.frozen = False
+            states = _BrokenList([x.unsqueeze(1), x])
+            _BrokenList.frozen = True
+            return x, states
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"s_0": [1]},
+    )
+    with pytest.raises(RuntimeError, match="broken constructor"):
+        adapter(value)
+
+
 def test_output_collapse_rebuilds_nested_special_containers():
     class Decoder(torch.nn.Module):
         input_names = ["x"]
