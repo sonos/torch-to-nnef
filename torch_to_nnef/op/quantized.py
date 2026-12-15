@@ -483,6 +483,73 @@ def add_relu(inference_target, **kwargs):
     return []
 
 
+def _emit_float_op(g, name, op_type, inputs, shape, factor=None):
+    """Emit one f32 op, with an optional scalar constant operand."""
+    value = NTensor(g, name=name, shape=shape, dtype=np.float32)
+    if factor is not None:
+        inputs = (
+            *inputs,
+            NTensor(g, data=np.asarray(np.float32(factor)), dtype=np.float32),
+        )
+    NOperation(graph=g, type=op_type, inputs=tuple(inputs), outputs=value)
+    return value
+
+
+def _integer_product_requantized(
+    g, out_name, float_inputs, sources, shape, out_scale
+):
+    """PyTorch's unequal-qparams `quantized::mul` recipe, in f32.
+
+    PyTorch multiplies the zero-point-centred integer codes, scales the
+    product by `s1 * s2 / s_out` and rounds. Recover each centred code from
+    its dequantized value (exact: codes are small integers), multiply them
+    exactly in f32, then round and put the result back on the output grid
+    so the final quantizing cast only encodes it.
+    """
+    codes = []
+    for index, (value, source) in enumerate(
+        zip(float_inputs, sources, strict=True)
+    ):
+        scaled = _emit_float_op(
+            g,
+            f"{out_name}_operand_{index}_scaled",
+            "mul",
+            (value,),
+            value.shape,
+            factor=np.float32(1.0) / np.float32(source.quant["scale"]),
+        )
+        codes.append(
+            _emit_float_op(
+                g,
+                f"{out_name}_operand_{index}_code",
+                "tract_core_round_even",
+                (scaled,),
+                value.shape,
+            )
+        )
+    product = _emit_float_op(
+        g, f"{out_name}_code_product", "mul", tuple(codes), shape
+    )
+    multiplier = (
+        float(sources[0].quant["scale"])
+        * float(sources[1].quant["scale"])
+        / float(out_scale)
+    )
+    rescaled = _emit_float_op(
+        g, f"{out_name}_code_rescaled", "mul", (product,), shape, multiplier
+    )
+    rounded = _emit_float_op(
+        g,
+        f"{out_name}_code_rounded",
+        "tract_core_round_even",
+        (rescaled,),
+        shape,
+    )
+    return _emit_float_op(
+        g, f"{out_name}_float", "mul", (rounded,), shape, out_scale
+    )
+
+
 def math_op_binary(
     op_type: str,
     g,
@@ -536,6 +603,22 @@ def math_op_binary(
                 attribs={"to": "f32"},
             )
             float_inputs.append(value)
+        if op_type == "mul" and post_op is None:
+            result = _integer_product_requantized(
+                g,
+                out_node.export_name,
+                float_inputs,
+                (x1_tensor, x2_tensor),
+                out_nnef_tensor_ref.shape,
+                np.float32(node.inputs[2].data),
+            )
+            NOperation(
+                graph=g,
+                type="tract_core_cast",
+                inputs=(result,),
+                outputs=out_nnef_tensor_ref,
+            )
+            return
         result = NTensor(
             g,
             name=f"{out_node.export_name}_float",

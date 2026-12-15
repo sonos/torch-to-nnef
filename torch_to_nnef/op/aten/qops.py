@@ -48,9 +48,11 @@ def quantize_per_tensor(g, node, name_to_tensor, inference_target, **kwargs):
     # Tract quantizing cast rounds `x / scale + zero_point` in f32: exact
     # ties land one code off when zero_point is odd, and the f32 addition
     # also drops the low bits of `x / scale`, so values one ulp from a tie
-    # can land off with any nonzero zero_point. Snap to PyTorch's grid
-    # first; the final cast only encodes an already-rounded value and
-    # applies saturation.
+    # can land off with any nonzero zero_point. sonos/tract#3860 (tract
+    # 0.23.12) rounds before adding the zero point, but still divides by
+    # the scale where PyTorch multiplies by its inverse, so exact ties keep
+    # differing on every version. Snap to PyTorch's grid first; the final
+    # cast only encodes an already-rounded value and applies saturation.
     scale = np.float32(scale_node.data)
     inverse_scale = np.float32(1.0) / scale
     for suffix, operation, factor in (

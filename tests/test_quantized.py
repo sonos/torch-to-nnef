@@ -623,6 +623,39 @@ def test_quantize_unequal_scale_arithmetic(inference_target, operation):
     _check_cases(model, cases, inference_target)
 
 
+class UnequalScaleMul(nn.Module):
+    def __init__(self, left, right, out):
+        super().__init__()
+        self.left = nnq.Quantize(*left, torch.quint8)
+        self.right = nnq.Quantize(*right, torch.quint8)
+        self.arithmetic = nnq.QFunctional()
+        self.arithmetic.scale, self.arithmetic.zero_point = out
+        self.dequant = nnq.DeQuantize()
+
+    def forward(self, left, right):
+        value = self.arithmetic.mul(self.left(left), self.right(right))
+        return self.dequant(value)
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize(
+    "left,right,out",
+    [
+        ((0.1, 3), (0.07, 250), (0.13, 77)),
+        ((0.02, 128), (0.03, 100), (0.05, 128)),
+        ((0.11, 7), (0.09, 120), (0.3, 64)),
+    ],
+)
+def test_quantize_unequal_scale_mul_matches_integer_product(
+    inference_target, left, right, out
+):
+    """Mixed-scale `mul` follows PyTorch's integer-product rounding."""
+    model = UnequalScaleMul(left, right, out).eval()
+    torch.manual_seed(0)
+    case = (torch.randn(1, 4096) * 5, torch.randn(1, 4096) * 5)
+    _check_cases(model, [case], _exact(inference_target))
+
+
 class ResidualMLP(nn.Module):
     def __init__(self):
         super().__init__()
