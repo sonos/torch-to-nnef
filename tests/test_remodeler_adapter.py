@@ -649,10 +649,10 @@ def test_output_collapse_keeps_nested_structures(kind):
         return
     expected_type = {
         "namedtuple": _NamedOut,
-        "tuple_subclass": _TupleSub,
+        "tuple_subclass": tuple,
         "vararg_tuple": tuple,
-        "custom_new_namedtuple": tuple,
-        "list_subclass": _ListSub,
+        "custom_new_namedtuple": _CustomNewNamed,
+        "list_subclass": list,
         "raising_list": list,
     }[kind]
     assert type(nested) is expected_type
@@ -661,28 +661,60 @@ def test_output_collapse_keeps_nested_structures(kind):
     torch.testing.assert_close(nested[1], value)
 
 
-class _BrokenList(list):
-    """A list subclass whose constructor fails for an unrelated reason."""
+class _ConstructorError(Exception):
+    pass
 
-    frozen = False
 
-    def __init__(self, *args):
+def _rejecting_init(error):
+    def init(self, *args):
         if type(self).frozen:
-            raise RuntimeError("broken constructor")
-        super().__init__(*args)
+            raise error
+        super(type(self), self).__init__(*args)
+
+    return init
 
 
-def test_output_collapse_surfaces_unexpected_constructor_errors():
-    """Only argument rejections fall back; other errors are real bugs."""
+def _rejecting_new(error):
+    def new(cls, *args):
+        if cls.frozen:
+            raise error
+        return super(cls, cls).__new__(cls, *args)
+
+    return new
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AssertionError("bad length"),
+        IndexError("tuple index out of range"),
+        AttributeError("no attribute 'foo'"),
+        RuntimeError("broken constructor"),
+        KeyError("missing"),
+        _ConstructorError("library specific"),
+        TypeError("bad signature"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+@pytest.mark.parametrize("base", [list, tuple])
+def test_output_collapse_never_calls_unknown_constructors(base, error):
+    """Unknown subclasses become plain containers, whatever they raise."""
+    hook = "__init__" if base is list else "__new__"
+    factory = _rejecting_init if base is list else _rejecting_new
+    container = type(
+        "Rejecting", (base,), {"frozen": False, hook: factory(error)}
+    )
+    if base is tuple:
+        container.__new__ = staticmethod(container.__new__)
 
     class Decoder(torch.nn.Module):
         input_names = ["x"]
         output_names = ["o", "s"]
 
         def forward(self, x):
-            _BrokenList.frozen = False
-            states = _BrokenList([x.unsqueeze(1), x])
-            _BrokenList.frozen = True
+            container.frozen = False
+            states = container([x.unsqueeze(1), x])
+            container.frozen = True
             return x, states
 
     value = torch.randn(2, 4)
@@ -695,8 +727,10 @@ def test_output_collapse_surfaces_unexpected_constructor_errors():
         outputs_keep=[],
         output_collapse_dims={"s_0": [1]},
     )
-    with pytest.raises(RuntimeError, match="broken constructor"):
-        adapter(value)
+    _, states = adapter(value)
+    assert type(states) is base
+    torch.testing.assert_close(states[0], value)
+    torch.testing.assert_close(states[1], value)
 
 
 def test_output_collapse_rebuilds_nested_special_containers():
