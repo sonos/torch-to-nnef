@@ -1307,52 +1307,29 @@ You should observe that operators are correctly understood as Quantized with QU8
 
 ### Rounding of quantized add and mul
 
-Quantized elementwise `add` (from `FloatFunctional`, `QFunctional` or
-`torch.ops.quantized.add`) can differ from PyTorch by **one output code** on
-some elements. The exported graph is not wrong: PyTorch rounds differently
-depending on the quantized engine and on the inputs. This section covers
-`quint8` activations, the only quantized activation type the exporter
-supports for these operators.
+For `quint8` activations, the exported graph follows PyTorch's generic CPU
+kernel:
 
-- tract computes `add` by dequantizing both inputs to f32, adding them,
-  multiplying by `1 / output_scale` and rounding **half to even**. It computes
-  `mul` from the integer product `(a - za) * (b - zb)`, scaled by
-  `sa * sb / so`, also rounded half to even.
-- PyTorch's generic CPU kernel follows the same float recipe as tract for
-  `add`. On x86 builds it serves every engine other than QNNPACK (such as
-  `fbgemm` or `x86`), and also QNNPACK when the inputs are broadcast.
-  PyTorch's `quint8` `mul` uses the integer product recipe on every engine,
-  so `mul` matches.
-- On Linux aarch64 builds with the Arm Compute Library (official wheels
-  since PyTorch 2.7), a same-shape `add` runs ACL's kernel on every engine
-  instead. Its tie rounding has not been checked against tract.
-- When the two inputs of `add` have different scales or zero points, and
-  for `add_relu`, the exporter dequantizes both inputs, computes in f32,
-  multiplies by `1 / s_out`, rounds half to even and only then casts, as
-  for `quantize_per_tensor`. Tract's quantizing cast divides by the scale
-  and, up to tract 0.23.11, rounds after adding the zero point, which would
-  put exact ties one code off; snapping first keeps the result on PyTorch's
-  generic-kernel codes whatever the zero point, also with
-  [sonos/tract#3860](https://github.com/sonos/tract/pull/3860), which still
-  divides. `mul` instead follows PyTorch's integer recipe: it
-  multiplies the zero-point-centred input codes, rescales by
-  `s1 * s2 / s_out` and rounds before the cast, so it matches PyTorch's
-  `quantized::mul` exactly.
-- With `torch.backends.quantized.engine = "qnnpack"`, a `quint8` `add` whose
-  inputs have the same shape runs QNNPACK's fixed-point kernel instead: each
-  input is scaled by an integer multiplier, then a right shift rounds **half
-  away from zero**.
+- `add` (and `add_relu`, or inputs with different scales or zero points) is
+  computed in f32 and rounded **half to even** onto the output grid.
+- `mul` multiplies the zero-point-centred integer codes, rescales by
+  `s1 * s2 / s_out` and rounds half to even: it matches `quantized::mul`
+  exactly on every engine.
 
-The two rules disagree on exact ties, and occasionally on values very close
-to a tie, where QNNPACK's fixed-point multipliers are not exact. In every
-case we measured, the difference is at most one code. Ties are frequent when
-the scale ratios are simple. For example, with both inputs at scale `0.05`
-and the output at scale `0.1`, every odd sum of input codes is a tie: about
-22% of uniformly spread outputs then differ by one code from QNNPACK.
-Calibrated scales seldom have such simple ratios: on those the difference is
-rare. To validate a QNNPACK model exactly, compare against an `fbgemm` or
-`x86` reference computed on an x86 machine, or allow a tolerance of one
-output code.
+`add` can still differ from PyTorch by **one output code** on some
+elements, depending on the engine:
+
+- `fbgemm` / `x86`, and QNNPACK with broadcast inputs, use the generic
+  kernel: results match.
+- QNNPACK with same-shape inputs uses a fixed-point kernel that rounds ties
+  **half away from zero**. Ties are frequent with simple scale ratios (both
+  inputs at `0.05`, output at `0.1`: about 22% of outputs differ), rare
+  with calibrated scales.
+- Linux aarch64 builds with the Arm Compute Library (official wheels since
+  PyTorch 2.7) run ACL's kernel, whose tie rounding has not been checked.
+
+To validate a QNNPACK model exactly, compare against an `fbgemm` or `x86`
+reference, or allow a tolerance of one output code.
 
 !!! success end "Congratulation"
 
