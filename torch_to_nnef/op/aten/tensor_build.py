@@ -168,11 +168,16 @@ def _generic_auto_tensor_expansion(
             fixed_dim.append(dim_any)
 
     base_tensor_node = node.outputs[0]
-    new_output_tensor = tensor_build_fn(fixed_dim, dtype=dtype)
+    expand = bool(to_expand_dim) and has_dynamic_axes
+    # When tiling anyway, keep the stored constant to one element and tile
+    # static extents too, so its payload does not grow with them.
+    new_output_tensor = tensor_build_fn(
+        [1] * len(fixed_dim) if expand else fixed_dim, dtype=dtype
+    )
     node.outputs[0].set_data(
         new_output_tensor, force_dtype=True, force_shape=True
     )
-    if to_expand_dim and has_dynamic_axes:
+    if expand:
         LOGGER.debug(
             "the aten::ones replaced by constant traced values"
             " with additional expansion (follows NNEF spec)."
@@ -180,7 +185,7 @@ def _generic_auto_tensor_expansion(
         cached_input = get_or_add_tensor_variable_in_nnef(
             g, base_tensor_node, name_to_tensor, name_suffix="to_be_expanded"
         )
-        repeats = [1 for _ in range(len(fixed_dim))]
+        repeats = list(fixed_dim)
         for k, v in to_expand_dim.items():
             repeats[k] = v
         if cached_input.dtype == np.int64:

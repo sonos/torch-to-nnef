@@ -412,3 +412,42 @@ def test_like_factories_on_dynamic_axis(stride):
     assert "input_0_shape_2 = slice(" in graph
     assert "input_0_shape_0 = slice(" not in graph
     assert "input_0_shape_1 = slice(" not in graph
+
+
+class WideOnesLike(nn.Module):
+    def forward(self, x):
+        return x + torch.ones_like(x)
+
+
+def test_like_factory_constant_stays_one_element():
+    """Static extents are tiled, not stored in the expanded constant."""
+    _assert_dynamic_correct(
+        WideOnesLike(),
+        lambda s: torch.randn(4, 512, s),
+        {"input_0": {2: "S"}},
+        sizes=[5, 2, 9],
+    )
+    target = TractNNEF(
+        version=TRACT_INFERENCES_TO_TESTS_APPROX[0].version,
+        check_io=False,
+        dynamic_axes={"input_0": {2: "S"}},
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        nnef = Path(tmp) / "model.nnef.tgz"
+        export_model_to_nnef(
+            model=WideOnesLike().eval(),
+            args=(torch.randn(4, 512, 5),),
+            file_path_export=nnef,
+            inference_target=target,
+            input_names=["input_0"],
+            output_names=["output_0"],
+        )
+        with tarfile.open(nnef) as archive:
+            sizes = {
+                member.name: member.size
+                for member in archive.getmembers()
+                if member.name.endswith(".dat")
+            }
+    # A 4 x 512 float32 constant would weigh 8 KiB.
+    assert sizes
+    assert max(sizes.values()) < 1024, sizes
