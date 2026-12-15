@@ -32,11 +32,12 @@ Limitations:
   one hop and crops it back from the output, so the graph sees a single
   ``STREAM/hop`` frame count and the first output samples never divide
   by the near-zero window^2 edge. DPRNN streaming also drops the
-  non-pulsable ``conv_lookahead`` shift (see ``build``) and needs a
-  tract build carrying the pulse Delay-name dedup and Scan/broadcast
-  pulsification fixes.
+  non-pulsable ``conv_lookahead`` shift (see ``build``). Pulse export
+  needs tract >= 0.23.1 (``Fft`` axes mapping, Scan/broadcast
+  pulsification).
   Validated bit-exact (pulsed == batched, modulo a fixed algorithmic
-  delay).
+  delay and the partial overlap-add tail); the baseline only matches at
+  ``--pulse`` 320 and above.
 
 ``ErbNorm`` / ``SpecNorm`` keep their per-frame EMA: their forwards
 are routed through ``t2n_extra::exp_{mean,unit}_norm`` (lowered to

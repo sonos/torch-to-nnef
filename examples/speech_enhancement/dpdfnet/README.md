@@ -209,10 +209,11 @@ faithfully.
   near-zero window^2 edge. DPRNN variants also drop the `conv_lookahead`
   shift (pure causal). The pulsed graph is validated
   **bit-exact against its own batched run** (modulo a fixed algorithmic
-  delay; baseline only at `--pulse` 320 and above), i.e. pulsification
-  is faithful; it is not bit-identical to the
+  delay, apart from the last `n_fft - hop` samples whose overlap-add is
+  still partial; baseline only at `--pulse` 320 and above), i.e.
+  pulsification is faithful; it is not bit-identical to the
   per-frame `export.py` artifact. The last output samples of a batched
-  run still divide by that near-zero edge and spike (up to a few hundred
+  run also divide by that near-zero edge and spike (up to a few hundred
   for dpdfnet2), as eager `torch.istft` does; `wav-cleaner-pulse` never
   emits them, since it pads the stream by `delay` samples and truncates.
 - **Pulse export needs tract 0.23.1 or later.** Every variant relies on
@@ -240,7 +241,7 @@ examples/speech_enhancement/dpdfnet/
     Cargo.toml
     src/main.rs
   wav-cleaner-pulse/   pulse-mode wrapper: tract buffers state internally,
-                       fed chunk by chunk (pinned to a sonos/tract pulse-fix rev)
+                       fed chunk by chunk (pinned to tract 0.23.1)
     Cargo.toml
     src/main.rs
 ```
