@@ -1,5 +1,8 @@
+import collections
 import types
+import typing as T
 
+import pytest
 import torch
 
 from torch_to_nnef.remodeler import prepare_subnet_export
@@ -416,3 +419,334 @@ def test_user_declared_extension_with_label_is_not_wrongly_dropped():
         axis_registry=reg,
     )
     assert "tract_assert tg: TARGETS__BATCH==1" in prepared.custom_extensions
+
+
+@pytest.mark.parametrize("keep", [[], ["states_0", "states_1"]])
+def test_output_collapse_nested_states(keep):
+    """Flat output names must also squeeze tensors inside a state tuple."""
+
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["out", "states"]
+
+        def forward(self, x):
+            return x + 1, (x.unsqueeze(1), (x + 2).unsqueeze(1))
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=keep,
+        output_collapse_dims={"states_0": [1], "states_1": [1]},
+    )
+    actual = adapter(value)
+    states = actual if keep else actual[1]
+    torch.testing.assert_close(states[0], value)
+    torch.testing.assert_close(states[1], value + 2)
+    if not keep:
+        torch.testing.assert_close(actual[0], value + 1)
+
+
+def test_output_collapse_unnamed_root_uses_bare_indices():
+    """An empty root name gives `0`, `1_0`, like the output flattening."""
+
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = [""]
+
+        def forward(self, x):
+            # One output under an empty name: its items are `0`, `1_0`, `1_1`.
+            return ((x.unsqueeze(1), (x.unsqueeze(1), x.unsqueeze(1))),)
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"0": [1], "1_0": [1]},
+    )
+    ((first, (nested, untouched)),) = adapter(value)
+    torch.testing.assert_close(first, value)
+    torch.testing.assert_close(nested, value)
+    assert untouched.shape == (2, 1, 4)
+
+
+@pytest.mark.parametrize("kind", ["list", "dict"])
+def test_output_collapse_keeps_container_type(kind):
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["a", "b"] if kind == "list" else ["o"]
+
+        def forward(self, x):
+            if kind == "list":
+                return [x.unsqueeze(1), x]
+            return {"a": x.unsqueeze(1), "b": x}
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"a": [1]} if kind == "list" else {"o_a": [1]},
+    )
+    actual = adapter(value)
+    if kind == "list":
+        assert isinstance(actual, list)
+        torch.testing.assert_close(actual[0], value)
+    else:
+        # Mapping outputs pass through unchanged, as before collapse support.
+        assert isinstance(actual, dict)
+        assert actual["a"].shape == (2, 1, 4)
+
+
+class _NamedOut(T.NamedTuple):
+    a: torch.Tensor
+    b: torch.Tensor
+
+
+@pytest.mark.parametrize("kind", ["namedtuple", "int", "object"])
+def test_output_collapse_other_output_types(kind):
+    class Box:
+        def __init__(self, value):
+            self.value = value
+
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["a", "b"] if kind == "namedtuple" else ["o"]
+
+        def forward(self, x):
+            if kind == "namedtuple":
+                return _NamedOut(x.unsqueeze(1), x)
+            if kind == "int":
+                return 3
+            return Box(x.unsqueeze(1))
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"a": [1], "o": [1]},
+    )
+    actual = adapter(value)
+    if kind == "namedtuple":
+        assert isinstance(actual, _NamedOut)
+        torch.testing.assert_close(actual.a, value)
+        torch.testing.assert_close(actual.b, value)
+    elif kind == "int":
+        assert actual == 3
+    else:
+        assert actual.value.shape == (2, 1, 4)
+
+
+class _TupleSub(tuple):
+    pass
+
+
+class _VarargTuple(tuple):
+    def __new__(cls, *items):
+        return super().__new__(cls, items)
+
+
+class _CustomNewNamed(_NamedOut):
+    """A namedtuple subclass whose constructor takes one argument."""
+
+    def __new__(cls, pair):
+        return super().__new__(cls, *pair)
+
+
+class _RaisingList(list):
+    """A list subclass that refuses to be built again after the forward."""
+
+    frozen = False
+
+    def __init__(self, *args):
+        if type(self).frozen:
+            raise ValueError("cannot rebuild")
+        super().__init__(*args)
+
+
+class _ListSub(list):
+    pass
+
+
+class _NoUpdateDict(collections.OrderedDict):
+    """Mimics `ModelOutput`, whose `update` raises."""
+
+    def update(self, *args, **kwargs):
+        raise RuntimeError("update is not supported")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "namedtuple",
+        "tuple_subclass",
+        "vararg_tuple",
+        "custom_new_namedtuple",
+        "list_subclass",
+        "raising_list",
+        "no_update_dict",
+        "empty",
+    ],
+)
+def test_output_collapse_keeps_nested_structures(kind):
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "s"]
+
+        def forward(self, x):
+            if kind == "namedtuple":
+                return x.unsqueeze(1), _NamedOut(x.unsqueeze(1), x)
+            if kind == "tuple_subclass":
+                return x.unsqueeze(1), _TupleSub((x.unsqueeze(1), x))
+            if kind == "vararg_tuple":
+                return x.unsqueeze(1), _VarargTuple(x.unsqueeze(1), x)
+            if kind == "custom_new_namedtuple":
+                return x.unsqueeze(1), _CustomNewNamed((x.unsqueeze(1), x))
+            if kind == "list_subclass":
+                return x.unsqueeze(1), _ListSub([x.unsqueeze(1), x])
+            if kind == "raising_list":
+                _RaisingList.frozen = False
+                states = _RaisingList([x.unsqueeze(1), x])
+                _RaisingList.frozen = True
+                return x.unsqueeze(1), states
+            if kind == "no_update_dict":
+                return x.unsqueeze(1), (_NoUpdateDict(h=x.unsqueeze(1)),)
+            return x.unsqueeze(1), ()
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"o": [1], "s_0": [1], "s_0_h": [1]},
+    )
+    out, nested = adapter(value)
+    torch.testing.assert_close(out, value)
+    if kind == "empty":
+        assert nested == ()
+        return
+    if kind == "no_update_dict":
+        (mapping,) = nested
+        assert isinstance(mapping, _NoUpdateDict)
+        torch.testing.assert_close(mapping["h"], value)
+        return
+    expected_type = {
+        "namedtuple": _NamedOut,
+        "tuple_subclass": _TupleSub,
+        "vararg_tuple": tuple,
+        "custom_new_namedtuple": tuple,
+        "list_subclass": _ListSub,
+        "raising_list": list,
+    }[kind]
+    assert type(nested) is expected_type
+    assert len(nested) == 2
+    torch.testing.assert_close(nested[0], value)
+    torch.testing.assert_close(nested[1], value)
+
+
+def test_output_collapse_rebuilds_nested_special_containers():
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "d", "m"]
+
+        def forward(self, x):
+            states = collections.defaultdict(list, {"h": x.unsqueeze(1)})
+            return x, states, torch.max(x.unsqueeze(1), dim=0)
+
+    value = torch.randn(2, 4)
+    adapter = BoundaryAdapter(
+        Decoder(),
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"d_h": [1], "m_0": [0]},
+    )
+    _, states, maxed = adapter(value)
+    assert isinstance(states, collections.defaultdict)
+    torch.testing.assert_close(states["h"], value)
+    assert type(maxed).__name__ == "max"
+    assert maxed.values.shape == (4,)
+
+
+class _VarargList(list):
+    def __init__(self, *items):
+        super().__init__(items)
+
+
+def test_output_collapse_keeps_originals_and_default_names():
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o"]
+
+        def forward(self, x):
+            self.states = {"h": x.unsqueeze(1)}
+            self.items = _VarargList(x.unsqueeze(1), x)
+            # More outputs than names: the extra ones are `output_{i}`.
+            self.out = (x, self.states, self.items, x.unsqueeze(1))
+            return self.out
+
+    value = torch.randn(2, 4)
+    decoder = Decoder()
+    adapter = BoundaryAdapter(
+        decoder,
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={
+            "output_1_h": [1],
+            "output_2_0": [1],
+            "output_3": [1],
+        },
+    )
+    _, states, items, last = adapter(value)
+    torch.testing.assert_close(states["h"], value)
+    assert type(items) is list
+    torch.testing.assert_close(items[0], value)
+    torch.testing.assert_close(last, value)
+    # The model's own containers are left untouched.
+    assert decoder.states["h"].shape == (2, 1, 4)
+    assert decoder.items[0].shape == (2, 1, 4)
+
+
+def test_output_collapse_returns_unmatched_outputs_unchanged():
+    class Decoder(torch.nn.Module):
+        input_names = ["x"]
+        output_names = ["o", "s"]
+
+        def forward(self, x):
+            self.out = (x.unsqueeze(1), (x, [x]))
+            return self.out
+
+    value = torch.randn(2, 4)
+    decoder = Decoder()
+    adapter = BoundaryAdapter(
+        decoder,
+        "decoder",
+        [value],
+        {},
+        {},
+        outputs_keep=[],
+        output_collapse_dims={"s_1_0": [1]},
+    )
+    assert adapter(value) is decoder.out

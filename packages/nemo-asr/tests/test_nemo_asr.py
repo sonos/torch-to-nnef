@@ -1,8 +1,10 @@
 import os
 import string
+import subprocess
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from tests.utils import (
@@ -48,6 +50,7 @@ try:
     )
     from torch_to_nnef_nemo.provider import NemoProvider
     from torch_to_nnef_nemo.registry_utils import (
+        auto_populate_output_collapse_dims,
         dump_registry_from_signatures,
         tie_batch_symbols_in_registry,
         validate_registry_against_signatures,
@@ -561,6 +564,199 @@ def test_nemo_export_random_weights(model_kind):
         assert {p.name for p in export_dir.glob("*.nnef.tgz")} == {
             f"{name}.nnef.tgz" for name in expected
         }
+
+
+def test_auto_populate_output_collapse_follows_fed_back_state_axis():
+    """A fed-back state collapses its input's batch axis, not axis 0."""
+    registry = AxisSymbolRegistry.empty()
+    registry.symbols_per_input = {
+        "decoder.targets": {0: "TARGETS__BATCH", 1: "TARGETS__TIME"},
+        "decoder.states_0": {1: "STATES_0__BATCH"},
+        "decoder_joint.input_states_1": {1: "INPUT_STATES_1__BATCH"},
+    }
+    registry.input_collapse_dims = {
+        "decoder.targets": ["TARGETS__BATCH"],
+        "decoder.states_0": ["STATES_0__BATCH"],
+        "decoder_joint.input_states_1": ["INPUT_STATES_1__BATCH"],
+    }
+    registry.outputs_keep_per_subnet = {
+        "decoder": ["outputs", "states_0", "lengths"],
+        "decoder_joint": ["outputs", "output_states_1"],
+    }
+    registry.output_collapse_dims = {"decoder.lengths": []}
+    auto_populate_output_collapse_dims(registry)
+    assert registry.output_collapse_dims == {
+        "decoder.outputs": [0],
+        "decoder.states_0": [1],
+        "decoder.lengths": [],
+        "decoder_joint.outputs": [0],
+        "decoder_joint.output_states_1": [1],
+    }
+
+
+_BATCH_COLLAPSED_DECODER = """
+decoder:
+  inputs:
+    targets:
+      original_shape: [TARGETS__BATCH, TARGETS__TIME]
+      collapse_dims: [TARGETS__BATCH]
+      eval_symbols:
+        TARGETS__TIME: 1
+    target_length:
+      original_shape: [TARGET_LENGTH__BATCH]
+      collapse_dims: [TARGET_LENGTH__BATCH]
+      bind_scalar_to_dim_size: targets.TARGETS__TIME
+    states_0:
+      original_shape: [2, STATES_0__BATCH, 640]
+      collapse_dims: [STATES_0__BATCH]
+    states_1:
+      original_shape: [2, STATES_1__BATCH, 640]
+      collapse_dims: [STATES_1__BATCH]
+  outputs_keep: [outputs, states_0, states_1]
+  outputs:
+    outputs:
+      collapse_dims: [2]
+"""
+
+_BATCH_COLLAPSED_DECODER_JOINT = """
+decoder_joint:
+  inputs:
+    encoder_outputs:
+      original_shape: [ENCODER_OUTPUTS__BATCH, 1024, ENCODER_OUTPUTS__TIME]
+      collapse_dims: [ENCODER_OUTPUTS__BATCH, ENCODER_OUTPUTS__TIME]
+    targets:
+      original_shape: [TARGETS__BATCH, TARGETS__TIME]
+      collapse_dims: [TARGETS__BATCH]
+      eval_symbols:
+        TARGETS__TIME: 1
+    target_length:
+      original_shape: [TARGET_LENGTH__BATCH]
+      collapse_dims: [TARGET_LENGTH__BATCH]
+      bind_scalar_to_dim_size: targets.TARGETS__TIME
+    input_states_1:
+      original_shape: [2, INPUT_STATES_1__BATCH, 640]
+      collapse_dims: [INPUT_STATES_1__BATCH]
+    input_states_2:
+      original_shape: [2, INPUT_STATES_2__BATCH, 640]
+      collapse_dims: [INPUT_STATES_2__BATCH]
+  outputs_keep: [outputs, output_states_1, output_states_2]
+"""
+
+
+@pytest.mark.parametrize(
+    "split_joint_decoder,states",
+    [
+        (True, {"states_0": "states_0_out", "states_1": "states_1_out"}),
+        (
+            False,
+            {
+                "input_states_1": "output_states_1",
+                "input_states_2": "output_states_2",
+            },
+        ),
+    ],
+    ids=["decoder", "decoder_joint"],
+)
+def test_nemo_export_parakeet_decoder_batch_collapsed_states(
+    split_joint_decoder, states
+):
+    """Batch-collapsed decoder states can be fed back step after step.
+
+    The two-layer prediction net takes `[2, 640]` states; the exported
+    decoder must return them as `[2, 640]` too (it returned `[2, 1, 640]`),
+    so Tract can be fed its own output states at the next step.
+    """
+    torch.manual_seed(0)
+    inference_target = TRACT_INFERENCES_TO_TESTS_APPROX[0]
+    _skip_unless_nemo_tract(inference_target)
+    from nemo.core.classes.common import typecheck
+
+    import torch_to_nnef_nemo.export as exporter
+
+    subnet = "decoder" if split_joint_decoder else "decoder_joint"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        tokenizer_dir = tmp / "tokenizer"
+        tokenizer_dir.mkdir()
+        _create_minimal_tokenizer(str(tokenizer_dir))
+        asr_model = _create_parakeet_v3_random_weights(str(tokenizer_dir))
+        shape_config = tmp / "shapes.yaml"
+        if split_joint_decoder:
+            text = (ASSETS_DIR / "shapes.parakeet.yaml").read_text()
+            start = text.index("\ndecoder:\n")
+            end = text.index("\njoint:\n")
+            text = text[:start] + _BATCH_COLLAPSED_DECODER + text[end:]
+        else:
+            text = _BATCH_COLLAPSED_DECODER_JOINT
+        shape_config.write_text(text)
+        subnets = SubnetSelectionConfig(split_joint_decoder=split_joint_decoder)
+        axis_reg = _build_axis_registry(
+            asr_model,
+            inference_target,
+            NemoExportConfig(subnet=subnets),
+            shape_config=shape_config,
+        )
+        auto_populate_output_collapse_dims(axis_reg)
+
+        captured = {}
+        original = exporter.export_model_to_nnef
+
+        def capture(**kwargs):
+            captured.update(kwargs)
+            return original(**kwargs)
+
+        exporter.export_model_to_nnef = capture
+        try:
+            export_dir = tmp / "export"
+            export_dir.mkdir()
+            export_nemo_from_model(
+                model=asr_model,
+                target=inference_target,
+                export_dir=export_dir,
+                axis_reg=axis_reg,
+                cfg=NemoExportConfig(
+                    subnet=SubnetSelectionConfig(
+                        split_joint_decoder=split_joint_decoder,
+                        only_subnets=[subnet],
+                    ),
+                ),
+            )
+        finally:
+            exporter.export_model_to_nnef = original
+
+        names = captured["input_names"]
+        output_names = captured["output_names"]
+        assert set(states.values()) <= set(output_names)
+        current = dict(zip(names, captured["args"], strict=True))
+        for step in range(3):
+            with torch.no_grad(), typecheck.disable_checks():
+                expected = dict(
+                    zip(
+                        output_names,
+                        captured["model"](*(current[n] for n in names)),
+                        strict=True,
+                    )
+                )
+            inputs, outputs = tmp / f"in{step}.npz", tmp / f"out{step}.npz"
+            np.savez(inputs, **{n: current[n].numpy() for n in names})
+            subprocess.run(
+                inference_target.tract_cli.run_save_outputs_cmd_str(
+                    captured["file_path_export"], inputs, outputs
+                ),
+                check=True,
+                capture_output=True,
+            )
+            got = dict(np.load(outputs))
+            for name, value in expected.items():
+                np.testing.assert_allclose(
+                    got[name], value.numpy(), atol=1e-4, err_msg=name
+                )
+            for state_in, state_out in states.items():
+                assert got[state_out].shape == tuple(current[state_in].shape)
+                current[state_in] = torch.from_numpy(got[state_out])
+            current["targets"] = torch.randint(
+                0, 5, current["targets"].shape, dtype=current["targets"].dtype
+            )
 
 
 @pytest.mark.ci_skip
