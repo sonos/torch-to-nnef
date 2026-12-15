@@ -227,6 +227,18 @@ def _batch_collapse_axes(registry: AxisSymbolRegistry, qname: str):
     )
 
 
+def _fed_back_input(qout: str) -> str:
+    """Input an output state is fed back to: same name, or ``input_*``.
+
+    The split RNN-T decoder names both ``states_0``; the fused
+    ``decoder_joint`` maps ``output_states_1`` back to ``input_states_1``.
+    """
+    subnet, name = qout.split(".", 1)
+    if name.startswith("output_"):
+        return f"{subnet}.input_{name[len('output_') :]}"
+    return qout
+
+
 def auto_populate_output_collapse_dims(
     registry: AxisSymbolRegistry,
 ) -> AxisSymbolRegistry:
@@ -234,9 +246,10 @@ def auto_populate_output_collapse_dims(
 
     For each subnet where at least one input has a ``collapse_dims`` containing
     a ``*__BATCH`` symbol, add a ``collapse_dims`` entry for every output of
-    that subnet (taken from ``outputs_keep_per_subnet``). An output named like
-    a batch-collapsed input (a recurrent state fed back, such as the RNN-T
-    decoder ``states_0`` shaped ``[L, B, H]``) collapses the same axes as that
+    that subnet (taken from ``outputs_keep_per_subnet``). An output fed back
+    to a batch-collapsed input (a recurrent state: the RNN-T decoder
+    ``states_0`` -> ``states_0``, or ``decoder_joint`` ``output_states_1`` ->
+    ``input_states_1``, shaped ``[L, B, H]``) collapses the same axes as that
     input, so it can be fed back as is; any other output collapses axis 0.
     User-provided entries take precedence and are not overwritten.
 
@@ -263,7 +276,11 @@ def auto_populate_output_collapse_dims(
         for oname in output_names:
             qout = f"{subnet}.{oname}"
             if qout not in out_collapse:
-                out_collapse[qout] = _batch_collapse_axes(registry, qout) or [0]
+                out_collapse[qout] = (
+                    _batch_collapse_axes(registry, qout)
+                    or _batch_collapse_axes(registry, _fed_back_input(qout))
+                    or [0]
+                )
     registry.output_collapse_dims = out_collapse
     return registry
 
