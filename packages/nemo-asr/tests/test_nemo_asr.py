@@ -48,6 +48,7 @@ try:
     )
     from torch_to_nnef_nemo.provider import NemoProvider
     from torch_to_nnef_nemo.registry_utils import (
+        auto_populate_output_collapse_dims,
         dump_registry_from_signatures,
         tie_batch_symbols_in_registry,
         validate_registry_against_signatures,
@@ -561,6 +562,130 @@ def test_nemo_export_random_weights(model_kind):
         assert {p.name for p in export_dir.glob("*.nnef.tgz")} == {
             f"{name}.nnef.tgz" for name in expected
         }
+
+
+def test_auto_populate_output_collapse_follows_fed_back_state_axis():
+    """A fed-back state collapses its input's batch axis, not axis 0."""
+    registry = AxisSymbolRegistry.empty()
+    registry.symbols_per_input = {
+        "decoder.targets": {0: "TARGETS__BATCH", 1: "TARGETS__TIME"},
+        "decoder.states_0": {1: "STATES_0__BATCH"},
+    }
+    registry.input_collapse_dims = {
+        "decoder.targets": ["TARGETS__BATCH"],
+        "decoder.states_0": ["STATES_0__BATCH"],
+    }
+    registry.outputs_keep_per_subnet = {
+        "decoder": ["outputs", "states_0", "lengths"]
+    }
+    registry.output_collapse_dims = {"decoder.lengths": []}
+    auto_populate_output_collapse_dims(registry)
+    assert registry.output_collapse_dims == {
+        "decoder.outputs": [0],
+        "decoder.states_0": [1],
+        "decoder.lengths": [],
+    }
+
+
+_BATCH_COLLAPSED_DECODER = """
+decoder:
+  inputs:
+    targets:
+      original_shape: [TARGETS__BATCH, TARGETS__TIME]
+      collapse_dims: [TARGETS__BATCH]
+      eval_symbols:
+        TARGETS__TIME: 1
+    target_length:
+      original_shape: [TARGET_LENGTH__BATCH]
+      collapse_dims: [TARGET_LENGTH__BATCH]
+      bind_scalar_to_dim_size: targets.TARGETS__TIME
+    states_0:
+      original_shape: [2, STATES_0__BATCH, 640]
+      collapse_dims: [STATES_0__BATCH]
+    states_1:
+      original_shape: [2, STATES_1__BATCH, 640]
+      collapse_dims: [STATES_1__BATCH]
+  outputs_keep: [outputs, states_0, states_1]
+  outputs:
+    outputs:
+      collapse_dims: [2]
+"""
+
+
+def test_nemo_export_parakeet_decoder_batch_collapsed_states():
+    """Batch-collapsed decoder states come back in their input shape.
+
+    The two-layer prediction net takes `[2, 640]` states; the exported
+    decoder must return them as `[2, 640]` too so a caller can feed them
+    back at the next step (it returned `[2, 1, 640]` before).
+    """
+    torch.manual_seed(0)
+    inference_target = TRACT_INFERENCES_TO_TESTS_APPROX[0]
+    _skip_unless_nemo_tract(inference_target)
+    from nemo.core.classes.common import typecheck
+
+    import torch_to_nnef_nemo.export as exporter
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        tokenizer_dir = tmp / "tokenizer"
+        tokenizer_dir.mkdir()
+        _create_minimal_tokenizer(str(tokenizer_dir))
+        asr_model = _create_parakeet_v3_random_weights(str(tokenizer_dir))
+        text = (ASSETS_DIR / "shapes.parakeet.yaml").read_text()
+        start, end = text.index("\ndecoder:\n"), text.index("\njoint:\n")
+        shape_config = tmp / "shapes.yaml"
+        shape_config.write_text(
+            text[:start] + _BATCH_COLLAPSED_DECODER + text[end:]
+        )
+        cfg = NemoExportConfig(
+            subnet=SubnetSelectionConfig(
+                split_joint_decoder=True, only_subnets=["decoder"]
+            ),
+        )
+        axis_reg = _build_axis_registry(
+            asr_model,
+            inference_target,
+            NemoExportConfig(
+                subnet=SubnetSelectionConfig(split_joint_decoder=True)
+            ),
+            shape_config=shape_config,
+        )
+        auto_populate_output_collapse_dims(axis_reg)
+
+        captured = {}
+        original = exporter.export_model_to_nnef
+
+        def capture(**kwargs):
+            captured.update(kwargs)
+            return original(**kwargs)
+
+        exporter.export_model_to_nnef = capture
+        try:
+            export_dir = tmp / "export"
+            export_dir.mkdir()
+            export_nemo_from_model(
+                model=asr_model,
+                target=inference_target,
+                export_dir=export_dir,
+                axis_reg=axis_reg,
+                cfg=cfg,
+            )
+        finally:
+            exporter.export_model_to_nnef = original
+
+        names = captured["input_names"]
+        args = dict(zip(names, captured["args"], strict=True))
+        assert captured["output_names"] == [
+            "outputs",
+            "states_0_out",
+            "states_1_out",
+        ]
+        with torch.no_grad(), typecheck.disable_checks():
+            _, state_0, state_1 = captured["model"](*captured["args"])
+        assert tuple(args["states_0"].shape) == (2, 640)
+        assert tuple(state_0.shape) == tuple(args["states_0"].shape)
+        assert tuple(state_1.shape) == tuple(args["states_1"].shape)
 
 
 @pytest.mark.ci_skip

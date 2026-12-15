@@ -217,17 +217,28 @@ def dump_registry_from_signatures(
     )
 
 
+def _batch_collapse_axes(registry: AxisSymbolRegistry, qname: str):
+    """Axes of input `qname` whose collapsed symbol is a ``*__BATCH`` one."""
+    collapsed = {str(s) for s in registry.input_collapse_dims.get(qname, [])}
+    return sorted(
+        axis
+        for axis, sym in registry.symbols_per_input.get(qname, {}).items()
+        if str(sym) in collapsed and str(sym).upper().endswith(f"{_SEP}BATCH")
+    )
+
+
 def auto_populate_output_collapse_dims(
     registry: AxisSymbolRegistry,
 ) -> AxisSymbolRegistry:
-    """Auto-add ``collapse_dims: [0]`` for batch collapse.
-
-    For outputs of subnets with batch collapse on inputs.
+    """Auto-add batch ``collapse_dims`` for outputs of batch-collapsed subnets.
 
     For each subnet where at least one input has a ``collapse_dims`` containing
-    a ``*__BATCH`` symbol, add ``collapse_dims: [0]`` for every output of that
-    subnet (taken from ``outputs_keep_per_subnet``).  User-provided entries
-    take precedence and are not overwritten.
+    a ``*__BATCH`` symbol, add a ``collapse_dims`` entry for every output of
+    that subnet (taken from ``outputs_keep_per_subnet``). An output named like
+    a batch-collapsed input (a recurrent state fed back, such as the RNN-T
+    decoder ``states_0`` shaped ``[L, B, H]``) collapses the same axes as that
+    input, so it can be fed back as is; any other output collapses axis 0.
+    User-provided entries take precedence and are not overwritten.
 
     Args:
         registry: Axis symbol registry (possibly loaded from config).
@@ -252,7 +263,7 @@ def auto_populate_output_collapse_dims(
         for oname in output_names:
             qout = f"{subnet}.{oname}"
             if qout not in out_collapse:
-                out_collapse[qout] = [0]
+                out_collapse[qout] = _batch_collapse_axes(registry, qout) or [0]
     registry.output_collapse_dims = out_collapse
     return registry
 
