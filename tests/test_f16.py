@@ -1,3 +1,4 @@
+import re
 import tarfile
 from copy import deepcopy
 from pathlib import Path
@@ -287,10 +288,15 @@ def test_f16_promotion_cast_keeps_lower_rank_operand():
     )
 
 
+def check_computed_weight_cast_to_f32(inference_target, path):
+    check_contains_f32_upcast_norm(inference_target, path)
+    graph_content = _read_graph_nnef_from_archive(path)
+    assert re.search(r"\w*weight_f32\w* = tract_core_cast\(", graph_content)
+
+
 @pytest.mark.skipif(
-    condition=torch_version() < "2.2.0",
-    reason="torch older than 2.2.0 lack too much of "
-    "half operators support on CPU",
+    condition=torch_version() < "2.3.0",
+    reason="torch older than 2.3.0 lacks CPU half LayerNorm",
 )
 @pytest.mark.parametrize(
     "inference_target",
@@ -303,5 +309,5 @@ def test_upcast_f32_layer_norm_computed_weight(inference_target):
         model=LayerNorm1P().half().eval(),
         test_input=torch.randn(3, 8).half(),
         inference_target=inference_target,
-        callback_post_export=check_contains_f32_upcast_norm,
+        callback_post_export=check_computed_weight_cast_to_f32,
     )
