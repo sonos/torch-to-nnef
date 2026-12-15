@@ -462,10 +462,11 @@ def _div_by_dim_size_sample_st() -> st.SearchStrategy[OpSample]:
     @st.composite
     def _draw(draw) -> OpSample:
         shape = draw(shape_st(min_rank=1, max_rank=4, max_dim=8))
+        dtype = draw(st.sampled_from([torch.float32, torch.float16]))
         x = draw(
             tensor_st(
                 shape,
-                torch.float32,
+                dtype,
                 finite=True,
                 domain=_BINARY_DIV_NUM_DOMAIN,
             )
@@ -594,8 +595,15 @@ def _binary_arith_specs() -> T.List[OpSpec]:
                     ),
                     module=UnaryPrimitive(partial(_div_by_dim_size, dim=-1)),
                 ),
+                OpSample(
+                    inputs=(
+                        torch.arange(6, dtype=torch.float16).reshape(2, 3),
+                    ),
+                    module=UnaryPrimitive(partial(_div_by_dim_size, dim=-1)),
+                ),
             ),
             tolerance=TractCheckTolerance.VERY,
+            dynamic_axes_compatible=True,
         ),
         OpSpec(
             name="div-rounding-xfail",

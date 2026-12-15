@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import torch
 from nnef_tools.model import Tensor as NTensor
 
@@ -15,6 +16,7 @@ from torch_to_nnef.op.helper import (
     add_single_output_op,
     add_tensor_variable_node_as_nnef_tensor,
     cast_and_add_nnef_operation,
+    cast_to_if_not_dtype_and_variable,
     get_or_add_tensor_variable_in_nnef,
     pick_axis,
     resolve_attr_axis_size,
@@ -405,8 +407,9 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     if weight_missing != bias_missing:
         present = bias_node if weight_missing else weight_node
         fill = torch.ones if weight_missing else torch.zeros
-        # Broadcastable `[1, ...]` so it follows a dynamic normalized axis.
-        identity_shape = [1] * len(present.shape)
+        # Rank 0 so it broadcasts over a dynamic normalized axis and
+        # serializes as a scalar literal, which Khronos NNEF accepts.
+        identity_shape = []
         identity = TensorVariable(
             name=f"{node.outputs[0].export_name}_"
             + ("weight" if weight_missing else "bias"),
@@ -435,15 +438,12 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     custom_fragments = []
 
     if upcast_f32 and has_affine:
-        if weight_node.data is None or bias_node.data is None:
-            raise T2NErrorNotImplemented(
-                "layer_norm with half-precision weight or bias fed as graph "
-                "inputs and force_norm_in_f32"
-            )
-        # Emit weight/bias as f32 so the fragment's affine multiply/add
-        # stays in the same dtype as the upcast input.
-        weight_node.set_data(weight_node.data.float(), force_dtype=True)
-        bias_node.set_data(bias_node.data.float(), force_dtype=True)
+        # Emit known weight/bias as f32 so the fragment's affine
+        # multiply/add stays in the same dtype as the upcast input. Ones
+        # fed as graph inputs or computed in the graph are cast below.
+        for p_node in (weight_node, bias_node):
+            if p_node.data is not None:
+                p_node.set_data(p_node.data.float(), force_dtype=True)
 
     base_inp_ref = get_or_add_tensor_variable_in_nnef(
         g, input_tensor_node, name_to_tensor
@@ -463,23 +463,30 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
         inp_ref = base_inp_ref
 
     op_name = "layer_norm"
-    extra_inputs = []
+    extra_refs = []
     if has_affine:
         op_name = "layer_norm_with_affine"
-        extra_inputs = [weight_node, bias_node]
+        for p_node, label in ((weight_node, "weight"), (bias_node, "bias")):
+            p_ref = get_or_add_tensor_variable_in_nnef(
+                g, p_node, name_to_tensor
+            )
+            if upcast_f32 and p_node.data is None:
+                p_ref, _ = cast_to_if_not_dtype_and_variable(
+                    g,
+                    name_to_tensor,
+                    node,
+                    p_ref,
+                    cast_to=np.float32,
+                    suffix=f"{label}_f32",
+                )
+            extra_refs.append(p_ref)
 
     norm_ref = add_single_output_op(
         g,
         node,
         name_to_tensor,
         nnef_op_type=op_name,
-        inputs=[inp_ref]
-        + [
-            get_or_add_tensor_variable_in_nnef(g, _, name_to_tensor)
-            if _
-            else null_ref
-            for _ in extra_inputs
-        ],
+        inputs=[inp_ref] + extra_refs,
         attrs={"mean_axes": mean_axes, "eps": eps_node.data},
         output_tensor_name_suffix="norm_f32" if upcast_f32 else "",
     )

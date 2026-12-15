@@ -61,6 +61,19 @@ bn_test_suite.add(
     gn,
 )
 
+
+class LayerNorm1P(nn.Module):
+    """NeMo-style LayerNorm whose weight is computed in the graph."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(8) * 0.1)
+        self.bias = nn.Parameter(torch.randn(8))
+
+    def forward(self, x):
+        return F.layer_norm(x, (8,), self.weight + 1, self.bias, 1e-5)
+
+
 try:
     from torch.nn.utils import weight_norm as wn
 
@@ -271,4 +284,24 @@ def test_f16_promotion_cast_keeps_lower_rank_operand():
         LowRankPromote(4),
         test_input=torch.rand(1, 3, 4).half(),
         inference_target=TRACT_INFERENCES_TO_TESTS_APPROX[0],
+    )
+
+
+@pytest.mark.skipif(
+    condition=torch_version() < "2.2.0",
+    reason="torch older than 2.2.0 lack too much of "
+    "half operators support on CPU",
+)
+@pytest.mark.parametrize(
+    "inference_target",
+    FORCE_F32_INFERENCES,
+    ids=lambda target: f"tract_{target.version}",
+)
+def test_upcast_f32_layer_norm_computed_weight(inference_target):
+    """A weight computed in the graph is cast to f32 with the input."""
+    check_model_io_test(
+        model=LayerNorm1P().half().eval(),
+        test_input=torch.randn(3, 8).half(),
+        inference_target=inference_target,
+        callback_post_export=check_contains_f32_upcast_norm,
     )
