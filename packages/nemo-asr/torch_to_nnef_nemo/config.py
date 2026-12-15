@@ -17,6 +17,7 @@ from enum import Enum
 from pathlib import Path
 
 from torch_to_nnef.compress import DEFAULT_COMPRESSION_REGISTRY
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
 from torch_to_nnef.torch_graph.ir_naming import VariableNamingScheme
 
@@ -129,6 +130,7 @@ class NemoTractConfig:
         compression: Compression options.
         inspect: Inspection and dry-run options.
         log: Logging verbosity.
+        frontend: Capture engine; JIT remains the default.
     """
 
     model: ModelSelectionConfig = field(default_factory=ModelSelectionConfig)
@@ -140,6 +142,7 @@ class NemoTractConfig:
     compression: CompressionConfig = field(default_factory=CompressionConfig)
     inspect: InspectionConfig = field(default_factory=InspectionConfig)
     log: LogConfig = field(default_factory=LogConfig)
+    frontend: Frontend = Frontend.JIT
 
 
 @dataclass
@@ -155,6 +158,9 @@ class NemoExportConfig:
         naming_scheme: NNEF variable naming scheme.
         data_type: Export dtype policy: float32 | float16 | mixed.
         pretrained_name: Human-readable label embedded in export metadata.
+        frontend: Capture engine; JIT remains the default.
+        export_dynamic_shapes: Explicit named torch.export Dim specifications
+            keyed by subnet, for flattened inputs after boundary remodeling.
     """
 
     subnet: SubnetSelectionConfig = field(default_factory=SubnetSelectionConfig)
@@ -164,3 +170,6 @@ class NemoExportConfig:
     )
     data_type: str = "float32"
     pretrained_name: str = ""
+    frontend: Frontend = Frontend.JIT
+    # Per-subnet specs for flattened, remodeled input tensors.
+    export_dynamic_shapes: T.Dict[str, T.Any] = field(default_factory=dict)

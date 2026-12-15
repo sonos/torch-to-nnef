@@ -20,6 +20,7 @@ Also some minimal adaptation like code style have been done be pythonic.
 
 import contextlib
 import gc
+import json
 import logging
 import os
 import shutil
@@ -31,7 +32,6 @@ import ml_dtypes
 import nnef
 import numpy as np
 import torch
-from nnef_tools.io.nnef.helpers import tgz_compress
 from nnef_tools.model import Tensor
 from nnef_tools.utils.types import as_str, from_numpy
 
@@ -388,6 +388,14 @@ def _types_str(names, items, tensor):
     )
 
 
+def _contract_first(names):
+    """Put the export contract first, keeping other members in order.
+
+    Hosts then read it without decompressing the weights stored after it.
+    """
+    return sorted(names, key=lambda name: name != "export_contract.json")
+
+
 class Writer:
     def __init__(
         self,
@@ -399,6 +407,7 @@ class Writer:
         annotate_shapes=False,
         inference_target: T.Optional[InferenceTarget] = None,
         archive_format: T.Optional[str] = None,
+        export_contract=None,
     ):
         if inference_target is None:
             inference_target = KhronosNNEF.latest()
@@ -411,6 +420,7 @@ class Writer:
         self._inference_target = inference_target
         # archive_format: one of None|'tar'|'tgz'
         self._archive_format = archive_format
+        self._export_contract = export_contract
 
     def _write_tensors_from_operators(self, graph, folder):
         for op in graph.operations:
@@ -493,6 +503,13 @@ class Writer:
 
     def _emit_graph_files(self, graph, folder: str) -> None:
         self._write_tensors_from_operators(graph, folder)
+        if self._export_contract is not None:
+            with open(
+                os.path.join(folder, "export_contract.json"),
+                "w",
+                encoding="utf8",
+            ) as file:
+                json.dump(self._export_contract, file, indent=2)
 
         fragments = "".join(text for _, text in self._fragments.items())
         if self._generate_custom_fragments:
@@ -533,10 +550,17 @@ class Writer:
         """Write a tar archive with members at root (no leading './')."""
         with tarfile.open(dest_archive, mode="w") as tf:
             for root, _, files in os.walk(src_folder):
-                for fname in files:
+                for fname in _contract_first(files):
                     fpath = os.path.join(root, fname)
                     arcname = os.path.relpath(fpath, src_folder)
                     tf.add(fpath, arcname=arcname)
+
+    @staticmethod
+    def _write_tgz(src_folder: str, dest_archive: str, level: int) -> None:
+        """Write a gzip tar archive with top-level entries at its root."""
+        with tarfile.open(dest_archive, "w:gz", compresslevel=level) as tf:
+            for name in _contract_first(os.listdir(src_folder)):
+                tf.add(os.path.join(src_folder, name), arcname=name)
 
     def _finalize_archive(self, folder: str, path: str) -> None:
         def _create_archive(folder: str, base_path: str, kind: str) -> None:
@@ -544,6 +568,7 @@ class Writer:
             ext = ".tar" if kind == "tar" else ".tgz"
             final_path = base_path + ext
             archive_tmp = final_path + ".tmp"
+            os.makedirs(os.path.dirname(final_path) or ".", exist_ok=True)
             try:
                 if kind == "tar":
                     # Add files at archive root without leading './'.
@@ -553,9 +578,7 @@ class Writer:
                         "(tar, no compression)"
                     )
                 else:
-                    tgz_compress(
-                        folder, archive_tmp, compression_level=self._compression
-                    )
+                    self._write_tgz(folder, archive_tmp, self._compression)
                     logger_msg = (
                         "finished writing NNEF archive: %s (gzip level=%s)"
                     )

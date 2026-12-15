@@ -457,7 +457,7 @@ class _FakeGapObserver:
     def __init__(self, stage: T.Optional[NnefGapStage]):
         self.stage = stage
 
-    def __call__(self, model, inputs, inference_target):
+    def __call__(self, model, inputs, inference_target, frontend):
         return self.stage
 
 

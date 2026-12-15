@@ -1595,7 +1595,10 @@ def resolve_attr_axis_size(op_helper, input_node, axis: int):
     so the same emitter works in both static and dyn-axes modes
     without baking the trace-time size into the exported graph.
     """
-    if not op_helper.inference_target.has_dynamic_axes:
+    if not op_helper.inference_target.has_dynamic_axes or (
+        input_node.static_axes is not None
+        and axis % input_node.rank in input_node.static_axes
+    ):
         return int(input_node.shape[axis])
     get_tract_dyn_axis_size_soc(op_helper, input_node, axis)
     return nnef.Identifier(f"{input_node.export_name}_dim{axis}")
@@ -1608,6 +1611,26 @@ def get_tract_dyn_axis_size_soc(
         f"{input_node.rank} - {np.abs(axis)}"
     )
     index_tensor_name = f"{input_node.export_name}_dim{axis}"
+    if (
+        input_node.static_axes is not None
+        and axis % input_node.rank in input_node.static_axes
+    ):
+        # Keep capture facts frontend-neutral: emit a scalar constant instead
+        # of shape_of/slice/squeeze when this axis is proven invariant.
+        constant = TensorVariable(
+            f"{index_tensor_name}_constant",
+            torch.tensor(input_node.shape[axis], dtype=torch.int64),
+            [],
+            torch.int64,
+        )
+        # Some callers reference output_name as an NNEF attribute identifier;
+        # materialize the scalar instead of leaving an anonymous inline value.
+        return SimpleOpChainer(op_helper, [constant]).chain(
+            "tract_core_cast",
+            attrs={"to": "tdim"},
+            force_full_output_tensor_name=index_tensor_name,
+            reuse_if_name_exists=True,
+        )
     soc = (
         SimpleOpChainer(
             op_helper=op_helper,

@@ -591,6 +591,11 @@ def compute_dynamic_axis_map(
 
     for op in _iter_in_dependency_order(ir_graph):
         _process_op(op, dyn, dyn_of, full)
+        # Capture can prove axes static even for operations without a structural
+        # rule (e.g. convolution). Refine before processing their consumers.
+        for out in op.outputs:
+            if isinstance(out, TensorVariable) and out.static_axes is not None:
+                dyn[out.name].difference_update(out.static_axes)
     return dyn
 
 

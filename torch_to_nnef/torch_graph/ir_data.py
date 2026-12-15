@@ -166,6 +166,9 @@ class TensorVariable(Data):
     quant: T.Optional[T.Dict[str, T.Any]] = None
     _traced_data: T.Optional[torch.Tensor] = None
     module_attr: bool = False
+    # Axes proven constant over the capture contract, not inferred from example
+    # sizes. None means no capture metadata; an empty set has no proven axes.
+    static_axes: T.Optional[T.FrozenSet[int]] = None
 
     def set_data(  # pylint: disable=arguments-differ
         self, data, *args, force_shape=False, force_dtype=False, **kwargs
