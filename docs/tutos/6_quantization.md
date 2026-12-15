@@ -1327,13 +1327,14 @@ supports for these operators.
   since PyTorch 2.7), a same-shape `add` runs ACL's kernel on every engine
   instead. Its tie rounding has not been checked against tract.
 - When the two inputs of `add` have different scales or zero points, and
-  for `add_relu`, the exporter dequantizes both inputs, computes in f32
-  and quantizes the result with a single cast. Up to tract 0.23.11 that cast
-  rounds after adding the output zero point in f32, so with a nonzero output
-  zero point an exact tie (odd zero point) or a value within one ulp of a
-  tie (any zero point) can also land one code off
-  ([sonos/tract#3860](https://github.com/sonos/tract/pull/3860) changes the
-  cast to round first). `mul` instead follows PyTorch's integer recipe: it
+  for `add_relu`, the exporter dequantizes both inputs, computes in f32,
+  multiplies by `1 / s_out`, rounds half to even and only then casts, as
+  for `quantize_per_tensor`. Tract's quantizing cast divides by the scale
+  and, up to tract 0.23.11, rounds after adding the zero point, which would
+  put exact ties one code off; snapping first keeps the result on PyTorch's
+  generic-kernel codes whatever the zero point, also with
+  [sonos/tract#3860](https://github.com/sonos/tract/pull/3860), which still
+  divides. `mul` instead follows PyTorch's integer recipe: it
   multiplies the zero-point-centred input codes, rescales by
   `s1 * s2 / s_out` and rounds before the cast, so it matches PyTorch's
   `quantized::mul` exactly.

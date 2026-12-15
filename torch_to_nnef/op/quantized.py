@@ -642,6 +642,23 @@ def math_op_binary(
                 graph=g, type=post_op, inputs=(result,), outputs=activated
             )
             result = activated
+        # Snap onto the output grid first, as for `quantize_per_tensor`: the
+        # quantizing cast then only encodes, so exact ties round half to even
+        # like PyTorch whatever the output zero point and Tract version.
+        out_scale = np.float32(node.inputs[2].data)
+        for suffix, op, factor in (
+            ("scaled", "mul", np.float32(1.0) / out_scale),
+            ("rounded", "tract_core_round_even", None),
+            ("snapped", "mul", out_scale),
+        ):
+            result = _emit_float_op(
+                g,
+                f"{out_node.export_name}_float_{suffix}",
+                op,
+                (result,),
+                out_nnef_tensor_ref.shape,
+                factor,
+            )
         NOperation(
             graph=g,
             type="tract_core_cast",

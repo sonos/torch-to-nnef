@@ -623,6 +623,39 @@ def test_quantize_unequal_scale_arithmetic(inference_target, operation):
     _check_cases(model, cases, inference_target)
 
 
+class UnequalScaleBinary(nn.Module):
+    def __init__(self, operation, left, right, out):
+        super().__init__()
+        self.left = nnq.Quantize(*left, torch.quint8)
+        self.right = nnq.Quantize(*right, torch.quint8)
+        self.arithmetic = nnq.QFunctional()
+        self.arithmetic.scale, self.arithmetic.zero_point = out
+        self.operation = operation
+        self.dequant = nnq.DeQuantize()
+
+    def forward(self, left, right):
+        left, right = self.left(left), self.right(right)
+        value = getattr(self.arithmetic, self.operation)(left, right)
+        return self.dequant(value)
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("operation", ["add", "add_relu"])
+@pytest.mark.parametrize("out_zero_point", [3, 128])
+def test_quantize_unequal_scale_add_ties_any_zero_point(
+    inference_target, operation, out_zero_point
+):
+    """Exact output ties round half to even, odd output zero point too."""
+    model = UnequalScaleBinary(
+        operation, (0.125, 128), (0.25, 127), (0.25, out_zero_point)
+    ).eval()
+    # Every other left code lands on a tie of the coarser output grid; the
+    # broadcast right operand takes PyTorch's generic kernel.
+    left = (torch.arange(-40, 40).float() * 0.125).reshape(1, 80)
+    right = torch.tensor([[0.5]])
+    _check_cases(model, [(left, right)], _exact(inference_target))
+
+
 class UnequalScaleMul(nn.Module):
     def __init__(self, left, right, out):
         super().__init__()
