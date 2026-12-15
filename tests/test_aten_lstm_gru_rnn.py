@@ -190,43 +190,60 @@ def test_gru_adapter_rejects_extra_params():
 class FunctionalRecurrent(nn.Module):
     """Call `torch._VF` directly so tracing records `aten::<kind>`."""
 
-    def __init__(self, kind, proj_size=0):
+    def __init__(
+        self, kind, proj_size=0, num_layers=2, bidirectional=True, bias=True
+    ):
         super().__init__()
         self.kind = kind
+        self.args = (bias, num_layers, 0.0, False, bidirectional, False)
         cls = {"lstm": nn.LSTM, "gru": nn.GRU}.get(kind, nn.RNN)
         kwargs = {"proj_size": proj_size} if proj_size else {}
         if cls is nn.RNN:
             kwargs["nonlinearity"] = kind.removeprefix("rnn_")
-        self.rnn = cls(3, 4, num_layers=2, bidirectional=True, **kwargs)
+        self.rnn = cls(
+            3,
+            4,
+            num_layers=num_layers,
+            bidirectional=bidirectional,
+            bias=bias,
+            **kwargs,
+        )
 
     def forward(self, x, h, c=None):
         weights = self.rnn._flat_weights
         if self.kind == "lstm":
-            y, hn, cn = torch._VF.lstm(
-                x, (h, c), weights, True, 2, 0.0, False, True, False
-            )
+            y, hn, cn = torch._VF.lstm(x, (h, c), weights, *self.args)
             return y, hn, cn
-        y, hn = getattr(torch._VF, self.kind)(
-            x, h, weights, True, 2, 0.0, False, True, False
-        )
+        y, hn = getattr(torch._VF, self.kind)(x, h, weights, *self.args)
         return y, hn
 
 
 @pytest.mark.parametrize(
-    "kind,proj_size",
-    [("rnn_tanh", 0), ("rnn_relu", 0), ("gru", 0), ("lstm", 0), ("lstm", 2)],
+    "kind,proj_size,num_layers,bidirectional,bias",
+    [
+        ("rnn_tanh", 0, 2, True, True),
+        ("rnn_relu", 0, 2, True, True),
+        ("gru", 0, 2, True, True),
+        ("lstm", 0, 2, True, True),
+        ("lstm", 2, 2, True, True),
+        ("lstm", 2, 1, False, True),
+        ("lstm", 2, 2, True, False),
+        ("lstm", 2, 1, False, False),
+    ],
 )
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_aten_bidirectional_multi_layer_states(
-    kind, proj_size, inference_target
+    kind, proj_size, num_layers, bidirectional, bias, inference_target
 ):
+    states = num_layers * (2 if bidirectional else 1)
+
     def sample(time, batch):
         inputs = (
             torch.randn(time, batch, 3),
-            torch.randn(4, batch, proj_size or 4),
+            torch.randn(states, batch, proj_size or 4),
         )
         if kind == "lstm":
-            inputs += (torch.randn(4, batch, 4),)
+            inputs += (torch.randn(states, batch, 4),)
         return inputs
 
     inputs = sample(5, 2)
@@ -237,7 +254,7 @@ def test_aten_bidirectional_multi_layer_states(
         for i, name in enumerate(names)
     }
     check_model_io_test(
-        FunctionalRecurrent(kind, proj_size),
+        FunctionalRecurrent(kind, proj_size, num_layers, bidirectional, bias),
         inputs,
         inference_target,
         input_names=names,
