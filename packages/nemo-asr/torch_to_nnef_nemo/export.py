@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import typing as T
 from collections import OrderedDict
 from contextlib import contextmanager, suppress
@@ -12,6 +13,7 @@ from torch import autocast
 from torch_to_nnef.compress import dynamic_load_registry
 from torch_to_nnef.exceptions import T2NErrorInvalidArgument
 from torch_to_nnef.export import export_model_to_nnef
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.inference_target.tract import TractNNEF, build_io
 from torch_to_nnef.model_wrapper import build_new_names_and_elements
@@ -745,6 +747,7 @@ def export_nemo_asr_model(
     *,
     omegaconf: InjectedOmegaConfModule = INJECTED,
     axis_registry=None,
+    export_dynamic_shapes=None,
     **kwargs,
 ):
     """Export a generic NeMo ASR model to NNEF format using TractNNEF."""
@@ -803,6 +806,9 @@ def export_nemo_asr_model(
             model = RenameOutputs(model, rename_map)
             output_names = [rename_map.get(n, n) for n in output_names]
 
+        # Newly constructed boundary/name wrappers default to training mode.
+        # Align the wrapper too, so capture restores inference mode on exit.
+        model.eval()
         if dump_checked_io:
             test_dir = export_dir / "test"
             test_dir.mkdir(parents=True, exist_ok=True)
@@ -816,17 +822,58 @@ def export_nemo_asr_model(
                 input_names=input_names,
                 output_names=output_names,
             )
+        target = _with_tract_properties(
+            export_params.inference_target,
+            export_params.specific_tract_properties,
+        )
+        extensions = export_params.custom_extensions
+        shapes = (export_dynamic_shapes or {}).get(export_params.name)
+        if shapes is not None:
+            # Keep existing Tract assertions tied to the explicitly requested
+            # dimensions, including derived dimensions such as 4 * frames.
+            replacements = {}
+            for name, spec in zip(input_names, shapes, strict=True):
+                for axis, symbol in target.dynamic_axes.get(name, {}).items():
+                    dim = (
+                        spec.get(axis) if isinstance(spec, dict) else spec[axis]
+                    )
+                    if not hasattr(dim, "__name__"):
+                        raise T2NErrorInvalidArgument(
+                            f"Explicit NeMo shape for {name}[{axis}] "
+                            "needs a named Dim"
+                        )
+                    expression = f"({dim.__name__})"
+                    if (
+                        symbol in replacements
+                        and replacements[symbol] != expression
+                    ):
+                        raise T2NErrorInvalidArgument(
+                            f"Conflicting explicit dimensions for NeMo "
+                            f"symbol {symbol}"
+                        )
+                    replacements[symbol] = expression
+            extensions = [
+                re.sub(
+                    r"\b[A-Za-z_][A-Za-z0-9_]*\b",
+                    lambda match, names=replacements: names.get(
+                        match[0], match[0]
+                    ),
+                    text,
+                )
+                if text.startswith("tract_assert ")
+                else text
+                for text in extensions
+            ]
+            target = target.with_dynamic_axes({})
         export_model_to_nnef(
             model=model,
             args=export_params.test_input,
-            inference_target=_with_tract_properties(
-                export_params.inference_target,
-                export_params.specific_tract_properties,
-            ),
+            inference_target=target,
+            export_dynamic_shapes=shapes,
             input_names=input_names,
             output_names=output_names,
             file_path_export=export_dir / f"{export_params.name}.nnef.tgz",
-            custom_extensions=export_params.custom_extensions,
+            custom_extensions=extensions,
             # NeMo subnets may declare inputs consumed via control flow
             # that PyTorch tracing cannot capture (e.g. 'length' used
             # for masking). Allow the pruned-input mismatch.
@@ -850,6 +897,13 @@ def export_nemo_from_model(
     (``float16`` / ``mixed``) internally so callers don't need to
     apply ``model.half()`` or ``WrapPreprocessorCast`` themselves.
     """
+    if (
+        cfg.export_dynamic_shapes
+        and Frontend(cfg.frontend) != Frontend.TORCH_EXPORT
+    ):
+        raise T2NErrorInvalidArgument(
+            "NeMo export_dynamic_shapes requires frontend='torch_export'"
+        )
     model.eval()
     if cfg.data_type == "float16":
         model = model.half()
@@ -872,6 +926,8 @@ def export_nemo_from_model(
             target,
             export_dir,
             nnef_variable_naming_scheme=cfg.naming_scheme,
+            frontend=cfg.frontend,
+            export_dynamic_shapes=cfg.export_dynamic_shapes,
             compress_registry=cfg.compression.compress_registry,
             compress_method=cfg.compression.compress_method,
             skip_preprocessor=cfg.subnet.skip_preprocessor,

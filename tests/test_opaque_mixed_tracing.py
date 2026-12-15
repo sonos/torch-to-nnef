@@ -5,9 +5,15 @@ import torch
 from torch import nn
 
 from tests.utils import TRACT_INFERENCES_TO_TESTS_APPROX
-from torch_to_nnef import TractNNEF, export_model_to_nnef
+from torch_to_nnef import (
+    Frontend,
+    TractNNEF,
+    export_model_to_nnef,
+    validate_export_inputs,
+)
 from torch_to_nnef.compress import DEFAULT_COMPRESSION
 from torch_to_nnef.tensor.opaque import NEW_OPAQUE_TRACING_STRATEGY
+from torch_to_nnef.utils import torch_version
 
 
 class MixedWeights(nn.Module):
@@ -54,8 +60,21 @@ def test_quantized_linear_then_float_conv(tmp_path, with_state):
 )
 @pytest.mark.parametrize("with_state", [False, True])
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize(
+    "frontend",
+    [
+        Frontend.JIT,
+        pytest.param(
+            Frontend.TORCH_EXPORT,
+            marks=pytest.mark.skipif(
+                torch_version() < "2.6.0",
+                reason="torch.export requires PyTorch >= 2.6",
+            ),
+        ),
+    ],
+)
 def test_mixed_weight_dynamic_runtime_and_packed_storage(
-    tmp_path, with_state, inference_target
+    tmp_path, with_state, inference_target, frontend
 ):
     import subprocess
     import tarfile
@@ -76,7 +95,11 @@ def test_mixed_weight_dynamic_runtime_and_packed_storage(
         for s in (5, 3, 7)
     ]
     path = tmp_path / "model.nnef.tgz"
-    target = inference_target.with_dynamic_axes(axes)
+    export = frontend == Frontend.TORCH_EXPORT
+    target = inference_target.with_dynamic_axes({} if export else axes)
+    shapes = ({1: torch.export.Dim("S", min=3)},) if export else None
+    if export and with_state:
+        shapes += ({},)
     target.check_io = False
     with torch.no_grad():
         expected = [model(*args).numpy() for args in cases]
@@ -87,6 +110,8 @@ def test_mixed_weight_dynamic_runtime_and_packed_storage(
             inference_target=target,
             input_names=names,
             output_names=["y"],
+            frontend=frontend,
+            export_dynamic_shapes=shapes,
         )
     with tarfile.open(path) as archive:
         member = next(
@@ -101,6 +126,8 @@ def test_mixed_weight_dynamic_runtime_and_packed_storage(
             == DatBinHeader.TractCustomTypes.Q40
         )
     for args, reference in zip(cases, expected, strict=True):
+        if frontend == Frontend.TORCH_EXPORT:
+            validate_export_inputs(path, args)
         input_path, output_path = (
             tmp_path / "inputs.npz",
             tmp_path / "outputs.npz",

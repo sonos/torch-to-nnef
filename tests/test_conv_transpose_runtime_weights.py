@@ -8,12 +8,13 @@ import torch
 from tests.test_qtensor import check_tensor_in_nnef_archive
 from tests.test_symbolic_window_ops import _check_dynamic
 from tests.utils import check_model_io_test
-from torch_to_nnef import TractNNEF
+from torch_to_nnef import Frontend, TractNNEF
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.tensor.quant import (
     fp_to_tract_q4_0_with_min_max_calibration,
     fp_to_tract_q8_1_with_min_max_calibration,
 )
+from torch_to_nnef.utils import torch_version
 
 
 class RuntimeDeconv(torch.nn.Module):
@@ -89,7 +90,20 @@ def test_runtime_deconv(tmp_path, rank, groups, computed, direct, bias):
         ),
     ],
 )
-def test_constant_quantized_deconv(rank, groups, quantize, dat_type):
+@pytest.mark.parametrize(
+    "frontend",
+    [
+        Frontend.JIT,
+        pytest.param(
+            Frontend.TORCH_EXPORT,
+            marks=pytest.mark.skipif(
+                torch_version() < "2.6.0",
+                reason="torch.export requires PyTorch >= 2.6",
+            ),
+        ),
+    ],
+)
+def test_constant_quantized_deconv(rank, groups, quantize, dat_type, frontend):
     torch.manual_seed(42)
     model = getattr(torch.nn, f"ConvTranspose{rank}d")(
         4,
@@ -111,6 +125,7 @@ def test_constant_quantized_deconv(rank, groups, quantize, dat_type):
         model=model,
         test_input=torch.randn([1, 4] + [3] * rank),
         inference_target=TractNNEF.latest(),
+        frontend=frontend,
         callback_post_export=partial(
             check_tensor_in_nnef_archive,
             labels={"weight": {"dtype": dat_type}},

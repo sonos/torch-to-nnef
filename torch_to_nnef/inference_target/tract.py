@@ -48,6 +48,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorTractDownload,
     T2NErrorTractOnnxToNNEF,
 )
+from torch_to_nnef.export_contract import validate_export_inputs
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.model_wrapper import (
     UnfoldModelInfo,
@@ -626,6 +627,39 @@ class TractCli:
             "--allow-float-casts",
         ]
         return [str(c) for c in cmd_]
+
+    def run_checked(
+        self, nnef_path: Path, inputs: T.Dict[str, np.ndarray]
+    ) -> T.Dict[str, np.ndarray]:
+        """Validate an export contract and execute named NumPy inputs.
+
+        Requires export_contract.json, including for static-shape artifacts.
+        Missing contracts and invalid shapes, dtypes or values fail before
+        invoking Tract. A failed Tract run raises T2NErrorTract with its
+        stderr. Outputs are owned NumPy arrays keyed by output name.
+        This CLI helper loads the model on each call; it is not a persistent
+        inference session. Raw command builders do not perform these checks.
+        """
+        validate_export_inputs(nnef_path, inputs)
+        with tempfile.TemporaryDirectory(prefix="t2n-checked-") as directory:
+            input_path = Path(directory) / "inputs.npz"
+            output_path = Path(directory) / "outputs.npz"
+            np.savez(input_path, **inputs)
+            cmd = self.run_save_outputs_cmd_str(
+                nnef_path, input_path, output_path
+            )
+            result = subprocess.run(
+                cmd, check=False, capture_output=True, text=True
+            )
+            if result.returncode != 0:
+                # Keep Tract's diagnostic: CalledProcessError would drop it.
+                raise T2NErrorTract(
+                    " ".join(cmd),
+                    f"exit code {result.returncode}: "
+                    f"{result.stderr.strip()[-4000:]}",
+                )
+            with np.load(output_path, allow_pickle=False) as outputs:
+                return {name: outputs[name] for name in outputs.files}
 
     def assert_io(
         self,

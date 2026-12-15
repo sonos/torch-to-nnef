@@ -759,6 +759,64 @@ def test_nemo_export_parakeet_decoder_batch_collapsed_states(
             )
 
 
+@pytest.mark.parametrize("frontend", ["jit", "torch_export"])
+@pytest.mark.parametrize("batch_one", [False, True])
+def test_parakeet_frontend_replay(tmp_path, monkeypatch, frontend, batch_one):
+    """Qualify all four public exports with bounded, caller-chosen contracts."""
+    from parakeet_replay import check_subnet, shape_contracts
+
+    import torch_to_nnef_nemo.export as exporter
+    from torch_to_nnef import Frontend
+    from torch_to_nnef.utils import torch_version
+
+    if torch_version() < "2.11.0":
+        pytest.skip("paired Parakeet replay requires newer spectral capture")
+    frontend = Frontend(frontend)
+    torch.manual_seed(0)
+    torch.set_num_threads(1)
+    tokenizer = tmp_path / "tokenizer"
+    tokenizer.mkdir()
+    _create_minimal_tokenizer(str(tokenizer))
+    model = _create_parakeet_v3_random_weights(str(tokenizer))
+    target = TRACT_INFERENCES_TO_TESTS_APPROX[0]
+    cfg = NemoExportConfig(
+        frontend=frontend,
+        subnet=SubnetSelectionConfig(split_joint_decoder=True),
+        export_dynamic_shapes=shape_contracts(batch_one)
+        if frontend == Frontend.TORCH_EXPORT
+        else {},
+    )
+    shape_file = (
+        "shapes.parakeet.batch_one.yaml"
+        if batch_one
+        else "shapes.parakeet.yaml"
+    )
+    registry = _build_axis_registry(
+        model, target, cfg, shape_config=ASSETS_DIR / shape_file
+    )
+    original = exporter.export_model_to_nnef
+    checked = []
+
+    def export_and_replay(**kwargs):
+        path = original(**kwargs)
+        check_subnet(path, kwargs, frontend, batch_one)
+        checked.append(path.name)
+        return path
+
+    monkeypatch.setattr(exporter, "export_model_to_nnef", export_and_replay)
+    exporter.export_nemo_from_model(
+        model=model,
+        target=target,
+        export_dir=tmp_path,
+        axis_reg=registry,
+        cfg=cfg,
+    )
+    assert checked == [
+        f"{name}.nnef.tgz"
+        for name in ("preprocessor", "encoder", "decoder", "joint")
+    ]
+
+
 @pytest.mark.ci_skip
 def test_nemo_export_vad_batch_collapsed():
     """Export VAD with batch-collapsed dims, bound lengths.

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import torch
 
+from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target.tract import (
     TractCheckTolerance,
     TractCli,
@@ -453,6 +454,7 @@ def run_export(cfg: NemoTractConfig) -> None:
         axis_reg=axis_reg,
         cfg=NemoExportConfig(
             pretrained_name=cfg.model.model_slug,
+            frontend=cfg.frontend,
             naming_scheme=cfg.naming.naming_scheme,
             data_type=cfg.naming.data_type,
             subnet=cfg.subnet,
@@ -670,6 +672,13 @@ def parse_config() -> NemoTractConfig:
         ),
     )
 
+    parser.add_argument(
+        "--frontend",
+        type=Frontend,
+        choices=[item.value for item in Frontend],
+        default=Frontend.JIT,
+        help="Capture frontend; torch_export requires PyTorch >=2.6.",
+    )
     ns = parser.parse_args()
 
     only_subnets: T.Optional[T.List[str]] = normalize_cli_list_option(
@@ -680,6 +689,7 @@ def parse_config() -> NemoTractConfig:
     )
 
     return NemoTractConfig(
+        frontend=ns.frontend,
         model=ModelSelectionConfig(
             model_slug=ns.model_slug,
             model_path=ns.model_path,

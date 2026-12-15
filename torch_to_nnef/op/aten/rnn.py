@@ -819,8 +819,14 @@ def _translate_to_nnef_variable(
             if torch_tensor is None:
                 state_index = _state_index(module, layer_index, is_backward)
                 # User-manipulated state: slice this layer and direction's
-                # slab out of the existing state input.
-                reference = name_to_tensor[tensor_variable.export_name]
+                # slab out of the existing state input. A trained initial
+                # state (`self.rnn(x, self.h0)`) is a constant that no
+                # previous op has materialised yet.
+                reference = name_to_tensor.get(tensor_variable.export_name)
+                if reference is None:
+                    reference = helper.get_or_add_tensor_variable_in_nnef(
+                        g=g, node=tensor_variable, name_to_tensor=name_to_tensor
+                    )
                 input_layer_states_tensor = (
                     helper.add_tensor_variable_node_as_nnef_tensor(
                         g=g,

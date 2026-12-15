@@ -271,7 +271,10 @@ test_suite.add(
 
 
 def qcheck(
-    module: nn.Module, inp: torch.Tensor, inference_target: InferenceTarget
+    module: nn.Module,
+    inp: torch.Tensor,
+    inference_target: InferenceTarget,
+    frontend,
 ):
     """Check basic ptq export align with tract."""
     model = torch.quantization.QuantWrapper(module)
@@ -288,7 +291,10 @@ def qcheck(
     #
     # https://github.com/pytorch/pytorch/blob/8182fce76913f70822158f1c394be217122e66f6/aten/src/ATen/native/quantized/cpu/kernels/QuantizedOpKernels.cpp#L1410
     check_model_io_test(
-        model=model_int8, test_input=(inp,), inference_target=inference_target
+        model=model_int8,
+        test_input=(inp,),
+        inference_target=inference_target,
+        frontend=frontend,
     )
 
 
@@ -303,10 +309,13 @@ class DummyMathExample(nn.Module):
 
 
 def _test_math_binary(
-    op_name: str, values: T.List[float], inference_target: InferenceTarget
+    op_name: str,
+    values: T.List[float],
+    inference_target: InferenceTarget,
+    frontend,
 ):
     inp = torch.tensor(values).reshape(2, 3).float()
-    qcheck(DummyMathExample(op_name), inp, inference_target)
+    qcheck(DummyMathExample(op_name), inp, inference_target, frontend)
 
 
 def cond_ge_tract_0_21_3(i):  # tract PR on quant accuracy merged
@@ -317,44 +326,9 @@ def cond_ge_tract_0_21_3(i):  # tract PR on quant accuracy merged
     "inference_target",
     [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
 )
-def test_quantize_dummy_add(inference_target):
-    _test_math_binary("add", [0, 2, 4, 8, 16, 8], inference_target)
-
-
-@pytest.mark.parametrize(
-    "inference_target",
-    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
-)
-def test_quantize_dummy_add_relu(inference_target):
-    # Negative sums must clamp at the output zero point, not at code 0.
-    _test_math_binary("add_relu", [-8, -2, -0.5, 0, 4, 8], inference_target)
-
-
-@pytest.mark.parametrize(
-    "inference_target",
-    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
-)
-def test_quantize_dummy_mul(inference_target):
-    _test_math_binary("mul", [0, 2, 4, 8, 16, 8], inference_target)
-
-
-@pytest.mark.parametrize(
-    "inference_target",
-    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
-)
-def test_quantize_dummy_mul_1(inference_target):
-    _test_math_binary("mul", [0, 1.51, 4, 8, 34.3, 8], inference_target)
-
-
-@pytest.mark.parametrize(
-    "inference_target",
-    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
-)
-def test_quantize_dummy_max_relu(inference_target):
-    qcheck(
-        torch.nn.ReLU(),
-        torch.tensor([-1, -0.5, -0.3, -0.2, 0, 1]).reshape(2, 3).float(),
-        inference_target=inference_target,
+def test_quantize_dummy_add(inference_target, e2e_frontend):
+    _test_math_binary(
+        "add", [0, 2, 4, 8, 16, 8], inference_target, e2e_frontend
     )
 
 
@@ -439,7 +413,51 @@ def test_quantized_binary_ties_within_one_code(
     "inference_target",
     [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
 )
-def test_quantize_deq_req_sigmoid(inference_target):
+def test_quantize_dummy_add_relu(inference_target, e2e_frontend):
+    # Negative sums must clamp at the output zero point, not at code 0.
+    _test_math_binary(
+        "add_relu", [-8, -2, -0.5, 0, 4, 8], inference_target, e2e_frontend
+    )
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_dummy_mul(inference_target, e2e_frontend):
+    _test_math_binary(
+        "mul", [0, 2, 4, 8, 16, 8], inference_target, e2e_frontend
+    )
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_dummy_mul_1(inference_target, e2e_frontend):
+    _test_math_binary(
+        "mul", [0, 1.51, 4, 8, 34.3, 8], inference_target, e2e_frontend
+    )
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_dummy_max_relu(inference_target, e2e_frontend):
+    qcheck(
+        torch.nn.ReLU(),
+        torch.tensor([-1, -0.5, -0.3, -0.2, 0, 1]).reshape(2, 3).float(),
+        inference_target=inference_target,
+        frontend=e2e_frontend,
+    )
+
+
+@pytest.mark.parametrize(
+    "inference_target",
+    [_ for _ in TRACT_INFERENCES_TO_TESTS_APPROX if cond_ge_tract_0_21_3(_)],
+)
+def test_quantize_deq_req_sigmoid(inference_target, e2e_frontend):
     qcheck(
         torch.nn.Sequential(
             torch.quantization.DeQuantStub(),
@@ -448,6 +466,7 @@ def test_quantize_deq_req_sigmoid(inference_target):
         ),
         torch.tensor([-5.0, -4, -3.0, 0, -3, 5, 1]).float(),
         inference_target=inference_target,
+        frontend=e2e_frontend,
     )
 
 
@@ -483,9 +502,12 @@ def test_quantize_deq_req_sigmoid(inference_target):
     test_suite.test_samples,
     ids=test_suite.ids,
 )
-def test_quantize_export(id, test_input, model, inference_target):
+def test_quantize_export(id, test_input, model, inference_target, e2e_frontend):
     check_model_io_test(
-        model=model, test_input=test_input, inference_target=inference_target
+        model=model,
+        test_input=test_input,
+        inference_target=inference_target,
+        frontend=e2e_frontend,
     )
 
 

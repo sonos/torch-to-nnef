@@ -1,0 +1,60 @@
+# Batch-one decoding with independent valid-length tensors.
+# Pad encoder features to the explicit export contract; never pad their length.
+preprocessor:
+  inputs:
+    input_signal:
+      original_shape: [INPUT_SIGNAL__BATCH, INPUT_SIGNAL__TIME]
+      collapse_dims: [INPUT_SIGNAL__BATCH]
+    length:
+      original_shape: [LENGTH__BATCH]
+      collapse_dims: [LENGTH__BATCH]
+  outputs:
+    processed_signal:
+      collapse_dims: [0]
+  outputs_keep: [processed_signal, processed_length]
+encoder:
+  extensions: ["tract_assert AUDIO_SIGNAL__TIME<=39993"]
+  inputs:
+    audio_signal:
+      original_shape: [AUDIO_SIGNAL__BATCH, 128, AUDIO_SIGNAL__TIME]
+      collapse_dims: [AUDIO_SIGNAL__BATCH]
+    length:
+      original_shape: [LENGTH__BATCH]
+      collapse_dims: [LENGTH__BATCH]
+  outputs:
+    outputs:
+      collapse_dims: [0]
+  outputs_keep: [outputs, encoded_lengths]
+decoder:
+  inputs:
+    targets:
+      original_shape: [TARGETS__BATCH, TARGETS__TIME]
+      collapse_dims: [TARGETS__BATCH]
+      eval_symbols: {TARGETS__TIME: 1}
+    target_length:
+      original_shape: [TARGET_LENGTH__BATCH]
+      collapse_dims: [TARGET_LENGTH__BATCH]
+      bind_scalar_to_dim_size: targets.TARGETS__TIME
+    states_0:
+      original_shape: [2, STATES_0__BATCH, 640]
+      collapse_dims: [STATES_0__BATCH]
+    states_1:
+      original_shape: [2, STATES_1__BATCH, 640]
+      collapse_dims: [STATES_1__BATCH]
+  outputs_keep: [outputs, states_0, states_1]
+  outputs:
+    outputs:
+      collapse_dims: [0, 2]
+    states_0:
+      collapse_dims: [1]
+    states_1:
+      collapse_dims: [1]
+joint:
+  inputs:
+    encoder_outputs:
+      original_shape: [ENCODER_OUTPUTS__BATCH, 1024, ENCODER_OUTPUTS__TIME]
+      collapse_dims: [ENCODER_OUTPUTS__BATCH, ENCODER_OUTPUTS__TIME]
+    decoder_outputs:
+      original_shape: [DECODER_OUTPUTS__BATCH, 640, DECODER_OUTPUTS__TIME]
+      collapse_dims: [DECODER_OUTPUTS__BATCH, DECODER_OUTPUTS__TIME]
+  outputs_keep: [outputs]
