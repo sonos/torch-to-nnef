@@ -385,7 +385,7 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
         weight_node,
         bias_node,
         eps_node,
-        _,  # cudnn_enabled selects a backend, not whether affine applies
+        _,  # cudnn_enable selects a backend, not whether affine applies
     ) = node.inputs
 
     mean_axes = sorted(
@@ -407,8 +407,9 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     if weight_missing != bias_missing:
         present = bias_node if weight_missing else weight_node
         fill = torch.ones if weight_missing else torch.zeros
-        # Rank 0 so it broadcasts over a dynamic normalized axis and
-        # serializes as a scalar literal, which Khronos NNEF accepts.
+        # Rank 0 so it broadcasts over a dynamic normalized axis; rank
+        # alignment emits it as `unsqueeze(0.0, ...)`, which Khronos NNEF
+        # accepts (an array literal like `[0.0]` is rejected).
         identity_shape = []
         identity = TensorVariable(
             name=f"{node.outputs[0].export_name}_"
