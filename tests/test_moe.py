@@ -1206,6 +1206,22 @@ def test_moe_behind_accelerate_hook_is_extracted(
     assert model.moe._old_forward is old_forward
 
 
+def test_moe_after_hook_removal_is_extracted(export_only_target, tmp_path):
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    _add_accelerate_style_hook(model.moe, _CountingHook())
+    # Mirror accelerate's `remove_hook_from_module`: the bound class
+    # forward stays on the instance.
+    model.moe.forward = model.moe._old_forward
+    del model.moe._hf_hook
+    del model.moe._old_forward
+    path = tmp_path / "unhooked.nnef.tgz"
+    export_model_to_nnef(
+        model, (torch.randn(5, 8),), path, export_only_target()
+    )
+    assert _graph_text(path).count("tract_moe_ffn(") == 1
+    assert "forward" in vars(model.moe)
+
+
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_moe_behind_accelerate_hook_matches_eager(inference_target):
     _skip_if_unsupported(inference_target)

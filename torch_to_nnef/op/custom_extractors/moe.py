@@ -1447,22 +1447,27 @@ def _computation_attr(module) -> T.Optional[str]:
     """Attribute holding *module*'s own computation, None when overridden.
 
     An instance `forward` normally replaces the class math, and its real
-    graph must be traced. Accelerate hooks are the exception: they set an
-    instance `forward` that runs `pre_forward`, the original bound
-    `_old_forward`, then `post_forward`, so the class math is unchanged
-    and lives in `_old_forward`.
+    graph must be traced. Two exceptions keep the class math: the class
+    forward itself bound on the instance, and accelerate hooks, which set
+    an instance `forward` that runs `pre_forward`, the original bound
+    `_old_forward`, then `post_forward`, so the math lives in
+    `_old_forward`.
     """
     own = vars(module)
-    if "forward" not in own:
+    if "forward" not in own or _is_class_forward(own["forward"], module):
+        # A bound class forward left on the instance, for example by
+        # accelerate's `remove_hook_from_module`, keeps the class math.
         return "forward"
-    old = own.get("_old_forward")
-    if (
-        "_hf_hook" in own
-        and getattr(old, "__self__", None) is module
-        and getattr(old, "__func__", None) is type(module).forward
-    ):
+    if "_hf_hook" in own and _is_class_forward(own.get("_old_forward"), module):
         return "_old_forward"
     return None
+
+
+def _is_class_forward(method, module) -> bool:
+    return (
+        getattr(method, "__self__", None) is module
+        and getattr(method, "__func__", None) is type(module).forward
+    )
 
 
 def _trace_forward(module, attr):
