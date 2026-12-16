@@ -40,6 +40,7 @@ from torch_to_nnef.torch_graph.ir_helpers import (
     _expand_containers_if_exists,
     _expand_node_containers_if_exists,
     _extract_op_infos,
+    _find_data_node,
     _reconstruct_view_dims,
     _rerouted_parsing,
     dynamic_tensor_list_parse,
@@ -758,9 +759,20 @@ class TorchOp:
         data_nodes: ReactiveNamedItemDict,
         traced_module,
     ) -> "TorchOp":
-        op_ref = None
-        _rerouted_parsing(node, data_nodes, module)
+        if node.kind() == "prim::PythonOp":
+            # pylint: disable-next=import-outside-toplevel
+            from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 
+            block = MoEFFNExtractor.inline_trace_module(node)
+            extractor = MoEFFNExtractor.get_by_module(block)
+            return extractor.make_op(
+                block,
+                [_find_data_node(data_nodes, node.input().debugName())],
+                cls._parse_outputs(node, data_nodes),
+                scope,
+            )
+
+        _rerouted_parsing(node, data_nodes, module)
         if node.kind() in [ATEN_INT]:  # , NUMTOTENSOR_KIND
             raise T2NErrorNotImplemented(f"node: {node} should create an ops")
         (

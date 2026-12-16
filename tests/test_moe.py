@@ -14,7 +14,7 @@ from torch import nn
 
 from torch_to_nnef import export_model_to_nnef
 from torch_to_nnef.compress import DEFAULT_COMPRESSION
-from torch_to_nnef.exceptions import T2NErrorMisuse, T2NErrorNotImplemented
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.inference_target.tract import TractCli
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
@@ -22,6 +22,7 @@ from torch_to_nnef.op.custom_extractors import MoEFFN
 from torch_to_nnef.op.custom_extractors.moe import (
     MOE_FFN_MIN_TRACT_VERSION,
     MOE_FFN_NEMOTRON_H_MIN_TRACT_VERSION,
+    MoEFFNExtractor,
     _convert_moe_to_nnef,
     _get_adapter,
     _GraniteMoEAdapter,
@@ -965,8 +966,8 @@ def test_nemotron_h_moe_emission(export_only_target, tmp_path, monkeypatch):
         path,
         export_only_target(MOE_FFN_NEMOTRON_H_MIN_TRACT_VERSION),
     )
-    # One reference forward before tracing, no replay during IR extraction.
-    assert calls[0] is False and calls[1:] and all(calls[1:])
+    # Only the reference forward runs the real block.
+    assert calls == [False]
     graph = _graph_text(path)
     moe = re.search(r"tract_moe_ffn\(.*\);", graph)
     assert moe, graph
@@ -1008,7 +1009,6 @@ def _traced_boundary(fn, *args):
 
 
 def test_moe_outputs_bind_routed_hidden_first():
-    from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 
     x = torch.randn(1, 5, 16)
     # The routed output is found by type, not by boundary position.
@@ -1031,7 +1031,6 @@ def test_moe_outputs_bind_routed_hidden_first():
 )
 def test_moe_outputs_fall_back_to_eager(monkeypatch, outputs):
     from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
-    from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 
     sentinel = object()
     monkeypatch.setattr(
@@ -1073,61 +1072,65 @@ def test_skipped_shape_replay_still_realises_untyped_outputs():
     assert index.tracable
 
 
-class _PlaceholderCall(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.moe = MoEFFN(num_experts=4, d_model=8, d_hidden=16)
-
-    def forward(self, x):
-        from torch_to_nnef.op.custom_extractors.base import (
-            ModuleInfoExtractor,
-        )
-
-        return ModuleInfoExtractor.call_with_trace_placeholder(
-            self.moe, x, placeholder=torch.clone
-        )
-
-
-def test_trace_placeholder_only_inside_nnef_capture(monkeypatch):
-    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+def test_moe_substitution_only_during_nnef_trace(monkeypatch):
     from torch_to_nnef.torch_graph import ir_module_tracer
 
-    model = _PlaceholderCall().eval()
+    model = MoEFFNWrapper(4, 8, 16).eval()
     x = torch.randn(5, 8)
-    expected = model.moe(x)
+    expected = model(x)
     traced = torch.jit.trace(model, (x,), check_trace=False)
     torch.testing.assert_close(traced(x), expected)
-    # check_trace compares the trace with an eager run: keep the real body.
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", True)
-    with ModuleInfoExtractor.capture_for_nnef():
+    with MoEFFNExtractor.capture_for_nnef(model):
         traced = torch.jit.trace(model, (x,), check_trace=False)
     torch.testing.assert_close(traced(x), expected)
-
-
-def test_unextracted_trace_placeholder_is_rejected(monkeypatch):
-    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
-    from torch_to_nnef.torch_graph import ir_module_tracer
-
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
-    model = _PlaceholderCall().eval()
-    x = torch.randn(5, 8)
-    capture = ModuleInfoExtractor.capture_for_nnef()
-    with pytest.raises(T2NErrorMisuse, match=r"\['MoEFFN'\]"), capture:
+    with MoEFFNExtractor.capture_for_nnef(model):
+        torch.testing.assert_close(model(x), expected)
         traced = torch.jit.trace(model, (x,), check_trace=False)
-    # The placeholder body is the identity: it must never be exported.
-    torch.testing.assert_close(traced(x), x)
+    assert "prim::PythonOp" in [n.kind() for n in traced.moe.graph.nodes()]
+    assert "forward" not in vars(model.moe)
+
+
+class _SharedCalls(MoEFFNWrapper):
+    def forward(self, x):
+        # The second call is inlined by JIT, even on a registered child.
+        return self.moe(x) + self.moe.forward(x=x)
 
 
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
-def test_trace_placeholder_export_matches_module(inference_target):
+def test_moe_inline_and_normal_call_match_module(inference_target, monkeypatch):
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
     _skip_if_unsupported(inference_target)
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
     check_model_io_test(
-        model=_PlaceholderCall().eval(),
+        model=_SharedCalls(4, 8, 16).eval(),
         test_input=(torch.randn(5, 8),),
         input_names=["tokens"],
         output_names=["output"],
         inference_target=inference_target,
     )
+
+
+def test_unrelated_python_op_is_rejected(export_only_target, tmp_path):
+    # Matching the JIT name alone would misidentify this unrelated op.
+    class _MoETrace(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x + 1
+
+    class Model(nn.Module):
+        def forward(self, x):
+            return _MoETrace.apply(x)
+
+    with pytest.raises(T2NErrorNotImplemented, match="Unsupported PythonOp"):
+        export_model_to_nnef(
+            Model().eval(),
+            (torch.randn(5, 8),),
+            tmp_path / "unknown.nnef.tgz",
+            export_only_target(),
+        )
 
 
 class _DeadCall(nn.Module):
@@ -1141,112 +1144,31 @@ class _DeadCall(nn.Module):
         return self.proj(x)
 
 
-# The placeholder call itself is dead, or sits inside a dead parent call.
 @pytest.mark.parametrize("nested", [False, True])
 def test_dead_trace_placeholder_call_is_dropped(
-    export_only_target, tmp_path, monkeypatch, nested
+    export_only_target, tmp_path, nested
 ):
-    from torch_to_nnef.op.custom_extractors import base
-    from torch_to_nnef.torch_graph import ir_module_tracer
-
-    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
-    checked = []
-    check = base._NNEFCapture.check_placeholders_resolved
-
-    def record(capture):
-        checked.append((set(capture.placeholders), set(capture.resolved)))
-        check(capture)
-
-    monkeypatch.setattr(
-        base._NNEFCapture, "check_placeholders_resolved", record
-    )
-    inner = _PlaceholderCall()
+    inner = MoEFFNWrapper(4, 8, 16)
     model = _DeadCall(_DeadCall(inner) if nested else inner).eval()
     path = tmp_path / "dead.nnef.tgz"
     export_model_to_nnef(
         model, (torch.randn(5, 8),), path, export_only_target()
     )
     assert "tract_moe_ffn(" not in _graph_text(path)
-    ((placeholders, resolved),) = checked
-    assert placeholders == {id(inner.moe)} == resolved
-
-
-def test_trace_placeholder_requires_opt_in(monkeypatch):
-    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
-    from torch_to_nnef.torch_graph import ir_module_tracer
-
-    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
-
-    class GRUCall(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.gru = nn.GRU(8, 8, batch_first=True)
-
-        def forward(self, x):
-            return ModuleInfoExtractor.call_with_trace_placeholder(
-                self.gru, x, placeholder=lambda x: (x, x[:, -1:])
-            )
-
-    # The GRU extractor aligns its replay against the traced body.
-    capture = ModuleInfoExtractor.capture_for_nnef()
-    with pytest.raises(T2NErrorMisuse, match="accepts no trace"), capture:
-        torch.jit.trace(GRUCall(), (torch.randn(1, 5, 8),), check_trace=False)
-
-
-def test_trace_placeholder_keeps_real_forward_in_other_threads(monkeypatch):
-    import threading
-
-    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
-    from torch_to_nnef.torch_graph import ir_module_tracer
-
-    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
-    model = _PlaceholderCall().eval()
-    x = torch.randn(5, 8)
-    expected = model.moe(x)
-    seen = []
-
-    def trace_elsewhere():
-        traced = torch.jit.trace(model.moe, (x,), check_trace=False)
-        seen.append(traced(x))
-
-    def placeholder(hidden):
-        # Mid-trace, with the shared instance's forward patched, another
-        # thread traces it outside any NNEF capture.
-        if not seen:
-            worker = threading.Thread(target=trace_elsewhere)
-            worker.start()
-            worker.join()
-        return hidden.clone()
-
-    def forward(x):
-        return ModuleInfoExtractor.call_with_trace_placeholder(
-            model.moe, x, placeholder=placeholder
-        )
-
-    monkeypatch.setattr(model, "forward", forward)
-    capture = ModuleInfoExtractor.capture_for_nnef()
-    with pytest.raises(T2NErrorMisuse), capture:
-        torch.jit.trace(model, (x,), check_trace=False)
-    torch.testing.assert_close(seen[0], expected)
 
 
 def test_live_call_of_module_under_dead_parent_is_extracted(
     export_only_target, tmp_path
 ):
-    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
-
     class Root(nn.Module):
         def __init__(self):
             super().__init__()
-            self.dead = _PlaceholderCall()
-            # Not a registered child: still traced as its own CallMethod.
+            self.dead = MoEFFNWrapper(4, 8, 16)
             self._alias = [self.dead.moe]
 
         def forward(self, x):
             _ = self.dead(x)
-            return ModuleInfoExtractor.call_with_trace_placeholder(
-                self._alias[0], x, placeholder=torch.clone
-            )
+            return self._alias[0](x)
 
     path = tmp_path / "alias.nnef.tgz"
     export_model_to_nnef(
@@ -1255,43 +1177,55 @@ def test_live_call_of_module_under_dead_parent_is_extracted(
     assert _graph_text(path).count("tract_moe_ffn(") == 1
 
 
-def test_concurrent_trace_placeholders_restore_forward(monkeypatch):
-    import threading
-    import time
-
-    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+def test_moe_capture_restores_forward_on_failure(monkeypatch):
     from torch_to_nnef.torch_graph import ir_module_tracer
 
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
-    model = _PlaceholderCall().eval()
+    model = MoEFFNWrapper(4, 8, 16)
+    original = model.moe.forward
+    monkeypatch.setattr(model.moe, "forward", original)
+    capture = MoEFFNExtractor.capture_for_nnef(model)
+    with pytest.raises(RuntimeError, match="trace failed"), capture:
+        assert model.moe.forward is not original
+        raise RuntimeError("trace failed")
+    assert model.moe.forward is original
+
+
+def test_other_thread_keeps_real_moe_forward(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    model = MoEFFNWrapper(4, 8, 16).eval()
     x = torch.randn(5, 8)
+    expected = model(x)
+    with ThreadPoolExecutor(1) as pool, MoEFFNExtractor.capture_for_nnef(model):
+        traced = pool.submit(
+            torch.jit.trace, model, (x,), check_trace=False
+        ).result()
+    torch.testing.assert_close(traced(x), expected)
 
-    def placeholder(hidden):
-        # Widen the patch window so both traces overlap without the lock.
-        time.sleep(0.2)
-        return hidden.clone()
 
-    def forward(x):
-        return ModuleInfoExtractor.call_with_trace_placeholder(
-            model.moe, x, placeholder=placeholder
-        )
+def test_concurrent_moe_captures_restore_forward(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
 
-    monkeypatch.setattr(model, "forward", forward)
-    errors = []
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    x = torch.randn(5, 8)
+    barrier = threading.Barrier(2)
 
     def trace():
-        capture = ModuleInfoExtractor.capture_for_nnef()
-        try:
-            with capture:
-                torch.jit.trace(model, (x,), check_trace=False)
-        except T2NErrorMisuse as exc:  # never extracted: expected here
-            errors.append(exc)
+        barrier.wait(timeout=10)
+        with MoEFFNExtractor.capture_for_nnef(model):
+            traced = torch.jit.trace(model, (x,), check_trace=False)
+        return [n.kind() for n in traced.moe.graph.nodes()]
 
-    workers = [threading.Thread(target=trace) for _ in range(2)]
-    for worker in workers:
-        worker.start()
-        time.sleep(0.05)
-    for worker in workers:
-        worker.join()
-    assert len(errors) == 2
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(trace) for _ in range(2)]
+        for future in futures:
+            assert "prim::PythonOp" in future.result()
     assert "forward" not in vars(model.moe)

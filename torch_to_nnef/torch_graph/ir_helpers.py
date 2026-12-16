@@ -610,30 +610,9 @@ def _rerouted_parsing(
     if kind == CALL_KIND and not any(
         bool(use) for onode in node.outputs() for use in onode.uses()
     ):
-        _resolve_dropped_placeholder_call(module, node)
         raise T2NErrorTorchOpTranslatedDifferently(
             "This method outputs are not used anywhere in graph"
         )
-
-
-def _resolve_dropped_placeholder_call(module, node: torch._C.Node):
-    """A dead call never reaches the graph, nor does its placeholder body."""
-    # pylint: disable-next=import-outside-toplevel
-    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
-
-    if not ModuleInfoExtractor.has_pending_placeholders():
-        return
-    try:
-        _, submodule = _unfold_graph_getattr_by_node(
-            module, next(node.inputs()).node()
-        )
-    except (AssertionError, AttributeError) as exc:
-        # Not a getattr chain from `self`: dropping it stays as on main.
-        # Any placeholder below it remains unresolved, so the capture
-        # check still reports it.
-        LOGGER.debug("dead call target not resolved: %s", exc)
-        return
-    ModuleInfoExtractor.resolve_dropped_call(submodule)
 
 
 def _extract_op_infos_call_kind(module, traced_module, node, inputs):

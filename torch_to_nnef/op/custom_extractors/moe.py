@@ -32,7 +32,10 @@ import gc
 import importlib
 import logging
 import os
+import threading
 import typing as T
+from contextlib import ExitStack, contextmanager
+from unittest.mock import patch
 
 import nnef
 import numpy as np
@@ -1392,13 +1395,90 @@ def _convert_moe_to_nnef(g, node, name_to_tensor, inference_target):
 # ---------------------------------------------------------------------------
 
 
+class _MoETrace(torch.autograd.Function):
+    """Keep a recognizable prim::PythonOp even for inline module.forward().
+
+    JIT records the original module as a non-tensor argument. The clone
+    must never be lowered on its own. Normal module calls go through the
+    registered extractor, inline calls use the same module and emitter.
+    """
+
+    @staticmethod
+    def forward(ctx, hidden, module):
+        return hidden.clone()
+
+
+_MOE_TRACE_LOCK = threading.RLock()
+
+
+def _trace_forward(module):
+    original = module.forward
+    owner = threading.current_thread()
+
+    def forward(*args, **kwargs):
+        if threading.current_thread() is owner and torch.jit.is_tracing():
+            if len(args) == 1 and not kwargs:
+                return _MoETrace.apply(args[0], module)
+            if not args and len(kwargs) == 1:
+                return _MoETrace.apply(next(iter(kwargs.values())), module)
+        return original(*args, **kwargs)
+
+    return forward
+
+
 class MoEFFNExtractor(ModuleInfoExtractor):
     """Extractor for the reference MoEFFN wrapper."""
 
     MODULE_CLASS: T.Type[nn.Module] = MoEFFN
     SKIP_SHAPE_REPLAY = True
-    # Weights come from the module, outputs from the call boundary types.
-    ALLOWS_TRACE_PLACEHOLDER = True
+    # Only verified single-output blocks. Other families can return a
+    # tuple (sometimes depending on the transformers version) and keep
+    # their real trace so JIT sees the caller's actual Python interface.
+    _HIDDEN_ONLY = {
+        "MoEFFN",
+        "Gemma4RoutedExperts",
+        "NemotronHMoE",
+        "Mistral4MoE",
+    }
+
+    @classmethod
+    @contextmanager
+    def capture_for_nnef(cls, root):
+        """Substitute eligible MoEs for the duration of one NNEF JIT trace."""
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.torch_graph.ir_module_tracer import CHECK_TRACE
+
+        if CHECK_TRACE:
+            # check_trace compares the trace with the original forward.
+            yield
+            return
+        registry = cls.get_registry()
+        blocks = [
+            m
+            for m in root.modules()
+            if type(m).__name__ in cls._HIDDEN_ONLY
+            and issubclass(registry.get(type(m), object), cls)
+        ]
+        with ExitStack() as stack:
+            if blocks:
+                # Concurrent patches of a shared instance must unwind in
+                # order. Other threads still execute its original forward.
+                stack.enter_context(_MOE_TRACE_LOCK)
+            for block in blocks:
+                stack.enter_context(
+                    patch.object(block, "forward", _trace_forward(block))
+                )
+            yield
+
+    @staticmethod
+    def inline_trace_module(node):
+        """Recover only our own marker when JIT inlined module.forward()."""
+        if node.pyobj() != _MoETrace.apply:
+            raise T2NErrorNotImplemented(
+                f"Unsupported PythonOp {node.pyname()}"
+            )
+        (module,) = node.scalar_args()
+        return module
 
     def _infer_outputs(self, torch_graph, provided_outputs, o_args):
         bound = self._bind_traced_outputs(
