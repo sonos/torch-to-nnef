@@ -944,6 +944,10 @@ def test_nemotron_h_adapter_matches_block():
 
 
 def test_nemotron_h_moe_emission(export_only_target, tmp_path, monkeypatch):
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    # check_trace would add eager runs of the block.
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
     block = _nemotron_h_block()
     forward = type(block).forward
 
@@ -1007,14 +1011,20 @@ def test_moe_outputs_bind_routed_hidden_first():
     from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 
     x = torch.randn(1, 5, 16)
-    # Router logits escape the call boundary before the routed output.
+    # The routed output is found by type, not by boundary position.
     graph = _traced_boundary(lambda h: (h[0, :, :4] * 2, h + 1), x)
     boundary, python = MoEFFNExtractor()._infer_outputs(graph, None, (x,))
     assert [out.shape for out in boundary] == [[5, 4], [1, 5, 16]]
     assert python == [boundary[1], boundary[0]]
 
 
-def test_moe_outputs_fall_back_to_eager_when_ambiguous(monkeypatch):
+# Two outputs share the hidden type, or one needs trace values.
+@pytest.mark.parametrize(
+    "outputs",
+    [lambda h: (h * 2, h + 1), lambda h: (h + 1, h.argmax(-1))],
+    ids=["ambiguous", "integer"],
+)
+def test_moe_outputs_fall_back_to_eager(monkeypatch, outputs):
     from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
     from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 
@@ -1023,7 +1033,7 @@ def test_moe_outputs_fall_back_to_eager_when_ambiguous(monkeypatch):
         ModuleInfoExtractor, "_infer_outputs", lambda *_: sentinel
     )
     x = torch.randn(5, 16)
-    graph = _traced_boundary(lambda h: (h * 2, h + 1), x)
+    graph = _traced_boundary(outputs, x)
     assert MoEFFNExtractor()._infer_outputs(graph, None, (x,)) is sentinel
 
 
@@ -1190,11 +1200,17 @@ def test_trace_placeholder_keeps_real_forward_in_other_threads(monkeypatch):
     expected = model.moe(x)
     seen = []
 
+    def trace_elsewhere():
+        traced = torch.jit.trace(model.moe, (x,), check_trace=False)
+        seen.append(traced(x))
+
     def placeholder(hidden):
-        # Runs mid-trace, while the shared instance's forward is patched.
-        worker = threading.Thread(target=lambda: seen.append(model.moe(x)))
-        worker.start()
-        worker.join()
+        # Mid-trace, with the shared instance's forward patched, another
+        # thread traces it outside any NNEF capture.
+        if not seen:
+            worker = threading.Thread(target=trace_elsewhere)
+            worker.start()
+            worker.join()
         return hidden.clone()
 
     def forward(x):
@@ -1207,6 +1223,31 @@ def test_trace_placeholder_keeps_real_forward_in_other_threads(monkeypatch):
     with pytest.raises(T2NErrorMisuse), capture:
         torch.jit.trace(model, (x,), check_trace=False)
     torch.testing.assert_close(seen[0], expected)
+
+
+def test_live_call_of_module_under_dead_parent_is_extracted(
+    export_only_target, tmp_path
+):
+    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+
+    class Root(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dead = _PlaceholderCall()
+            # Not a registered child: still traced as its own CallMethod.
+            self._alias = [self.dead.moe]
+
+        def forward(self, x):
+            _ = self.dead(x)
+            return ModuleInfoExtractor.call_with_trace_placeholder(
+                self._alias[0], x, placeholder=torch.clone
+            )
+
+    path = tmp_path / "alias.nnef.tgz"
+    export_model_to_nnef(
+        Root().eval(), (torch.randn(5, 8),), path, export_only_target()
+    )
+    assert _graph_text(path).count("tract_moe_ffn(") == 1
 
 
 def test_concurrent_trace_placeholders_restore_forward(monkeypatch):

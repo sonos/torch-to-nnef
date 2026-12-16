@@ -1419,7 +1419,9 @@ class MoEFFNExtractor(ModuleInfoExtractor):
         Returns `(boundary_ordered, python_ordered)` like
         `_extract_outputs`, or None when the routed hidden states (python
         output 0, which `_convert_moe_to_nnef` writes) cannot be told apart
-        from the other outputs by their traced type alone.
+        from the other outputs by their traced type alone, or when an
+        integer or boolean output needs the eager replay anyway. Beyond
+        output 0, python order keeps the boundary order.
 
         The boundary follows JIT escape order, not python return order: a
         router-logits output computed first also escapes first. JIT may
@@ -1433,6 +1435,10 @@ class MoEFFNExtractor(ModuleInfoExtractor):
         if len(bound) == 1 and isinstance(bound[0], tg.ir_data.TupleTensors):
             bound = bound[0].data
         traced = [tg.TensorVariable.parse(value) for value in values]
+        if any(t.dtype is not None and t.needs_trace_values for t in traced):
+            # The replay then realises them against the eager results in
+            # python return order, which only the eager path recovers.
+            return None
         if len(traced) == 1:
             # The only output is the routed one, which keeps the input type.
             traced[0].shape = traced[0].shape or list(hidden.shape)

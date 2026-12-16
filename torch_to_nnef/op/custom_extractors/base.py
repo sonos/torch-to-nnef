@@ -166,7 +166,9 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
         """Record that a dead call of *module* left the traced graph.
 
         Its body is never parsed, so placeholders traced anywhere below
-        it are gone with it.
+        it are gone with it. A set is enough: such a submodule belongs to
+        the traced root, so JIT gives each of its live calls its own
+        CallMethod, which reaches the extractor wherever it is called from.
         """
         capture = cls._capture.get()
         if capture is None:
