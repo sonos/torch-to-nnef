@@ -47,6 +47,7 @@ from torch import nn
 from torch_to_nnef import torch_graph as tg
 from torch_to_nnef.dtypes import TORCH_DTYPE_TO_TRACT_STR
 from torch_to_nnef.exceptions import (
+    T2NErrorNotFoundModuleExtractor,
     T2NErrorNotImplemented,
     T2NErrorStrictNNEFSpec,
 )
@@ -1406,6 +1407,10 @@ class _MoETrace(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, hidden, module):
+        # MoEFFN writes into a fresh contiguous buffer. Preserving a
+        # transposed input's strides would break downstream view calls.
+        if isinstance(module, MoEFFN):
+            return hidden.clone(memory_format=torch.contiguous_format)
         return hidden.clone()
 
 
@@ -1488,6 +1493,10 @@ class MoEFFNExtractor(ModuleInfoExtractor):
                 # order. Other threads still execute its original forward.
                 stack.enter_context(_MOE_TRACE_LOCK)
             for block in blocks:
+                # Check under the lock, after any concurrent capture has
+                # restored the instance. Its own forward can change the math.
+                if "forward" in vars(block):
+                    continue
                 stack.enter_context(
                     patch.object(block, "forward", _trace_forward(block))
                 )
@@ -1502,6 +1511,18 @@ class MoEFFNExtractor(ModuleInfoExtractor):
             )
         (module,) = node.scalar_args()
         return module
+
+    def _generate_in_torch_graph(
+        self, torch_graph, provided_inputs, provided_outputs
+    ):
+        # A normal module call still reaches the class-based extractor
+        # after tracing. Parse an instance override's actual graph instead.
+        module = torch_graph.tracer.mod
+        if "forward" in vars(module):
+            raise T2NErrorNotFoundModuleExtractor(type(module))
+        super()._generate_in_torch_graph(
+            torch_graph, provided_inputs, provided_outputs
+        )
 
     def _infer_outputs(self, torch_graph, provided_outputs, o_args):
         bound = self._bind_traced_outputs(

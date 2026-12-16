@@ -281,14 +281,10 @@ def test_offloaded_moe_export_skips_routing(
             )
             setattr(module, name, nn.Parameter(weight, requires_grad=False))
 
-    original = block.forward
     calls = []
-
-    def count_forward(*args, **kwargs):
-        calls.append(torch.jit.is_tracing())
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(block, "forward", count_forward)
+    block.gate.register_forward_pre_hook(
+        lambda *_: calls.append(torch.jit.is_tracing())
+    )
     monkeypatch.setenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", "1")
     monkeypatch.setattr(
         TractCli,
@@ -307,7 +303,7 @@ def test_offloaded_moe_export_skips_routing(
             TractNNEF("0.23.11", check_io=False),
         )
     assert calls == [False]  # only the reference forward
-    assert block.forward is count_forward
+    assert "forward" not in vars(block)
     assert "FakeTensor/JIT boundary failure" not in caplog.text
     with tarfile.open(path) as archive:
         graph = next(m for m in archive if m.name.endswith("graph.nnef"))

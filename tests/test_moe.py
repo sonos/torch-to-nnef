@@ -1114,6 +1114,43 @@ def test_moe_inline_and_normal_call_match_module(inference_target, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_moe_transposed_input_allows_flat_view(inference_target):
+    _skip_if_unsupported(inference_target)
+
+    class Model(MoEFFNWrapper):
+        def forward(self, x):
+            return self.moe(x.t()).view(-1)
+
+    check_model_io_test(
+        model=Model(4, 8, 16).eval(),
+        test_input=(torch.randn(8, 5),),
+        inference_target=inference_target,
+    )
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("inline", [False, True])
+def test_moe_instance_override(inference_target, inline):
+    _skip_if_unsupported(inference_target)
+
+    class Model(MoEFFNWrapper):
+        def forward(self, x):
+            return self.moe.forward(x) if inline else self.moe(x)
+
+    def custom_forward(x) -> torch.Tensor:
+        return x + 2.0
+
+    model = Model(4, 8, 16).eval()
+    model.moe.forward = custom_forward
+    check_model_io_test(
+        model=model,
+        test_input=(torch.randn(5, 8),),
+        inference_target=inference_target,
+    )
+    assert model.moe.forward is custom_forward
+
+
 def test_unrelated_python_op_is_rejected(export_only_target, tmp_path):
     # Matching the JIT name alone would misidentify this unrelated op.
     class _MoETrace(torch.autograd.Function):
@@ -1182,12 +1219,12 @@ def test_moe_capture_restores_forward_on_failure(monkeypatch):
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
     model = MoEFFNWrapper(4, 8, 16)
     original = model.moe.forward
-    monkeypatch.setattr(model.moe, "forward", original)
     capture = MoEFFNExtractor.capture_for_nnef(model)
     with pytest.raises(RuntimeError, match="trace failed"), capture:
-        assert model.moe.forward is not original
+        assert "forward" in vars(model.moe)
         raise RuntimeError("trace failed")
-    assert model.moe.forward is original
+    assert "forward" not in vars(model.moe)
+    assert model.moe.forward == original
 
 
 def test_other_thread_keeps_real_moe_forward(monkeypatch):

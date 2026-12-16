@@ -246,17 +246,13 @@ def _multimodal_sample(exporter, reference, larger=False):
     return raw, inputs, expected.numpy(), next_expected.numpy()
 
 
-def test_gemma4_moe_skips_router_during_capture(tmp_path, monkeypatch):
+def test_gemma4_moe_skips_router_during_capture(tmp_path):
     model = _model(_moe_config())
     block = Gemma4MoEFFN(model.model.language_model.layers[0]).eval()
     calls = []
-    original = block.routed.forward
-
-    def counted(normalized):
-        calls.append(torch.jit.is_tracing())
-        return original(normalized)
-
-    monkeypatch.setattr(block.routed, "forward", counted)
+    block.routed.router.proj.register_forward_pre_hook(
+        lambda *_: calls.append(torch.jit.is_tracing())
+    )
     target = _target(_exporter(model))
     with torch.no_grad():
         export_model_to_nnef(
