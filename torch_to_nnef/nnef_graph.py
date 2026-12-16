@@ -71,16 +71,17 @@ class TorchToNGraphExtractor:
         self.model = model
         LOGGER.info("start to translate PyTorch to internal IR")
         if ir_graph is None:
-            self._torch_ir_graph = module_tracer_into_ir_graph(
-                TorchModuleTracer(
-                    model,
-                    args=args,
-                ),
-                forced_inputs_names=forced_inputs_names,
-                forced_outputs_names=forced_outputs_names,
-                nnef_variable_naming_scheme=nnef_variable_naming_scheme,
-                is_root_module=True,
-            )
+            with ModuleInfoExtractor.capture_for_nnef():
+                self._torch_ir_graph = module_tracer_into_ir_graph(
+                    TorchModuleTracer(
+                        model,
+                        args=args,
+                    ),
+                    forced_inputs_names=forced_inputs_names,
+                    forced_outputs_names=forced_outputs_names,
+                    nnef_variable_naming_scheme=nnef_variable_naming_scheme,
+                    is_root_module=True,
+                )
         else:
             self._torch_ir_graph = ir_graph
         LOGGER.info("translated PyTorch to internal IR")

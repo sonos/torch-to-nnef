@@ -23,6 +23,10 @@ from torch_to_nnef.op.custom_extractors import (
 from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.opaque import OpaqueTensorRef
+from torch_to_nnef.tensor.residency import (
+    TensorResidencyPool,
+    active_tensor_residency,
+)
 from torch_to_nnef_llm.models.handlers.base import (
     ArchitectureHandler,
     IOSpec,
@@ -109,6 +113,30 @@ def attention_forward(attn, hidden, key_in, value_in, mask):
     return attn.o_proj(out), key, value
 
 
+def _moe_forward(mixer, hidden):
+    if torch.jit.is_tracing():
+        if (
+            isinstance(mixer.gate.weight, OpaqueTensorRef)
+            # Older core packages do not signal custom extraction.
+            and hasattr(MoEFFNExtractor, "is_capturing")
+            and MoEFFNExtractor.is_capturing(mixer)
+        ):
+            # Keep a distinct CallMethod output. The NNEF extractor reads
+            # weights directly, so no fake activation reaches the router.
+            with patch.object(mixer, "forward", torch.clone):
+                return mixer(hidden)
+    elif (
+        isinstance(mixer.experts.up_proj, OffloadedTensor)
+        and active_tensor_residency() is None
+    ):
+        # HF eager routing indexes the same stacked up/down tensors for
+        # each selected expert. Read each once per reference forward and
+        # release this block before advancing to the next decoder layer.
+        with TensorResidencyPool() as pool, pool.scope():
+            return mixer(hidden)
+    return mixer(hidden)
+
+
 def decoder_forward(backbone, config, hidden, states, mask):
     """Run every block over `hidden` [1, S, D], threading layer states."""
     states = list(states)
@@ -127,21 +155,8 @@ def decoder_forward(backbone, config, hidden, states, mask):
                 layer.mixer, normed, states.pop(0), states.pop(0), mask
             )
             new_states += [key, value]
-        elif (
-            layer.block_type == "moe"
-            and torch.jit.is_tracing()
-            and isinstance(layer.mixer.gate.weight, OpaqueTensorRef)
-            and issubclass(
-                MoEFFNExtractor.get_registry().get(type(layer.mixer), object),
-                MoEFFNExtractor,
-            )
-        ):
-            # JIT only needs the CallMethod boundary. The extractor reads
-            # routing and expert weights directly from the original module.
-            # A distinct output keeps that boundary without routing fake
-            # activations through the real correction bias or paging experts in.
-            with patch.object(layer.mixer, "forward", torch.clone):
-                out = layer.mixer(normed)
+        elif layer.block_type == "moe":
+            out = _moe_forward(layer.mixer, normed)
         else:
             out = layer.mixer(normed)
         hidden = residual + out

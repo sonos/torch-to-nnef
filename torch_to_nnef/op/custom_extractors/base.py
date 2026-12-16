@@ -1,4 +1,6 @@
 import typing as T
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import torch
 from torch import nn
@@ -46,6 +48,23 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
     MODULE_CLASS: T.Optional[T.Type[nn.Module]] = None
 
     SKIP_SHAPE_REPLAY = False
+    _capturing = ContextVar("t2n_custom_extraction", default=False)
+
+    @classmethod
+    @contextmanager
+    def capture_for_nnef(cls):
+        """Allow trace placeholders only when NNEF will lower the module."""
+        token = cls._capturing.set(True)
+        try:
+            yield
+        finally:
+            cls._capturing.reset(token)
+
+    @classmethod
+    def is_capturing(cls, module: nn.Module) -> bool:
+        return cls._capturing.get() and issubclass(
+            cls.get_registry().get(type(module), object), cls
+        )
 
     def __init__(self):
         if self.MODULE_CLASS is None:
