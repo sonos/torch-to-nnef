@@ -219,8 +219,10 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
         assert torch_graph.outputs == []
         self._generate_in_torch_graph(torch_graph, *args, **kwargs)
         capture = self._capture.get()
-        if capture is not None:
-            capture.resolved.add(id(torch_graph.tracer.mod))
+        key = id(torch_graph.tracer.mod)
+        # `placeholders` keeps its modules alive, so their ids stay unique.
+        if capture is not None and key in capture.placeholders:
+            capture.resolved.add(key)
         # ensure correctly populated graph
         # assert torch_graph.inputs <== exception for QTensor
         assert torch_graph.data_nodes

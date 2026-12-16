@@ -1440,7 +1440,12 @@ class MoEFFNExtractor(ModuleInfoExtractor):
             # python return order, which only the eager path recovers.
             return None
         if len(traced) == 1:
-            # The only output is the routed one, which keeps the input type.
+            # The only output is the routed one, which keeps the input type,
+            # unless JIT kept only a router output used by the caller.
+            if traced[0].shape is not None and list(traced[0].shape) != list(
+                hidden.shape
+            ):
+                return None
             traced[0].shape = traced[0].shape or list(hidden.shape)
             traced[0].dtype = traced[0].dtype or hidden.dtype
             hidden_ix = 0

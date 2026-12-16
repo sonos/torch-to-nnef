@@ -1018,11 +1018,16 @@ def test_moe_outputs_bind_routed_hidden_first():
     assert python == [boundary[1], boundary[0]]
 
 
-# Two outputs share the hidden type, or one needs trace values.
+# Two outputs share the hidden type, one needs trace values, or the only
+# output kept by JIT is not the routed one.
 @pytest.mark.parametrize(
     "outputs",
-    [lambda h: (h * 2, h + 1), lambda h: (h + 1, h.argmax(-1))],
-    ids=["ambiguous", "integer"],
+    [
+        lambda h: (h * 2, h + 1),
+        lambda h: (h + 1, h.argmax(-1)),
+        lambda h: h[:, :4] * 2,
+    ],
+    ids=["ambiguous", "integer", "router_only"],
 )
 def test_moe_outputs_fall_back_to_eager(monkeypatch, outputs):
     from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor

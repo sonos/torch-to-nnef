@@ -623,9 +623,16 @@ def _resolve_dropped_placeholder_call(module, node: torch._C.Node):
 
     if not ModuleInfoExtractor.has_pending_placeholders():
         return
-    _, submodule = _unfold_graph_getattr_by_node(
-        module, next(node.inputs()).node()
-    )
+    try:
+        _, submodule = _unfold_graph_getattr_by_node(
+            module, next(node.inputs()).node()
+        )
+    except (AssertionError, AttributeError) as exc:
+        # Not a getattr chain from `self`: dropping it stays as on main.
+        # Any placeholder below it remains unresolved, so the capture
+        # check still reports it.
+        LOGGER.debug("dead call target not resolved: %s", exc)
+        return
     ModuleInfoExtractor.resolve_dropped_call(submodule)
 
 
