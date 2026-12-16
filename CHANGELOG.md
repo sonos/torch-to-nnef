@@ -3,6 +3,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- **MoE export without eager routing** (core): during NNEF tracing, single-output MoE blocks (`MoEFFN`, Gemma4 routed experts, NemotronH and Mistral4 MoE) are traced through a marker instead of their routing, and MoE output shapes come from the traced types instead of an eager replay of the block. Exports with offloaded, opaque or Q4_0-marked expert weights no longer page the experts in or fall back to the concrete FakeTensor/JIT retry. Outputs are bound by type, so the routed output lands on the right tensor when JIT reorders or prunes router outputs; integer outputs and ambiguous cases keep the eager replay. Inline `moe.forward(x)` calls, chained ones included, now export. The FakeTensor/JIT retry warning now names the operands and the op that failed.
+- **NemotronH offloaded experts** (LLM): the reference forward reads each offloaded stacked expert tensor once per MoE block instead of once per selected expert.
+- **Shared submodules** (core): naming tensors no longer fails with `KeyError` when one module is reachable under several paths, such as a block held by two parents, on torch >= 2.0.
+- **Gemma4 on transformers >= 5.20** (LLM): read each layer's head size and key/value head count from the resolved `per_layer_config`, since `global_head_dim` and `num_global_key_value_heads` are no longer config attributes there, so the KV caches built for export match the model again. Half-precision exports with audio bake the conformer's blocked attention mask from the eager mask, as the SDPA boolean mask made transformers' mask conversion fail.
+
 ## [0.26.0] - 2026-12-15
 
 ### Fixed

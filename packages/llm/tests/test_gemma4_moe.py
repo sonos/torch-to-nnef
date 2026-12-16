@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 from multimodal_dummy import DummyTokenizer, _graph_nnef
-from test_gemma4_vl import _dummy_config
+from test_gemma4_vl import _dummy_config, _vision_kwargs
 from transformers import Gemma4ForConditionalGeneration
 
 from torch_to_nnef import export_model_to_nnef
@@ -26,20 +26,20 @@ from torch_to_nnef_llm.multimodal_exporter import MultiModalExporter
 
 
 def _moe_config(audio=False):
-    config = _dummy_config()
-    text = config.text_config
-    text.enable_moe_block = True
-    text.num_experts = 4
-    text.top_k_experts = 2
-    text.moe_intermediate_size = 32
-    text.hidden_size_per_layer_input = 32 if audio else 0
-    text.use_bidirectional_attention = "vision"
-    text.layer_types = ["sliding_attention", "full_attention"]
-    text.global_head_dim = 64
-    text.num_key_value_heads = 2
-    text.num_global_key_value_heads = 1
-    text.attention_k_eq_v = True
-    text.final_logit_softcapping = 3.0
+    config = _dummy_config(
+        enable_moe_block=True,
+        num_experts=4,
+        top_k_experts=2,
+        moe_intermediate_size=32,
+        hidden_size_per_layer_input=32 if audio else 0,
+        use_bidirectional_attention="vision",
+        layer_types=["sliding_attention", "full_attention"],
+        global_head_dim=64,
+        num_key_value_heads=2,
+        num_global_key_value_heads=1,
+        attention_k_eq_v=True,
+        final_logit_softcapping=3.0,
+    )
     if not audio:
         config.audio_config = None
     return config
@@ -176,11 +176,11 @@ def _multimodal_sample(exporter, reference, larger=False):
     image = torch.rand(1, side, side, patch_dim)
     video = torch.rand_like(image)
     raw = {"vision": (image,), "video": (video,)}
-    kwargs = dict(
-        pixel_values=image.reshape(1, side * side, patch_dim),
-        image_position_ids=positions,
-        pixel_values_videos=video.reshape(1, 1, side * side, patch_dim),
-        video_position_ids=positions.unsqueeze(0),
+    kwargs = _vision_kwargs(
+        reference,
+        image.reshape(1, side * side, patch_dim),
+        video.reshape(1, side * side, patch_dim),
+        positions,
     )
     if config.audio_config is not None:
         ac = config.audio_config

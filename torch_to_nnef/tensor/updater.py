@@ -7,7 +7,11 @@ import torch
 from torch_to_nnef.exceptions import T2NErrorInconsistentTensor, T2NErrorMisuse
 from torch_to_nnef.tensor.named import NamedTensor
 from torch_to_nnef.tensor.opaque import OpaqueTensor, OpaqueTensorRef
-from torch_to_nnef.tensor.utils import get_named_buffers, get_named_parameters
+from torch_to_nnef.tensor.utils import (
+    get_named_buffers,
+    get_named_modules,
+    get_named_parameters,
+)
 from torch_to_nnef.utils import torch_version
 
 
@@ -88,8 +92,13 @@ class ModTensorUpdater:
 
         self.id_to_names = {k: frozenset(v) for k, v in id_to_names.items()}
         self.name_to_parent_module = {}
-        self.id_to_modules = defaultdict(list)
-        for mod_name, mod in model.named_modules():
+        self.id_to_modules: T.Dict[int, T.List[torch.nn.Module]] = defaultdict(
+            list
+        )
+        # Tensor names cover every path to a shared module, so visit the
+        # module under each of them: otherwise only its first path gets a
+        # parent module and updating a tensor by any other name fails.
+        for mod_name, mod in get_named_modules(model, remove_duplicate=False):
             if add_unregistred_tensor:
                 for attr_name, attr_val in mod.__dict__.items():
                     id_tensor = id(attr_val)
@@ -114,7 +123,9 @@ class ModTensorUpdater:
                     tensor = mod._buffers[t_local_name]
                 else:
                     tensor = getattr(mod, t_local_name)
-                self.id_to_modules[id(tensor)].append(mod)
+                owners = self.id_to_modules[id(tensor)]
+                if not any(owner is mod for owner in owners):
+                    owners.append(mod)
                 self.name_to_parent_module[t_name] = mod
 
         self.model = model

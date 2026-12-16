@@ -153,3 +153,20 @@ def test_add_parameter_if_unset():
         name="embedding.weight",
         new_tensor=nn.Parameter(new_tensor),
     )
+
+
+@skipif_unsupported_tensor_updater
+def test_update_shared_module_under_every_path():
+    shared = nn.Linear(3, 3)
+    model = nn.ModuleDict(
+        {"a": nn.Sequential(shared), "b": nn.Sequential(shared), "c": shared}
+    )
+    updater = ModTensorUpdater(model)
+    assert {"a.0.weight", "b.0.weight", "c.weight"} <= set(
+        updater.name_to_parent_module
+    )
+    # A dtype change takes the per-name path, which reached every alias.
+    new = torch.zeros(3, 3, dtype=torch.float64)
+    updater.update_by_ref(shared.weight, new, enforce_tensor_consistency=False)
+    assert shared.weight.dtype == torch.float64
+    assert model["a"][0] is model["c"] is shared

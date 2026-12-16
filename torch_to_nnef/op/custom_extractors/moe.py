@@ -30,6 +30,7 @@ added on top of the routed output, not baked into the op.
 
 import gc
 import importlib
+import inspect
 import logging
 import os
 import threading
@@ -553,7 +554,7 @@ class Gemma4RoutedExperts(nn.Module):
         self.experts = experts
         self.expert_norm = expert_norm
 
-    def forward(self, normalized):
+    def forward(self, normalized) -> torch.Tensor:
         scores = self.router.proj(
             normalized * self.router.scale * self.router.scalar_root_size
         )
@@ -1411,6 +1412,25 @@ class _MoETrace(torch.autograd.Function):
 _MOE_TRACE_LOCK = threading.RLock()
 
 
+def _returns_hidden_only(module_cls) -> bool:
+    """Whether *module_cls* still declares a single-tensor forward.
+
+    The trace substitute returns one tensor. A release that turns the
+    block into `(hidden, router_logits)` would make callers unpack that
+    tensor along dim 0, so such a block keeps its real trace instead.
+    """
+    annotation = inspect.signature(module_cls.forward).return_annotation
+    if annotation in (torch.Tensor, "torch.Tensor", "Tensor"):
+        return True
+    LOGGER.debug(
+        "%s.forward is annotated %r, not a single tensor: tracing its real "
+        "forward",
+        module_cls.__name__,
+        annotation,
+    )
+    return False
+
+
 def _trace_forward(module):
     original = module.forward
     owner = threading.current_thread()
@@ -1434,6 +1454,8 @@ class MoEFFNExtractor(ModuleInfoExtractor):
     # Only verified single-output blocks. Other families can return a
     # tuple (sometimes depending on the transformers version) and keep
     # their real trace so JIT sees the caller's actual Python interface.
+    # A block must also still declare `-> torch.Tensor`, see
+    # `_returns_hidden_only`.
     _HIDDEN_ONLY = {
         "MoEFFN",
         "Gemma4RoutedExperts",
@@ -1458,6 +1480,7 @@ class MoEFFNExtractor(ModuleInfoExtractor):
             for m in root.modules()
             if type(m).__name__ in cls._HIDDEN_ONLY
             and issubclass(registry.get(type(m), object), cls)
+            and _returns_hidden_only(type(m))
         ]
         with ExitStack() as stack:
             if blocks:

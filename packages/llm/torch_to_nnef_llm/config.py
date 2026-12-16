@@ -186,7 +186,24 @@ class HFConfigHelper:
             return self.conf.text_config
         return self.conf
 
+    def _decoder_layer_conf(self, layer_idx: T.Optional[int]):
+        """Resolved config of one decoder layer, if layers differ.
+
+        Heterogeneous configs (transformers >= 5.20, e.g. Gemma4) consume
+        per-layer-type fields such as `global_head_dim` at init and expose
+        each layer's values through `per_layer_config[layer_idx]` instead.
+        """
+        decoder_conf = self.decoder_conf
+        if layer_idx is None or not getattr(
+            decoder_conf, "is_heterogeneous", False
+        ):
+            return None
+        return decoder_conf.per_layer_config[layer_idx]
+
     def get_head_dim(self, layer_idx: T.Optional[int] = None):
+        layer_conf = self._decoder_layer_conf(layer_idx)
+        if getattr(layer_conf, "head_dim", None) is not None:
+            return int(layer_conf.head_dim)
         decoder_conf = self.decoder_conf
         if (
             decoder_conf.model_type == "gemma4_text"
@@ -200,6 +217,9 @@ class HFConfigHelper:
         return int(decoder_conf.hidden_size / decoder_conf.num_attention_heads)
 
     def get_num_kv_heads(self, layer_idx: int):
+        layer_conf = self._decoder_layer_conf(layer_idx)
+        if getattr(layer_conf, "num_key_value_heads", None) is not None:
+            return int(layer_conf.num_key_value_heads)
         decoder_conf = self.decoder_conf
         if (
             decoder_conf.model_type == "gemma4_text"

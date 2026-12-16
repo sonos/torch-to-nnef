@@ -954,7 +954,8 @@ def test_nemotron_h_moe_emission(export_only_target, tmp_path, monkeypatch):
 
     calls = []
 
-    def trace_only(self, x):
+    # Keep the declared single-tensor interface the capture relies on.
+    def trace_only(self, x) -> torch.Tensor:
         calls.append(torch.jit.is_tracing())
         return forward(self, x)
 
@@ -1145,9 +1146,7 @@ class _DeadCall(nn.Module):
 
 
 @pytest.mark.parametrize("nested", [False, True])
-def test_dead_trace_placeholder_call_is_dropped(
-    export_only_target, tmp_path, nested
-):
+def test_dead_moe_call_is_dropped(export_only_target, tmp_path, nested):
     inner = MoEFFNWrapper(4, 8, 16)
     model = _DeadCall(_DeadCall(inner) if nested else inner).eval()
     path = tmp_path / "dead.nnef.tgz"
@@ -1215,17 +1214,84 @@ def test_concurrent_moe_captures_restore_forward(monkeypatch):
 
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
     model = MoEFFNWrapper(4, 8, 16).eval()
-    x = torch.randn(5, 8)
-    barrier = threading.Barrier(2)
+    first_in, second_in, first_out = (threading.Event() for _ in range(3))
 
-    def trace():
-        barrier.wait(timeout=10)
+    # Without the lock the second capture patches over the first, the first
+    # unwinds first, and the second then restores the first's wrapper. With
+    # it, the second capture only starts once the first has unwound, so the
+    # bounded waits just time out instead of deadlocking.
+    def first():
         with MoEFFNExtractor.capture_for_nnef(model):
-            traced = torch.jit.trace(model, (x,), check_trace=False)
-        return [n.kind() for n in traced.moe.graph.nodes()]
+            first_in.set()
+            second_in.wait(timeout=0.5)
+        first_out.set()
+
+    def second():
+        first_in.wait(timeout=10)
+        with MoEFFNExtractor.capture_for_nnef(model):
+            second_in.set()
+            first_out.wait(timeout=0.5)
 
     with ThreadPoolExecutor(2) as pool:
-        futures = [pool.submit(trace) for _ in range(2)]
-        for future in futures:
-            assert "prim::PythonOp" in future.result()
+        for future in [pool.submit(first), pool.submit(second)]:
+            future.result()
     assert "forward" not in vars(model.moe)
+    x = torch.randn(5, 8)
+    with MoEFFNExtractor.capture_for_nnef(model):
+        traced = torch.jit.trace(model, (x,), check_trace=False)
+    assert "prim::PythonOp" in [n.kind() for n in traced.moe.graph.nodes()]
+
+
+def test_moe_capture_skips_blocks_not_declaring_one_tensor(monkeypatch):
+    import typing as T
+
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    forward = MoEFFN.forward
+
+    def tuple_forward(self, x) -> T.Tuple[torch.Tensor, torch.Tensor]:
+        return forward(self, x)
+
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    with MoEFFNExtractor.capture_for_nnef(model):
+        assert "forward" in vars(model.moe)
+    # A release returning (hidden, router_logits) keeps its real trace.
+    monkeypatch.setattr(MoEFFN, "forward", tuple_forward)
+    with MoEFFNExtractor.capture_for_nnef(model):
+        assert "forward" not in vars(model.moe)
+
+
+class _InlineMoE(nn.Module):
+    def __init__(self, moe):
+        super().__init__()
+        self.moe = moe
+
+    def forward(self, x):
+        return self.moe.forward(x) * 2
+
+
+class _SharedMoE(nn.Module):
+    """One MoE under two parents, called inline there and directly here."""
+
+    def __init__(self):
+        super().__init__()
+        moe = MoEFFN(num_experts=4, d_model=8, d_hidden=16)
+        self.a = _InlineMoE(moe)
+        self.b = _InlineMoE(moe)
+        self.c = moe
+
+    def forward(self, x):
+        return self.a(x) + self.b(x + 1) + self.c(x - 1)
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_moe_shared_by_parents_and_called_inline(inference_target):
+    _skip_if_unsupported(inference_target)
+    check_model_io_test(
+        model=_SharedMoE().eval(),
+        test_input=(torch.randn(5, 8),),
+        input_names=["tokens"],
+        output_names=["output"],
+        inference_target=inference_target,
+    )

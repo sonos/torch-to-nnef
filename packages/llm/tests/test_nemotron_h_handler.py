@@ -244,7 +244,7 @@ def test_eager_experts_read_stacked_weights_once_per_block(
 
 
 @torch.no_grad()
-def test_standalone_jit_keeps_opaque_moe(tiny_model, tmp_path):
+def test_standalone_jit_moe_forward_matches_eager(tiny_model, tmp_path):
     from torch_to_nnef.tensor.offload import OffloadedTensor
     from torch_to_nnef.tensor.opaque import (
         materialized_opaque_trace,
