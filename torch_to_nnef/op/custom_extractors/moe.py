@@ -1418,14 +1418,21 @@ _MOE_TRACE_LOCK = threading.RLock()
 
 
 def _returns_hidden_only(module_cls) -> bool:
-    """Whether *module_cls* still declares a single-tensor forward.
+    """Whether *module_cls* does not declare a non-tensor forward result.
 
     The trace substitute returns one tensor. A release that turns the
-    block into `(hidden, router_logits)` would make callers unpack that
-    tensor along dim 0, so such a block keeps its real trace instead.
+    block into `(hidden, router_logits)` and says so in its annotation
+    would make callers unpack that tensor along dim 0, so such a block
+    keeps its real trace instead. An unannotated forward is trusted, as
+    `_HIDDEN_ONLY` lists only blocks verified to return one tensor.
     """
     annotation = inspect.signature(module_cls.forward).return_annotation
-    if annotation in (torch.Tensor, "torch.Tensor", "Tensor"):
+    if annotation in (
+        inspect.Signature.empty,
+        torch.Tensor,
+        "torch.Tensor",
+        "Tensor",
+    ):
         return True
     LOGGER.debug(
         "%s.forward is annotated %r, not a single tensor: tracing its real "
@@ -1436,8 +1443,30 @@ def _returns_hidden_only(module_cls) -> bool:
     return False
 
 
-def _trace_forward(module):
-    original = module.forward
+def _computation_attr(module) -> T.Optional[str]:
+    """Attribute holding *module*'s own computation, None when overridden.
+
+    An instance `forward` normally replaces the class math, and its real
+    graph must be traced. Accelerate hooks are the exception: they set an
+    instance `forward` that runs `pre_forward`, the original bound
+    `_old_forward`, then `post_forward`, so the class math is unchanged
+    and lives in `_old_forward`.
+    """
+    own = vars(module)
+    if "forward" not in own:
+        return "forward"
+    old = own.get("_old_forward")
+    if (
+        "_hf_hook" in own
+        and getattr(old, "__self__", None) is module
+        and getattr(old, "__func__", None) is type(module).forward
+    ):
+        return "_old_forward"
+    return None
+
+
+def _trace_forward(module, attr):
+    original = getattr(module, attr)
     owner = threading.current_thread()
 
     def forward(*args, **kwargs):
@@ -1459,7 +1488,7 @@ class MoEFFNExtractor(ModuleInfoExtractor):
     # Only verified single-output blocks. Other families can return a
     # tuple (sometimes depending on the transformers version) and keep
     # their real trace so JIT sees the caller's actual Python interface.
-    # A block must also still declare `-> torch.Tensor`, see
+    # A block annotated with a non-tensor result is skipped too, see
     # `_returns_hidden_only`.
     _HIDDEN_ONLY = {
         "MoEFFN",
@@ -1495,10 +1524,13 @@ class MoEFFNExtractor(ModuleInfoExtractor):
             for block in blocks:
                 # Check under the lock, after any concurrent capture has
                 # restored the instance. Its own forward can change the math.
-                if "forward" in vars(block):
+                attr = _computation_attr(block)
+                if attr is None:
                     continue
+                # Behind an accelerate hook, keep the hook's device and
+                # offload handling around the substitute.
                 stack.enter_context(
-                    patch.object(block, "forward", _trace_forward(block))
+                    patch.object(block, attr, _trace_forward(block, attr))
                 )
             yield
 
@@ -1518,7 +1550,7 @@ class MoEFFNExtractor(ModuleInfoExtractor):
         # A normal module call still reaches the class-based extractor
         # after tracing. Parse an instance override's actual graph instead.
         module = torch_graph.tracer.mod
-        if "forward" in vars(module):
+        if _computation_attr(module) is None:
             raise T2NErrorNotFoundModuleExtractor(type(module))
         super()._generate_in_torch_graph(
             torch_graph, provided_inputs, provided_outputs

@@ -1,5 +1,6 @@
 """Tests for MoE FFN export to tract_moe_ffn operator."""
 
+import functools
 import re
 import tarfile
 import tempfile
@@ -1151,6 +1152,72 @@ def test_moe_instance_override(inference_target, inline):
     assert model.moe.forward is custom_forward
 
 
+class _CountingHook:
+    """Accelerate-style hook: pass-through, counting the calls it wraps."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def pre_forward(self, module, *args, **kwargs):
+        self.calls += 1
+        return args, kwargs
+
+    def post_forward(self, module, output):
+        return output
+
+
+def _add_accelerate_style_hook(module, hook):
+    """Mirror accelerate's `add_hook_to_module` instance wiring."""
+    old_forward = module.forward
+    module._old_forward = old_forward
+    module._hf_hook = hook
+
+    def new_forward(module, *args, **kwargs):
+        args, kwargs = module._hf_hook.pre_forward(module, *args, **kwargs)
+        output = module._old_forward(*args, **kwargs)
+        return module._hf_hook.post_forward(module, output)
+
+    module.forward = functools.update_wrapper(
+        partial(new_forward, module), old_forward
+    )
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_moe_behind_accelerate_hook_is_extracted(
+    export_only_target, tmp_path, inline
+):
+    class Model(MoEFFNWrapper):
+        def forward(self, x):
+            return self.moe.forward(x) if inline else self.moe(x)
+
+    model = Model(4, 8, 16).eval()
+    hook = _CountingHook()
+    _add_accelerate_style_hook(model.moe, hook)
+    hooked_forward = model.moe.forward
+    old_forward = model.moe._old_forward
+    path = tmp_path / "hooked.nnef.tgz"
+    export_model_to_nnef(
+        model, (torch.randn(5, 8),), path, export_only_target()
+    )
+    # The hook keeps the class math: extract it, still through the hook.
+    assert _graph_text(path).count("tract_moe_ffn(") == 1
+    assert hook.calls > 0
+    assert model.moe.forward is hooked_forward
+    assert model.moe._old_forward is old_forward
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_moe_behind_accelerate_hook_matches_eager(inference_target):
+    _skip_if_unsupported(inference_target)
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    _add_accelerate_style_hook(model.moe, _CountingHook())
+    check_model_io_test(
+        model=model,
+        test_input=(torch.randn(5, 8),),
+        inference_target=inference_target,
+    )
+
+
 def test_unrelated_python_op_is_rejected(export_only_target, tmp_path):
     # Matching the JIT name alone would misidentify this unrelated op.
     class _MoETrace(torch.autograd.Function):
@@ -1279,7 +1346,7 @@ def test_concurrent_moe_captures_restore_forward(monkeypatch):
     assert "prim::PythonOp" in [n.kind() for n in traced.moe.graph.nodes()]
 
 
-def test_moe_capture_skips_blocks_not_declaring_one_tensor(monkeypatch):
+def test_moe_capture_skips_blocks_declaring_non_tensor(monkeypatch):
     import typing as T
 
     from torch_to_nnef.torch_graph import ir_module_tracer
@@ -1287,10 +1354,17 @@ def test_moe_capture_skips_blocks_not_declaring_one_tensor(monkeypatch):
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
     forward = MoEFFN.forward
 
+    def untyped_forward(self, x):
+        return forward(self, x)
+
     def tuple_forward(self, x) -> T.Tuple[torch.Tensor, torch.Tensor]:
         return forward(self, x)
 
     model = MoEFFNWrapper(4, 8, 16).eval()
+    with MoEFFNExtractor.capture_for_nnef(model):
+        assert "forward" in vars(model.moe)
+    # An unannotated forward is trusted, as `_HIDDEN_ONLY` is verified.
+    monkeypatch.setattr(MoEFFN, "forward", untyped_forward)
     with MoEFFNExtractor.capture_for_nnef(model):
         assert "forward" in vars(model.moe)
     # A release returning (hidden, router_logits) keeps its real trace.
