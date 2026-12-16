@@ -11,6 +11,7 @@ an explicit graph input and output:
 """
 
 import typing as T
+from unittest.mock import patch
 
 import torch
 import torch.nn.functional as F
@@ -19,7 +20,9 @@ from torch_to_nnef.op.custom_extractors import (
     CausalConvUpdateReified,
     Mamba2RecurrentReified,
 )
+from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 from torch_to_nnef.tensor.offload import OffloadedTensor
+from torch_to_nnef.tensor.opaque import OpaqueTensorRef
 from torch_to_nnef_llm.models.handlers.base import (
     ArchitectureHandler,
     IOSpec,
@@ -124,6 +127,21 @@ def decoder_forward(backbone, config, hidden, states, mask):
                 layer.mixer, normed, states.pop(0), states.pop(0), mask
             )
             new_states += [key, value]
+        elif (
+            layer.block_type == "moe"
+            and torch.jit.is_tracing()
+            and isinstance(layer.mixer.gate.weight, OpaqueTensorRef)
+            and issubclass(
+                MoEFFNExtractor.get_registry().get(type(layer.mixer), object),
+                MoEFFNExtractor,
+            )
+        ):
+            # JIT only needs the CallMethod boundary. The extractor reads
+            # routing and expert weights directly from the original module.
+            # A distinct output keeps that boundary without routing fake
+            # activations through the real correction bias or paging experts in.
+            with patch.object(layer.mixer, "forward", torch.clone):
+                out = layer.mixer(normed)
         else:
             out = layer.mixer(normed)
         hidden = residual + out

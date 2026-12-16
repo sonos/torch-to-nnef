@@ -45,6 +45,8 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
 
     MODULE_CLASS: T.Optional[T.Type[nn.Module]] = None
 
+    SKIP_SHAPE_REPLAY = False
+
     def __init__(self):
         if self.MODULE_CLASS is None:
             raise T2NErrorNotImplemented(
@@ -231,14 +233,7 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
             inputs.append(tensor_variable)
         return inputs
 
-    def _generate_in_torch_graph(
-        self, torch_graph, provided_inputs, provided_outputs
-    ):
-        # pylint: disable-next=import-outside-toplevel
-        from torch_to_nnef import torch_graph as tg
-
-        o_args = self.ordered_args(torch_graph)
-        inputs = self._extract_inputs(provided_inputs, o_args)
+    def _infer_outputs(self, torch_graph, provided_outputs, o_args):
         # in case of rnn 2nd parameter is a tuple of states
         results = self._call_original_mod_with_args(
             torch_graph.tracer.mod, *o_args
@@ -247,8 +242,18 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
         if isinstance(results, torch.Tensor):
             results = (results,)
 
-        ordered_outputs, outputs = self._extract_outputs(
-            torch_graph, provided_outputs, results
+        return self._extract_outputs(torch_graph, provided_outputs, results)
+
+    def _generate_in_torch_graph(
+        self, torch_graph, provided_inputs, provided_outputs
+    ):
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef import torch_graph as tg
+
+        o_args = self.ordered_args(torch_graph)
+        inputs = self._extract_inputs(provided_inputs, o_args)
+        ordered_outputs, outputs = self._infer_outputs(
+            torch_graph, provided_outputs, o_args
         )
         torch_graph.inputs = inputs
         torch_graph.outputs = ordered_outputs
@@ -260,6 +265,7 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
                 outputs=outputs,
                 op_ref=torch_graph.tracer.mod,
                 call_name=self._cname_slug,
+                skip_shape_replay=self.SKIP_SHAPE_REPLAY,
                 module_path="",
                 scope="",
             )

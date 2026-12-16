@@ -1395,7 +1395,38 @@ def _convert_moe_to_nnef(g, node, name_to_tensor, inference_target):
 class MoEFFNExtractor(ModuleInfoExtractor):
     """Extractor for the reference MoEFFN wrapper."""
 
-    MODULE_CLASS = MoEFFN
+    MODULE_CLASS: T.Type[nn.Module] = MoEFFN
+    SKIP_SHAPE_REPLAY = True
+
+    def _infer_outputs(self, torch_graph, provided_outputs, o_args):
+        # The routed hidden states preserve the input shape. JIT may prune
+        # unused router scores, so read the actual call boundary, including
+        # forward1 etc. for shared blocks. Never reload experts for shapes.
+        values = list(torch_graph.tracer.torch_graph.outputs())
+        if len(values) == 1 and values[0].type().kind() == "TupleType":
+            values = list(values[0].node().inputs())
+        bound = provided_outputs or []
+        if len(bound) == 1 and isinstance(bound[0], tg.ir_data.TupleTensors):
+            bound = bound[0].data
+        outputs = []
+        for idx, value in enumerate(values):
+            traced = tg.TensorVariable.parse(value)
+            if idx < len(bound):
+                output = bound[idx]
+            else:
+                output = traced
+                output.name = f"{self._cname_slug}_output_{idx}"
+            if output.shape is None:
+                output.shape = traced.shape
+            if output.dtype is None:
+                output.dtype = traced.dtype
+            if idx == 0:
+                if output.shape is None:
+                    output.shape = list(o_args[0].shape)
+                if output.dtype is None:
+                    output.dtype = o_args[0].dtype
+            outputs.append(output)
+        return outputs, outputs
 
     def convert_to_nnef(
         self,
@@ -1427,34 +1458,10 @@ def _try_register(import_path: str, class_name: str):
         mod = importlib.import_module(import_path)
         moe_cls = getattr(mod, class_name)
 
-        def _make_convert():
-            def convert_to_nnef(
-                self,
-                g,
-                node,
-                name_to_tensor,
-                null_ref,
-                torch_graph,
-                inference_target,
-                **kw,
-            ):
-                return _convert_moe_to_nnef(
-                    g,
-                    node,
-                    name_to_tensor,
-                    inference_target,
-                )
-
-            return convert_to_nnef
-
-        # dynamically create an extractor subclass
         extractor_cls = type(
             f"{class_name}Extractor",
-            (ModuleInfoExtractor,),
-            {
-                "MODULE_CLASS": moe_cls,
-                "convert_to_nnef": _make_convert(),
-            },
+            (MoEFFNExtractor,),
+            {"MODULE_CLASS": moe_cls},
         )
         # class creation triggers metaclass registration
         LOGGER.debug("Registered %s extractor", class_name)

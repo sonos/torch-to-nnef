@@ -943,14 +943,26 @@ def test_nemotron_h_adapter_matches_block():
     torch.testing.assert_close(routed + shared_out, expected)
 
 
-def test_nemotron_h_moe_emission(export_only_target, tmp_path):
+def test_nemotron_h_moe_emission(export_only_target, tmp_path, monkeypatch):
+    block = _nemotron_h_block()
+    forward = type(block).forward
+
+    calls = []
+
+    def trace_only(self, x):
+        calls.append(torch.jit.is_tracing())
+        return forward(self, x)
+
+    monkeypatch.setattr(type(block), "forward", trace_only)
     path = tmp_path / "nemotron_h.nnef.tgz"
     export_model_to_nnef(
-        _BlockWrapper(_nemotron_h_block()),
+        _BlockWrapper(block),
         (torch.randn(1, 5, 32),),
         path,
         export_only_target(MOE_FFN_NEMOTRON_H_MIN_TRACT_VERSION),
     )
+    # One reference forward before tracing, no replay during IR extraction.
+    assert calls[0] is False and calls[1:] and all(calls[1:])
     graph = _graph_text(path)
     moe = re.search(r"tract_moe_ffn\(.*\);", graph)
     assert moe, graph

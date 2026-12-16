@@ -383,16 +383,18 @@ class TorchModuleIRGraph:
 
         remaining_ops = self.op_nodes
         while unshaped_data:
-            ops_to_rm = []
+            # Avoid pairwise TorchOp comparisons on every subgraph merge.
+            pending = []
             start_len = len(unshaped_data)
             for op_node in remaining_ops:
-                worked = op_node.realise_output_type_and_size()
-                if worked:
-                    ops_to_rm.append(op_node)
-                    for _ in _expand_node_containers_if_exists(op_node.outputs):
-                        if _.name in unshaped_data:
-                            del unshaped_data[_.name]
-            remaining_ops = [op for op in remaining_ops if op not in ops_to_rm]
+                if not op_node.realise_output_type_and_size():
+                    pending.append(op_node)
+                    continue
+                for output in _expand_node_containers_if_exists(
+                    op_node.outputs
+                ):
+                    unshaped_data.pop(output.name, None)
+            remaining_ops = pending
             end_len = len(unshaped_data)
             if start_len == end_len:
                 msg = f"missing unshaped_data: {unshaped_data}"

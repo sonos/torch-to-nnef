@@ -710,6 +710,7 @@ class TorchOp:
     scope: str
     op_ref: T.Optional[T.Callable]  # multiple ins and outs possible
     call_name: T.Optional[str]
+    skip_shape_replay: bool = False
 
     def __hash__(self):
         # cache for speed-up
@@ -971,6 +972,8 @@ class TorchOp:
     # pylint: disable-next=too-many-branches
     def realise_output_type_and_size(self, approx: bool = True) -> bool:
         """Trace output and try to find type shape and constant realisation."""
+        if self.skip_shape_replay:
+            return all(output.tracable for output in self.outputs)
         if self.kind == CALL_KIND:
             return False
         # nn.LSTMCell carries an `(input, hx)` Python signature where `hx` is

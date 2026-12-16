@@ -129,12 +129,13 @@ def _trace_with_checkpoint(module, args, **kwargs):
     checkpoint = _TraceCheckpoint(module, args)
     try:
         return torch.jit.trace(module, args, **kwargs)
-    except T2NErrorOpaqueTraceBoundary:
+    except T2NErrorOpaqueTraceBoundary as exc:
         checkpoint.restore()
         LOGGER.warning(
             "FakeTensor/JIT boundary failure: retrying with concrete opaque "
             "weight expansion at use sites. Packed export storage is retained; "
-            "temporary tracing memory and computation may increase."
+            "temporary tracing memory and computation may increase. Cause: %s",
+            exc,
         )
         with opaque.materialized_opaque_trace():
             try:
