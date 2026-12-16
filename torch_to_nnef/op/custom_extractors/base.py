@@ -1,16 +1,43 @@
+import threading
 import typing as T
 from contextlib import contextmanager
 from contextvars import ContextVar
+from unittest.mock import patch
 
 import torch
 from torch import nn
 
 from torch_to_nnef.exceptions import (
+    T2NErrorMisuse,
     T2NErrorNotFoundModuleExtractor,
     T2NErrorNotImplemented,
 )
 
 CUSTOMOP_KIND = "wired_custom::"
+
+_PLACEHOLDER_PATCH_LOCK = threading.RLock()
+
+
+class _NNEFCapture:
+    """Track trace placeholders emitted during one NNEF capture."""
+
+    def __init__(self):
+        self.placeholders: T.Dict[int, nn.Module] = {}
+        # Extracted, or dropped as a dead call: no placeholder body left.
+        self.resolved: T.Set[int] = set()
+
+    def check_placeholders_resolved(self):
+        missing = [
+            type(module).__name__
+            for key, module in self.placeholders.items()
+            if key not in self.resolved
+        ]
+        if missing:
+            raise T2NErrorMisuse(
+                "trace placeholders were never replaced by their extractor "
+                f"for modules {missing}: the exported graph would compute "
+                "the placeholder instead of the module"
+            )
 
 
 class _ModuleInfoRegistery(type):
@@ -47,24 +74,111 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
 
     MODULE_CLASS: T.Optional[T.Type[nn.Module]] = None
 
+    # Skip the eager shape replay of the module once its outputs are shaped
+    # and typed. Extractors that set it bind outputs without calling the
+    # module; the replay still runs when an output stays unresolved.
     SKIP_SHAPE_REPLAY = False
-    _capturing = ContextVar("t2n_custom_extraction", default=False)
+    # The extractor reads only the module and its call boundary types, never
+    # the traced body, so `call_with_trace_placeholder` may stand in for it.
+    ALLOWS_TRACE_PLACEHOLDER = False
+    _capture: ContextVar[T.Optional[_NNEFCapture]] = ContextVar(
+        "t2n_custom_extraction", default=None
+    )
 
     @classmethod
     @contextmanager
     def capture_for_nnef(cls):
-        """Allow trace placeholders only when NNEF will lower the module."""
-        token = cls._capturing.set(True)
+        """Scope in which registered modules are lowered by extractors.
+
+        Trace placeholders are only allowed inside it. On exit every
+        module traced through a placeholder must have been extracted or
+        dropped as a dead call, otherwise its placeholder body would reach
+        the exported graph.
+        """
+        capture = _NNEFCapture()
+        token = cls._capture.set(capture)
         try:
             yield
         finally:
-            cls._capturing.reset(token)
+            cls._capture.reset(token)
+        capture.check_placeholders_resolved()
 
     @classmethod
     def is_capturing(cls, module: nn.Module) -> bool:
-        return cls._capturing.get() and issubclass(
+        """Whether *module* is lowered by an extractor of this class."""
+        return cls._capture.get() is not None and issubclass(
             cls.get_registry().get(type(module), object), cls
         )
+
+    @classmethod
+    def call_with_trace_placeholder(
+        cls,
+        module: nn.Module,
+        *args,
+        placeholder: T.Callable[..., T.Any],
+        **kwargs,
+    ):
+        """Call *module*, tracing *placeholder* as its body during capture.
+
+        The extractor replaces the whole module call and reads its weights
+        directly, so its real forward is dead work in the trace and can
+        fail or page weights in on placeholder activations. *placeholder*
+        must return the forward's outputs in the same order, with the same
+        types and shapes. Outside an NNEF capture the real forward runs, so
+        a standalone `torch.jit.trace` keeps the true numerics.
+        """
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.torch_graph.ir_module_tracer import CHECK_TRACE
+
+        capture = cls._capture.get()
+        if (
+            capture is None
+            # check_trace compares the trace with an eager run.
+            or CHECK_TRACE
+            or not torch.jit.is_tracing()
+            or not cls.is_capturing(module)
+        ):
+            return module(*args, **kwargs)
+        extractor_cls = cls.get_registry()[type(module)]
+        if not extractor_cls.ALLOWS_TRACE_PLACEHOLDER:
+            raise T2NErrorMisuse(
+                f"{extractor_cls.__name__} derives outputs from the traced "
+                f"body of {type(module).__name__}: it accepts no trace "
+                "placeholder"
+            )
+        capture.placeholders[id(module)] = module
+        forward = module.forward
+
+        def placeholder_forward(*f_args, **f_kwargs):
+            # The instance is shared: other threads keep the real forward.
+            if cls._capture.get() is capture and torch.jit.is_tracing():
+                return placeholder(*f_args, **f_kwargs)
+            return forward(*f_args, **f_kwargs)
+
+        # Concurrent patches of one instance would restore each other's
+        # forward out of order and leave a stale wrapper on the module.
+        patched = patch.object(module, "forward", placeholder_forward)
+        with _PLACEHOLDER_PATCH_LOCK, patched:
+            return module(*args, **kwargs)
+
+    @classmethod
+    def resolve_dropped_call(cls, module: nn.Module):
+        """Record that a dead call of *module* left the traced graph.
+
+        Its body is never parsed, so placeholders traced anywhere below
+        it are gone with it.
+        """
+        capture = cls._capture.get()
+        if capture is None:
+            return
+        for submodule in module.modules():
+            if id(submodule) in capture.placeholders:
+                capture.resolved.add(id(submodule))
+
+    @classmethod
+    def has_pending_placeholders(cls) -> bool:
+        capture = cls._capture.get()
+        return capture is not None and bool(capture.placeholders)
 
     def __init__(self):
         if self.MODULE_CLASS is None:
@@ -102,6 +216,9 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
         assert torch_graph.op_nodes == []
         assert torch_graph.outputs == []
         self._generate_in_torch_graph(torch_graph, *args, **kwargs)
+        capture = self._capture.get()
+        if capture is not None:
+            capture.resolved.add(id(torch_graph.tracer.mod))
         # ensure correctly populated graph
         # assert torch_graph.inputs <== exception for QTensor
         assert torch_graph.data_nodes

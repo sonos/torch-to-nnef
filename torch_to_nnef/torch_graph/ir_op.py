@@ -972,8 +972,15 @@ class TorchOp:
     # pylint: disable-next=too-many-branches
     def realise_output_type_and_size(self, approx: bool = True) -> bool:
         """Trace output and try to find type shape and constant realisation."""
-        if self.skip_shape_replay:
-            return all(output.tracable for output in self.outputs)
+        # Unresolved outputs (missing types, or integer values that
+        # downstream indexing needs) still fall back to the replay.
+        if self.skip_shape_replay and all(
+            output.tracable
+            for output in _expand_node_containers_if_exists(
+                self.outputs, filter_container=True
+            )
+        ):
+            return True
         if self.kind == CALL_KIND:
             return False
         # nn.LSTMCell carries an `(input, hx)` Python signature where `hx` is

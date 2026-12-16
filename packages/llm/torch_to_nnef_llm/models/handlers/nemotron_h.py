@@ -11,7 +11,6 @@ an explicit graph input and output:
 """
 
 import typing as T
-from unittest.mock import patch
 
 import torch
 import torch.nn.functional as F
@@ -22,7 +21,6 @@ from torch_to_nnef.op.custom_extractors import (
 )
 from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 from torch_to_nnef.tensor.offload import OffloadedTensor
-from torch_to_nnef.tensor.opaque import OpaqueTensorRef
 from torch_to_nnef.tensor.residency import (
     TensorResidencyPool,
     active_tensor_residency,
@@ -115,17 +113,15 @@ def attention_forward(attn, hidden, key_in, value_in, mask):
 
 def _moe_forward(mixer, hidden):
     if torch.jit.is_tracing():
-        if (
-            isinstance(mixer.gate.weight, OpaqueTensorRef)
-            # Older core packages do not signal custom extraction.
-            and hasattr(MoEFFNExtractor, "is_capturing")
-            and MoEFFNExtractor.is_capturing(mixer)
-        ):
-            # Keep a distinct CallMethod output. The NNEF extractor reads
-            # weights directly, so no fake activation reaches the router.
-            with patch.object(mixer, "forward", torch.clone):
-                return mixer(hidden)
-    elif (
+        # tract_moe_ffn replaces the whole block and reads its weights
+        # directly, so trace an identity body instead of routing placeholder
+        # activations through real or opaque expert weights. The routed
+        # output keeps the hidden shape. Older core packages lack the API.
+        call = getattr(MoEFFNExtractor, "call_with_trace_placeholder", None)
+        if call is not None:
+            return call(mixer, hidden, placeholder=torch.clone)
+        return mixer(hidden)
+    if (
         isinstance(mixer.experts.up_proj, OffloadedTensor)
         and active_tensor_residency() is None
     ):

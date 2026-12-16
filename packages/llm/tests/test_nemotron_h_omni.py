@@ -258,8 +258,10 @@ def test_nemotron_h_omni_multimodal_export(
         )
 
 
+# Offloading only the experts leaves a plain router gate.
+@pytest.mark.parametrize("offloaded", ["", "experts"])
 def test_offloaded_moe_export_skips_routing(
-    tiny_model, tmp_path, monkeypatch, caplog
+    tiny_model, tmp_path, monkeypatch, caplog, offloaded
 ):
     import tarfile
 
@@ -272,7 +274,7 @@ def test_offloaded_moe_export_skips_routing(
     handler.prepare_model_for_export(tiny_model)
     wrapper = BaseCausal(tiny_model, handler=handler, num_logits_to_keep=0)
     block = tiny_model.language_model.model.layers[1].mixer
-    for prefix, module in block.named_modules():
+    for prefix, module in block.get_submodule(offloaded).named_modules():
         for name, param in list(module.named_parameters(recurse=False)):
             weight = OffloadedTensor.from_original_tensor(
                 param.detach(), f"{prefix}.{name}", offload_dir=tmp_path

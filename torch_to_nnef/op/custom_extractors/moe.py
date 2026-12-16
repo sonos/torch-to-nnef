@@ -1397,36 +1397,75 @@ class MoEFFNExtractor(ModuleInfoExtractor):
 
     MODULE_CLASS: T.Type[nn.Module] = MoEFFN
     SKIP_SHAPE_REPLAY = True
+    # Weights come from the module, outputs from the call boundary types.
+    ALLOWS_TRACE_PLACEHOLDER = True
 
     def _infer_outputs(self, torch_graph, provided_outputs, o_args):
-        # The routed hidden states preserve the input shape. JIT may prune
-        # unused router scores, so read the actual call boundary, including
-        # forward1 etc. for shared blocks. Never reload experts for shapes.
+        bound = self._bind_traced_outputs(
+            torch_graph, provided_outputs, o_args[0]
+        )
+        if bound is not None:
+            return bound
+        LOGGER.debug(
+            "%s: traced outputs do not identify the routed hidden states, "
+            "falling back to an eager call for output shapes",
+            self._cname_slug,
+        )
+        return super()._infer_outputs(torch_graph, provided_outputs, o_args)
+
+    def _bind_traced_outputs(self, torch_graph, provided_outputs, hidden):
+        """Bind outputs from the traced call boundary, without running it.
+
+        Returns `(boundary_ordered, python_ordered)` like
+        `_extract_outputs`, or None when the routed hidden states (python
+        output 0, which `_convert_moe_to_nnef` writes) cannot be told apart
+        from the other outputs by their traced type alone.
+
+        The boundary follows JIT escape order, not python return order: a
+        router-logits output computed first also escapes first. JIT may
+        also prune unused router outputs. Read `tracer.torch_graph`, so
+        `forward1` etc. of shared blocks resolve to their own call.
+        """
         values = list(torch_graph.tracer.torch_graph.outputs())
         if len(values) == 1 and values[0].type().kind() == "TupleType":
             values = list(values[0].node().inputs())
         bound = provided_outputs or []
         if len(bound) == 1 and isinstance(bound[0], tg.ir_data.TupleTensors):
             bound = bound[0].data
+        traced = [tg.TensorVariable.parse(value) for value in values]
+        if len(traced) == 1:
+            # The only output is the routed one, which keeps the input type.
+            traced[0].shape = traced[0].shape or list(hidden.shape)
+            traced[0].dtype = traced[0].dtype or hidden.dtype
+            hidden_ix = 0
+        else:
+            if any(t.shape is None or t.dtype is None for t in traced):
+                return None
+            matches = [
+                idx
+                for idx, t in enumerate(traced)
+                if list(t.shape) == list(hidden.shape)
+                and t.dtype == hidden.dtype
+            ]
+            if len(matches) != 1:
+                return None
+            hidden_ix = matches[0]
         outputs = []
-        for idx, value in enumerate(values):
-            traced = tg.TensorVariable.parse(value)
+        for idx, spec in enumerate(traced):
             if idx < len(bound):
                 output = bound[idx]
-            else:
-                output = traced
-                output.name = f"{self._cname_slug}_output_{idx}"
-            if output.shape is None:
-                output.shape = traced.shape
-            if output.dtype is None:
-                output.dtype = traced.dtype
-            if idx == 0:
                 if output.shape is None:
-                    output.shape = list(o_args[0].shape)
+                    output.shape = spec.shape
                 if output.dtype is None:
-                    output.dtype = o_args[0].dtype
+                    output.dtype = spec.dtype
+            else:
+                output = spec
+                output.name = f"{self._cname_slug}_output_{idx}"
             outputs.append(output)
-        return outputs, outputs
+        python_order = [outputs[hidden_ix]] + [
+            out for idx, out in enumerate(outputs) if idx != hidden_ix
+        ]
+        return outputs, python_order
 
     def convert_to_nnef(
         self,
