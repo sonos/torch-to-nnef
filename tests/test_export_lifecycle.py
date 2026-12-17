@@ -52,7 +52,7 @@ def test_failed_export_never_publishes(
 
 def test_directory_reuse_preserves_existing_files(tmp_path):
     path = tmp_path / "model.nnef"
-    path.mkdir()
+    path.mkdir(mode=0o700)
     target = TractNNEF.latest()
 
     def export(width):
@@ -65,6 +65,7 @@ def test_directory_reuse_preserves_existing_files(tmp_path):
         )
 
     assert export(4) == path
+    assert path.stat().st_mode & 0o777 == 0o700
     (path / "export_contract.json").write_text("{}")
     before = {p.name: p.read_bytes() for p in path.iterdir()}
     with pytest.raises(T2NErrorInvalidArgument, match="must be empty"):

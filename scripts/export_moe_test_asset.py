@@ -7,6 +7,7 @@ Usage:
     cd /path/to/t2n_main
     .venv/bin/python scripts/export_moe_test_asset.py /path/to/output_dir
 """
+
 import logging
 import os
 import shutil
@@ -23,7 +24,6 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import (
 )
 
 from torch_to_nnef import TractNNEF, export_model_to_nnef
-from torch_to_nnef.exceptions import T2NError
 from torch_to_nnef.inference_target.tract import TractCli
 
 
@@ -57,9 +57,6 @@ class Qwen3TinyMoE(nn.Module):
 
 
 def _inference_target() -> TractNNEF:
-    # Prefer a tract build that has tract_moe_ffn (the op is unreleased); fall
-    # back to the latest official version (export still writes the asset even
-    # if the post-export IO check then fails).
     tract_path = os.environ.get("T2N_TEST_TRACT_PATH")
     if tract_path:
         cli = TractCli(Path(tract_path))
@@ -91,22 +88,16 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmpdir:
         export_path = Path(tmpdir) / "qwen3_moe_tiny.nnef"
-        try:
-            exported = export_model_to_nnef(
-                model=model,
-                args=(test_input,),
-                file_path_export=export_path,
-                inference_target=_inference_target(),
-                input_names=["input_0"],
-                output_names=["output_0"],
-                compression_level=None,
-                log_level=logging.INFO,
-            )
-        except T2NError as e:
-            exported = export_path
-            if not exported.exists():
-                raise RuntimeError(f"Export failed: {e}") from e
-            print(f"WARNING: post-export validation failed (expected): {e}")
+        exported = export_model_to_nnef(
+            model=model,
+            args=(test_input,),
+            file_path_export=export_path,
+            inference_target=_inference_target(),
+            input_names=["input_0"],
+            output_names=["output_0"],
+            compression_level=None,
+            log_level=logging.INFO,
+        )
 
         nnef_dir = Path(exported)
         for item in nnef_dir.iterdir():

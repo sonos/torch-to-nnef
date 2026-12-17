@@ -508,6 +508,9 @@ class Writer:
                     else:
                         self._write_tgz(folder, str(staged), self._compression)
             yield staged, destination
+            if kind is None and destination.is_dir():
+                # Keep a caller-created private directory private.
+                staged.chmod(destination.stat().st_mode & 0o777)
             os.replace(staged, destination)
 
     def _emit_graph_files(self, graph, folder: str) -> None:
