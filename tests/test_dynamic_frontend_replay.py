@@ -8,6 +8,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorIOPytorchTractNotISO,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.utils import torch_version
 
 from .proptest.dynamic_replay import check_replay
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize(
     "kind,minimum",
@@ -37,7 +38,7 @@ def test_dynamic_primitive_replay(tmp_path, kind, minimum, frontend, target):
     check_replay(tmp_path, kind, frontend, target, sizes, (minimum, 8))
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_reshape_empty_replay(tmp_path, frontend, target, request):
     if target.version == "0.22.1":
@@ -61,7 +62,7 @@ def test_reshape_empty_replay(tmp_path, frontend, target, request):
     )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize("kind,minimum", [("slice", 0), ("split", 1)])
 def test_slice_split_edge_replay(tmp_path, frontend, target, kind, minimum):
@@ -84,7 +85,7 @@ class SplitBoundary(torch.nn.Module):
         return torch.split(x, [0, 1, x.shape[self.axis] - 1, 0], dim=self.axis)
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize("axis", [0, -1])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.int64, torch.bool])
@@ -138,7 +139,7 @@ class DynamicComposition(torch.nn.Module):
         )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize(
     "boundary", [False, True], ids=["interior", "boundary"]

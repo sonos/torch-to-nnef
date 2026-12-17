@@ -1,0 +1,90 @@
+"""The default 'auto' frontend and TorchScript entry points across torch."""
+
+import logging
+
+import pytest
+import torch
+
+from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.frontend import resolve_frontend
+from torch_to_nnef.torch_graph import jit_utils
+from torch_to_nnef.utils import torch_version
+
+
+@pytest.fixture
+def no_jit_tracer(monkeypatch):
+    """A torch whose TorchScript tracer is gone, public and private."""
+    monkeypatch.setattr(jit_utils, "_JIT_TRACE", None)
+
+
+def test_jit_entry_points_resolve_on_this_torch():
+    assert jit_utils.jit_trace_available()
+    traced = jit_utils.jit_trace(torch.nn.Linear(2, 2), (torch.randn(1, 2),))
+    frozen = jit_utils.jit_freeze(traced.eval())
+    assert isinstance(frozen, torch.jit.ScriptModule)
+    assert isinstance(
+        jit_utils.jit_script(torch.nn.ReLU()), torch.jit.ScriptModule
+    )
+
+
+def test_auto_is_jit_while_torch_can_trace():
+    model = torch.nn.Linear(2, 2)
+    assert resolve_frontend(Frontend.AUTO, model) == Frontend.JIT
+
+
+def test_explicit_frontends_are_kept(no_jit_tracer):
+    model = torch.nn.Linear(2, 2)
+    for frontend in (Frontend.JIT, Frontend.TORCH_EXPORT):
+        assert resolve_frontend(frontend, model, ((),)) == frontend
+
+
+def test_auto_picks_torch_export_for_export_dynamic_shapes():
+    model = torch.nn.Linear(2, 2)
+    resolved = resolve_frontend(Frontend.AUTO, model, ({0: "B"},))
+    assert resolved == Frontend.TORCH_EXPORT
+
+
+def test_auto_falls_back_to_torch_export_without_jit_tracer(
+    no_jit_tracer, caplog
+):
+    with caplog.at_level(logging.WARNING, logger="torch_to_nnef.frontend"):
+        resolved = resolve_frontend(Frontend.AUTO, torch.nn.Linear(2, 2))
+    assert resolved == Frontend.TORCH_EXPORT
+    assert "has no TorchScript tracer" in caplog.text
+
+
+def test_auto_keeps_jit_for_script_modules_without_jit_tracer(
+    no_jit_tracer,
+):
+    scripted = jit_utils.jit_script(torch.nn.ReLU())
+    assert resolve_frontend(Frontend.AUTO, scripted) == Frontend.JIT
+
+
+def test_jit_trace_without_tracer_names_the_way_out(no_jit_tracer):
+    with pytest.raises(T2NErrorNotImplemented, match="torch_export"):
+        jit_utils.jit_trace(torch.nn.Linear(2, 2), (torch.randn(1, 2),))
+
+
+@pytest.mark.skipif(
+    torch_version() < "2.6.0", reason="torch.export frontend requires 2.6"
+)
+def test_default_export_works_without_jit_tracer(no_jit_tracer, tmp_path):
+    export_path = export_model_to_nnef(
+        torch.nn.Linear(4, 3).eval(),
+        (torch.randn(2, 4),),
+        tmp_path / "model.nnef.tgz",
+        TractNNEF.latest(),
+    )
+    assert export_path.exists()
+
+
+def test_explicit_jit_export_without_tracer_raises(no_jit_tracer, tmp_path):
+    with pytest.raises(T2NErrorNotImplemented, match="torch_export"):
+        export_model_to_nnef(
+            torch.nn.Linear(4, 3).eval(),
+            (torch.randn(2, 4),),
+            tmp_path / "model.nnef.tgz",
+            TractNNEF.latest(),
+            frontend=Frontend.JIT,
+        )

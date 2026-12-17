@@ -8,6 +8,7 @@ import torch
 
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -58,7 +59,7 @@ def model_and_weight(per_channel, kind="linear"):
 @pytest.mark.parametrize("per_channel", [False, True])
 @pytest.mark.parametrize("kind", ["linear", "conv"])
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 def test_native_quantized_dynamic_replay(
     tmp_path, per_channel, kind, target, frontend
 ):
@@ -301,7 +302,7 @@ def test_nonzero_conv_padding_is_not_silently_reinterpreted():
         capture_view(model)
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize("shape", [(2, 4), (2, 3, 4)])
 @pytest.mark.parametrize("bias", [False, True])
@@ -314,7 +315,7 @@ def test_per_channel_linear_ranks(tmp_path, frontend, target, shape, bias):
     run_cases(tmp_path, model, cases, frontend=frontend, target=target)
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("per_channel", [False, True])
 @pytest.mark.parametrize("kind", ["linear", "conv"])
 def test_native_weight_zero_points(tmp_path, frontend, per_channel, kind):
@@ -338,7 +339,7 @@ def test_native_weight_zero_points(tmp_path, frontend, per_channel, kind):
     run_cases(tmp_path, model, cases, frontend=frontend)
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("groups", [1, 2])
 @pytest.mark.parametrize("bias", [False, True])
 def test_per_channel_conv2d(tmp_path, frontend, groups, bias):
@@ -400,7 +401,7 @@ def _converted_cnn(layout):
     return torch.ao.quantization.convert(model)
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("layout", ["flatten", "reshape", "permute"])
 def test_shape_ops_between_quantized_layers(tmp_path, frontend, layout):
     run_cases(

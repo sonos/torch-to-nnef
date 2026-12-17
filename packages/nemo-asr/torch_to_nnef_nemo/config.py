@@ -142,7 +142,7 @@ class NemoTractConfig:
     compression: CompressionConfig = field(default_factory=CompressionConfig)
     inspect: InspectionConfig = field(default_factory=InspectionConfig)
     log: LogConfig = field(default_factory=LogConfig)
-    frontend: Frontend = Frontend.JIT
+    frontend: Frontend = Frontend.AUTO
 
 
 @dataclass
@@ -170,6 +170,6 @@ class NemoExportConfig:
     )
     data_type: str = "float32"
     pretrained_name: str = ""
-    frontend: Frontend = Frontend.JIT
+    frontend: Frontend = Frontend.AUTO
     # Per-subnet specs for flattened, remodeled input tensors.
     export_dynamic_shapes: T.Dict[str, T.Any] = field(default_factory=dict)

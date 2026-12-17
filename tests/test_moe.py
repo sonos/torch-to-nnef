@@ -37,6 +37,7 @@ from torch_to_nnef.tensor.quant import (
     QTensor,
     fp_to_tract_q4_0_with_min_max_calibration,
 )
+from torch_to_nnef.torch_graph.jit_utils import jit_trace
 
 from .utils import (
     TRACT_INFERENCES_TO_TESTS_APPROX,
@@ -1208,7 +1209,7 @@ def test_moe_ffn_nemotron_h(inference_target):
 
 
 def _traced_boundary(fn, *args):
-    graph = torch.jit.trace(fn, args, check_trace=False).graph
+    graph = jit_trace(fn, args, check_trace=False).graph
     return SimpleNamespace(tracer=SimpleNamespace(torch_graph=graph))
 
 
@@ -1282,16 +1283,16 @@ def test_moe_substitution_only_during_nnef_trace(monkeypatch):
     model = MoEFFNWrapper(4, 8, 16).eval()
     x = torch.randn(5, 8)
     expected = model(x)
-    traced = torch.jit.trace(model, (x,), check_trace=False)
+    traced = jit_trace(model, (x,), check_trace=False)
     torch.testing.assert_close(traced(x), expected)
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", True)
     with MoEFFNExtractor.capture_for_nnef(model):
-        traced = torch.jit.trace(model, (x,), check_trace=False)
+        traced = jit_trace(model, (x,), check_trace=False)
     torch.testing.assert_close(traced(x), expected)
     monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
     with MoEFFNExtractor.capture_for_nnef(model):
         torch.testing.assert_close(model(x), expected)
-        traced = torch.jit.trace(model, (x,), check_trace=False)
+        traced = jit_trace(model, (x,), check_trace=False)
     assert "prim::PythonOp" in [n.kind() for n in traced.moe.graph.nodes()]
     assert "forward" not in vars(model.moe)
 
@@ -1522,9 +1523,7 @@ def test_other_thread_keeps_real_moe_forward(monkeypatch):
     x = torch.randn(5, 8)
     expected = model(x)
     with ThreadPoolExecutor(1) as pool, MoEFFNExtractor.capture_for_nnef(model):
-        traced = pool.submit(
-            torch.jit.trace, model, (x,), check_trace=False
-        ).result()
+        traced = pool.submit(jit_trace, model, (x,), check_trace=False).result()
     torch.testing.assert_close(traced(x), expected)
 
 
@@ -1560,7 +1559,7 @@ def test_concurrent_moe_captures_restore_forward(monkeypatch):
     assert "forward" not in vars(model.moe)
     x = torch.randn(5, 8)
     with MoEFFNExtractor.capture_for_nnef(model):
-        traced = torch.jit.trace(model, (x,), check_trace=False)
+        traced = jit_trace(model, (x,), check_trace=False)
     assert "prim::PythonOp" in [n.kind() for n in traced.moe.graph.nodes()]
 
 

@@ -19,6 +19,7 @@ from torch import nn
 
 from torch_to_nnef.export import export_model_to_nnef
 from torch_to_nnef.inference_target import TractNNEF
+from torch_to_nnef.torch_graph.jit_utils import jit_freeze, jit_script
 
 
 def _export(model, args, **kwargs):
@@ -43,7 +44,7 @@ class _SliceWithNoneBounds(nn.Module):
 
 
 def test_slice_with_none_bounds_exports():
-    m = torch.jit.script(_SliceWithNoneBounds().eval())
+    m = jit_script(_SliceWithNoneBounds().eval())
     _export(m, (torch.randn(2, 3),))
 
 
@@ -63,7 +64,7 @@ class _DivOfTwoIntAttrs(nn.Module):
 
 
 def test_div_of_two_scalars_exports():
-    m = torch.jit.freeze(torch.jit.script(_DivOfTwoIntAttrs().eval()))
+    m = jit_freeze(jit_script(_DivOfTwoIntAttrs().eval()))
     _export(m, (torch.randn(2, 3),))
 
 
@@ -76,7 +77,7 @@ class _SplitWithZeroSizedSection(nn.Module):
 
 
 def test_split_with_zero_sized_section_exports():
-    m = torch.jit.script(_SplitWithZeroSizedSection().eval())
+    m = jit_script(_SplitWithZeroSizedSection().eval())
     _export(m, (torch.randn(2, 5),))
 
 
@@ -94,5 +95,5 @@ class _Conv1dWithListPadding(nn.Module):
 
 def test_conv1d_with_list_padding_exports():
     """The handler is registered for aten::conv1d which has int-list padding."""
-    m = torch.jit.script(_Conv1dWithListPadding().eval())
+    m = jit_script(_Conv1dWithListPadding().eval())
     _export(m, (torch.randn(1, 3, 16),))

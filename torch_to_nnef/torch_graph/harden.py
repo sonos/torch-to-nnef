@@ -34,6 +34,7 @@ from torch_to_nnef.torch_graph.jit_passes import (
     strip_assertion_ifs,
     strip_prim_data,
 )
+from torch_to_nnef.torch_graph.jit_utils import jit_freeze
 
 __all__ = ["harden_jit_for_export"]
 
@@ -105,7 +106,7 @@ def harden_jit_for_export(
         # (e.g. modules with parametrizations) and is logged because the
         # user may want to fix those upstream.
         try:
-            model = torch.jit.freeze(model)
+            model = jit_freeze(model)
             froze = True
         except AttributeError:
             pass

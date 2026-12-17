@@ -19,6 +19,8 @@ import pytest
 import torch
 from hypothesis import given, settings
 
+from torch_to_nnef.torch_graph.jit_utils import jit_trace
+
 from .proptest.op_specs import REGISTRY, OpSample, OpSpec
 from .proptest.trace_names import KNOWN_TRACE_RENAMES
 
@@ -29,7 +31,7 @@ def _traced_aten_ops(sample: OpSample) -> T.Set[str]:
     """Return the `aten::*` op names a drawn sample traces to."""
     module = sample.module.eval()
     with torch.no_grad():
-        traced = torch.jit.trace(module, sample.inputs, check_trace=False)
+        traced = jit_trace(module, sample.inputs, check_trace=False)
     return {
         node.kind().split("::", 1)[1]
         for node in traced.inlined_graph.nodes()

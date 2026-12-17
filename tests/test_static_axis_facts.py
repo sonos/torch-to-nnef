@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from torch_to_nnef import Frontend
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.torch_graph.dynamic_axes import compute_dynamic_axis_map
 from torch_to_nnef.torch_graph.ir_data import TensorVariable
 from torch_to_nnef.torch_graph.ir_graph import TorchModuleIRGraph
@@ -56,7 +57,7 @@ class ShapeFactories(torch.nn.Module):
 
 
 @pytest.mark.skipif(torch_version() < "2.6.0", reason="export requires 2.6")
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("stride", [1, 2])
 def test_shape_facts_replay_and_aten_serialization(tmp_path, frontend, stride):
     torch.manual_seed(42)

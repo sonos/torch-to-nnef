@@ -11,6 +11,7 @@ import torch
 from tests.utils import TRACT_INFERENCES_TO_TESTS_APPROX
 
 from torch_to_nnef import export_model_to_nnef
+from torch_to_nnef.torch_graph.jit_utils import jit_trace
 from torch_to_nnef_llm.config import HFConfigHelper
 from torch_to_nnef_llm.models.base import BaseCausal, update_forward_signature
 from torch_to_nnef_llm.models.handlers import get_handler
@@ -162,7 +163,7 @@ def test_trace_remains_dynamic(tiny_model, trace_tokens):
     wrapper = _wrapper(tiny_model)
     with torch.no_grad():
         ids, *history = _spec(tiny_model, past=2).inputs
-        traced = torch.jit.trace(wrapper, (ids[:, :trace_tokens], *history))
+        traced = jit_trace(wrapper, (ids[:, :trace_tokens], *history))
         state = _spec(tiny_model).inputs[1:]
         for count in (3, 1, 5, 1):
             inputs = (torch.arange(1, count + 1).reshape(1, -1), *state)

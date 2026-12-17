@@ -10,6 +10,7 @@ from torch_to_nnef.op.custom_extractors.mamba2 import MAMBA2_MIN_TRACT_VERSION
 from torch_to_nnef.op.custom_extractors.moe import (
     MOE_FFN_NEMOTRON_H_MIN_TRACT_VERSION,
 )
+from torch_to_nnef.torch_graph.jit_utils import jit_trace
 from torch_to_nnef_llm.config import HFConfigHelper
 from torch_to_nnef_llm.models.base import BaseCausal
 from torch_to_nnef_llm.models.handlers import (
@@ -270,5 +271,5 @@ def test_standalone_jit_moe_forward_matches_eager(tiny_model, tmp_path):
     gate.weight = torch.nn.Parameter(disk, requires_grad=False)
     set_opaque_tensor_in_params_as_ref(block)
     with materialized_opaque_trace():
-        traced = torch.jit.trace(block, (x,), check_trace=False)
+        traced = jit_trace(block, (x,), check_trace=False)
     torch.testing.assert_close(traced(x), expected)

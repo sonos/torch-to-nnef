@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.utils import torch_version
 
 from .utils import TRACT_INFERENCES_TO_TESTS_APPROX
@@ -859,7 +860,7 @@ class TrainedLayerNorm(torch.nn.Module):
         )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize("cudnn_enabled", [False, True])
 def test_trained_layer_norm_backend_flag(
@@ -890,7 +891,7 @@ class TypedOnes(torch.nn.Module):
         )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("target", TRACT_INFERENCES_TO_TESTS_APPROX)
 @pytest.mark.parametrize("dtype", [torch.bool, torch.int64, torch.float64])
 def test_dynamic_ones_dtype(tmp_path, frontend, target, dtype):

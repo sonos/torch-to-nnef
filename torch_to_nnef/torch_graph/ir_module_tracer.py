@@ -17,6 +17,7 @@ from torch_to_nnef.exceptions import T2NErrorTorchJitTraceFailed
 from torch_to_nnef.torch_graph.jit_mutation import (
     functionalize_view_inplace_copy,
 )
+from torch_to_nnef.torch_graph.jit_utils import require_jit_trace
 from torch_to_nnef.torch_graph.opaque_trace import trace_with_opaque_retry
 from torch_to_nnef.utils import cache, torch_version
 
@@ -126,6 +127,8 @@ class TorchModuleTracer:
         exception.
         """
         if self._traced_module is None:
+            # no tracer at all is not a tracing failure of this module
+            require_jit_trace()
             try:
                 self._traced_module = trace_with_opaque_retry(
                     self.mod,

@@ -3,6 +3,14 @@
 
 ## Unreleased
 
+### Added
+
+- **`auto` frontend, now the default** (core, NeMo): `export_model_to_nnef` (and the NeMo exporter and `--frontend`) default to `frontend="auto"`, which captures with TorchScript (`jit`) as before while the installed torch can trace, and otherwise falls back, with a warning, to the experimental `torch_export` frontend, so a torch without any TorchScript tracer still exports. It keeps `jit` for an input that is already a `torch.jit.ScriptModule`, and picks `torch_export` when `export_dynamic_shapes` is given, which used to raise with the default. An explicit `frontend="jit"` on a torch without a tracer raises `T2NErrorNotImplemented`.
+
+### Fixed
+
+- **torch 2.16** (core): torch 2.16 removed `torch.jit.trace`, `torch.jit.script` and `torch.jit.freeze` from the public namespace, so every export failed with `AttributeError: module 'torch.jit' has no attribute 'trace'`. torch-to-nnef now calls them through their private implementations when the public names are gone, and hides their deprecation warnings. Releases up to 0.26.1 need `torch<2.16`.
+
 ## [0.26.1] - 2026-12-17
 
 ### Added

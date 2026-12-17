@@ -3,6 +3,7 @@
 import pytest
 
 from torch_to_nnef import Frontend
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.utils import torch_version
 
 from .proptest.streaming import (
@@ -13,7 +14,7 @@ from .proptest.streaming import (
 from .utils import TRACT_INFERENCES_TO_TESTS_APPROX
 
 
-@pytest.fixture(params=list(Frontend))
+@pytest.fixture(params=list(CAPTURE_FRONTENDS))
 def frontend(request):
     if request.param == Frontend.TORCH_EXPORT and torch_version() < "2.6.0":
         pytest.skip("torch.export frontend requires 2.6")
