@@ -45,6 +45,7 @@ from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
     VariableNamingScheme,
 )
+from torch_to_nnef.torch_graph.jit_utils import is_script_module
 from torch_to_nnef.utils import (
     dedup_list,
     ensure_tuple_io,
@@ -417,11 +418,7 @@ def export_model_to_nnef(
     # path (e.g. `silero_vad.jit`) it's the difference between a
     # successful export and a `ModuleNotFoundError`. Opt out via
     # `auto_harden_jit=False` to drive the chain manually.
-    if (
-        frontend == Frontend.JIT
-        and auto_harden_jit
-        and isinstance(model, torch.jit.ScriptModule)
-    ):
+    if frontend == Frontend.JIT and auto_harden_jit and is_script_module(model):
         LOGGER.info(
             "Detected torch.jit.ScriptModule; auto-applying "
             "harden_jit_for_export. Pass auto_harden_jit=False to "

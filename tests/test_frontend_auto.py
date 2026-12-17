@@ -8,7 +8,7 @@ import torch
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.frontend import resolve_frontend
-from torch_to_nnef.torch_graph import jit_utils
+from torch_to_nnef.torch_graph import harden_jit_for_export, jit_utils
 from torch_to_nnef.utils import torch_version
 
 
@@ -88,3 +88,36 @@ def test_explicit_jit_export_without_tracer_raises(no_jit_tracer, tmp_path):
             TractNNEF.latest(),
             frontend=Frontend.JIT,
         )
+
+
+@pytest.fixture
+def no_torchscript(monkeypatch, no_jit_tracer):
+    """A torch with no TorchScript at all, ScriptModule type included."""
+    monkeypatch.setattr(jit_utils, "_SCRIPT_MODULE", None)
+
+
+def test_auto_falls_back_to_torch_export_without_torchscript(no_torchscript):
+    resolved = resolve_frontend(Frontend.AUTO, torch.nn.Linear(2, 2))
+    assert resolved == Frontend.TORCH_EXPORT
+
+
+def test_auto_exports_script_module_without_jit_tracer(no_jit_tracer, tmp_path):
+    scripted = jit_utils.jit_script(torch.nn.Linear(4, 3).eval())
+    export_path = export_model_to_nnef(
+        scripted,
+        (torch.randn(2, 4),),
+        tmp_path / "model.nnef.tgz",
+        TractNNEF.latest(),
+    )
+    assert export_path.exists()
+
+
+def test_harden_inlines_without_jit_freeze(monkeypatch):
+    monkeypatch.setattr(jit_utils, "_JIT_FREEZE", None)
+    scripted = jit_utils.jit_script(torch.nn.Linear(4, 3).eval())
+    diagnostics = {}
+    harden_jit_for_export(
+        scripted, (torch.randn(2, 4),), diagnostics=diagnostics
+    )
+    assert diagnostics["froze"] is False
+    assert "inline_unresolvable_submodules" in diagnostics

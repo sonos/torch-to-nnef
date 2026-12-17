@@ -41,6 +41,15 @@ _JIT_FREEZE = _resolve_jit_fn("freeze", "_freeze")
 _JIT_DEPRECATION = r"`torch\.jit\.\w+` is deprecated"
 
 
+# the type survives the public names, but read it the same safe way
+_SCRIPT_MODULE = getattr(torch.jit, "ScriptModule", None)
+
+
+def is_script_module(model) -> bool:
+    """Whether ``model`` is a ``torch.jit.ScriptModule``, False without one."""
+    return _SCRIPT_MODULE is not None and isinstance(model, _SCRIPT_MODULE)
+
+
 def jit_trace_available() -> bool:
     """Whether this torch still has a TorchScript tracer, public or not."""
     return _JIT_TRACE is not None

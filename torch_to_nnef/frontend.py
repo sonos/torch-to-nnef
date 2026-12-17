@@ -36,9 +36,12 @@ def resolve_frontend(
     import torch
 
     # pylint: disable-next=import-outside-toplevel
-    from torch_to_nnef.torch_graph.jit_utils import jit_trace_available
+    from torch_to_nnef.torch_graph.jit_utils import (
+        is_script_module,
+        jit_trace_available,
+    )
 
-    if jit_trace_available() or isinstance(model, torch.jit.ScriptModule):
+    if jit_trace_available() or is_script_module(model):
         return Frontend.JIT
     LOGGER.warning(
         "torch %s has no TorchScript tracer: exporting with the experimental "

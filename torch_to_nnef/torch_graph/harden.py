@@ -21,6 +21,7 @@ import typing as T
 
 import torch
 
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.torch_graph.jit_inline import (
     inline_unresolvable_submodules,
 )
@@ -34,7 +35,7 @@ from torch_to_nnef.torch_graph.jit_passes import (
     strip_assertion_ifs,
     strip_prim_data,
 )
-from torch_to_nnef.torch_graph.jit_utils import jit_freeze
+from torch_to_nnef.torch_graph.jit_utils import is_script_module, jit_freeze
 
 __all__ = ["harden_jit_for_export"]
 
@@ -99,7 +100,7 @@ def harden_jit_for_export(
     if isinstance(args, torch.Tensor):
         args = (args,)
     froze = False
-    if freeze and isinstance(model, torch.jit.ScriptModule):
+    if freeze and is_script_module(model):
         # `torch.jit.freeze` reads `.training` and rejects already-frozen
         # modules with `AttributeError`; treat that as "nothing to freeze"
         # and proceed. RuntimeError covers other unfrozenable conditions
@@ -110,6 +111,11 @@ def harden_jit_for_export(
             froze = True
         except AttributeError:
             pass
+        except T2NErrorNotImplemented:
+            LOGGER.info(
+                "torch %s has no torch.jit.freeze; using manual inline",
+                torch.__version__,
+            )
         except RuntimeError as e:
             LOGGER.warning(
                 "torch.jit.freeze failed (%s); continuing with manual inline",
