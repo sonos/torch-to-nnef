@@ -88,7 +88,8 @@ def new_offload_dir(
         prefix: name prefix of the created directory.
     """
     if parent is not None:
-        parent = Path(parent)
+        # absolute, so payload paths and the exit cleanup survive a chdir
+        parent = Path(parent).resolve()
         parent.mkdir(parents=True, exist_ok=True)
     path = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     atexit.register(shutil.rmtree, path, ignore_errors=True)

@@ -167,9 +167,10 @@ by default: pass `--offload-dir /path/on/a/big/disk` to store them elsewhere.
 Either way they are removed when the export exits.
 
 For large mixture-of-experts models, `-c min_max_q4_0_experts` quantizes only
-the experts to Q4_0 as they are extracted, keeping the rest in the `-dt` dtype.
-With disk offloading, the quantized experts are spilled to disk as they are
-produced, so RAM stays low. See [our offloaded tensor tutorial](./7_offloaded_tensor.md)
+the experts to Q4_0, keeping the rest in the `-dt` dtype. With
+`--device-map t2n_offload_disk`, experts exported as `tract_moe_ffn` are
+quantized one at a time and spilled to disk next to their weights, so RAM
+stays low. See [our offloaded tensor tutorial](./7_offloaded_tensor.md)
 to learn more about how to leverage this further (even in your PyTorch based apps).
 
 ## Export a model from different library

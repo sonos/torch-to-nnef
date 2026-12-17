@@ -238,7 +238,9 @@ def quantize_moe_experts_min_max_Q4_0(  # noqa: N802
     experts raises, as nothing would be compressed.
     """
     if not _quantize_moe_experts_q40(
-        model, percentile=kwargs.get("percentile", 1.0)
+        model,
+        modules_to_skip=kwargs.get("modules_to_skip", ()),
+        percentile=kwargs.get("percentile", 1.0),
     ):
         raise T2NErrorMisuse(
             "min_max_q4_0_experts found no MoE experts to quantize"

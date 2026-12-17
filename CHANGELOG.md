@@ -5,12 +5,12 @@
 
 ### Added
 
-- **Offload directory** (LLM): `--offload-dir` (`offload_dir=` in `load_model`, `dump_llm` and `dump_multimodal`) chooses where a disk-offloading `--device-map`, such as `t2n_offload_disk`, stores the weights, for example a disk with room for them. Each load gets a fresh subdirectory there, by default in the system temporary directory as before. Passing it without a `--device-map` raises instead of being ignored.
+- **Offload directory** (LLM): `--offload-dir` (`offload_dir=` in `load_model`, `dump_llm` and `dump_multimodal`) chooses where a disk-offloading `--device-map`, such as `t2n_offload_disk` or a map with `"disk"`, stores the weights, for example a disk with room for them. Each load gets a fresh subdirectory there, by default in the system temporary directory as before. Passing it without any `--device-map` raises `T2NErrorMisuse`; a device map that does not offload to disk leaves it unused.
 - **`min_max_q4_0_experts` compression** (core): a `DEFAULT_COMPRESSION` entry, so `-c min_max_q4_0_experts` from the LLM CLIs, that quantizes only the experts of MoE blocks to Q4_0, as `min_max_q4_0_with_embeddings_and_experts` does, in the linear layout. Routers, linear and embedding weights keep their dtype. A model without MoE experts raises `T2NErrorMisuse`.
 
 ### Changed
 
-- **Quantized experts of offloaded MoE blocks spill to disk** (core): when a MoE block's weights are disk-offloaded, its Q4_0-quantized experts are written next to them as they are quantized, instead of all staying in RAM until the archive is written. `T2N_OFFLOAD_QUANTIZED_EXPERTS=1` still spills them for in-memory models, and `0` now turns spilling off.
+- **Quantized experts of offloaded MoE blocks spill to disk** (core): when a MoE block's weights are offloaded by torch-to-nnef (`OffloadedTensor`, as with `t2n_offload_disk` or `t2n_auto`), the experts the `tract_moe_ffn` extractor quantizes to Q4_0 are written next to those weights as they are quantized, instead of all staying in RAM until the archive is written. accelerate's own disk offload is not detected. `T2N_OFFLOAD_QUANTIZED_EXPERTS=1` still spills them for in-memory models, and `0` now turns spilling off.
 - **Offload directory cleanup** (core, LLM): offload directories created by torch-to-nnef, including the one under `--offload-dir`, are removed when the process exits, with the files of tensors still alive at shutdown. They used to stay behind in the temporary directory.
 
 ### Fixed

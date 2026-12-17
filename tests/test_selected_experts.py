@@ -97,6 +97,18 @@ def test_selected_experts_experts_only_registry_keeps_other_weights_float():
     assert not isinstance(block.projection.weight, QTensor)
 
 
+def test_selected_experts_experts_only_registry_respects_skip():
+    block = nn.Module()
+    block.experts = _experts()
+    block.other = _experts()
+    DEFAULT_COMPRESSION["min_max_q4_0_experts"](
+        block, modules_to_skip=(block.experts,)
+    )
+    assert not isinstance(block.experts.gate_up_proj, QTensor)
+    assert not isinstance(block.experts.down_proj, QTensor)
+    assert isinstance(block.other.gate_up_proj, QTensor)
+
+
 @pytest.mark.parametrize("quantize", [False, True])
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_selected_experts_dynamic_nnef(tmp_path, quantize, inference_target):

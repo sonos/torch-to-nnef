@@ -762,3 +762,12 @@ def test_new_offload_dir_is_removed_at_exit(tmp_path):
     assert created.parent == parent
     assert not created.exists()
     assert parent.exists()
+
+
+def test_new_offload_dir_resolves_a_relative_parent(tmp_path, monkeypatch):
+    from torch_to_nnef.tensor.offload import new_offload_dir
+
+    monkeypatch.chdir(tmp_path)
+    created = new_offload_dir(Path("relative"))
+    assert created.is_absolute()
+    assert created.parent == (tmp_path / "relative").resolve()
