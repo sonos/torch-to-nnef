@@ -13,6 +13,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef.torch_graph import harden_jit_for_export
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import GETATTR_KIND, IF_KIND
 from torch_to_nnef.utils import torch_version
 
@@ -47,7 +48,7 @@ class _DimDependentBranch(nn.Module):
 
 @skipif_torch_lt_20
 def test_helper_clears_data_dependent_ifs():
-    raw = torch.jit.script(_DimDependentBranch())
+    raw = jit_script(_DimDependentBranch())
     x = torch.randn(2, 3)
     hardened = harden_jit_for_export(raw, (x,))
     assert _node_count(hardened.graph, IF_KIND) == 0
@@ -59,7 +60,7 @@ def test_helper_preserves_output():
     x = torch.randn(2, 3)
     expected = ref(x)
 
-    raw = torch.jit.script(_DimDependentBranch())
+    raw = jit_script(_DimDependentBranch())
     hardened = harden_jit_for_export(raw, (x,))
 
     got = hardened(x)
@@ -72,7 +73,7 @@ class _Plain(nn.Module):
 
 
 def test_helper_is_safe_on_clean_graphs():
-    raw = torch.jit.script(_Plain())
+    raw = jit_script(_Plain())
     x = torch.randn(3)
     hardened = harden_jit_for_export(raw, (x,))
     assert torch.allclose(hardened(x), raw(x))
@@ -93,24 +94,24 @@ def test_helper_freeze_off_keeps_getattrs():
     """`freeze=False` must leave the GetAttr nodes that resolve module attrs."""
     x = torch.randn(2, 4)
 
-    raw = torch.jit.script(_WithLinear().eval())
+    raw = jit_script(_WithLinear().eval())
     n_getattr_pre = _node_count(raw.graph, GETATTR_KIND)
     assert n_getattr_pre > 0  # baseline: scripted module has GetAttrs
 
     no_freeze = harden_jit_for_export(
-        torch.jit.script(_WithLinear().eval()), (x,), freeze=False
+        jit_script(_WithLinear().eval()), (x,), freeze=False
     )
     assert _node_count(no_freeze.graph, GETATTR_KIND) == n_getattr_pre
 
     frozen = harden_jit_for_export(
-        torch.jit.script(_WithLinear().eval()), (x,), freeze=True
+        jit_script(_WithLinear().eval()), (x,), freeze=True
     )
     assert _node_count(frozen.graph, GETATTR_KIND) == 0
 
 
 def test_helper_diagnostics_populated():
     """Passing a dict surfaces per-pass fold counts and the freeze flag."""
-    raw = torch.jit.script(_DimDependentBranch().eval())
+    raw = jit_script(_DimDependentBranch().eval())
     x = torch.randn(2, 3)
 
     diag = {}
@@ -156,7 +157,7 @@ def test_helper_runs_inline_path_when_freeze_off(monkeypatch):
     the same condition that surfaces on JIT artifacts whose Python source
     is not on the import path.
     """
-    raw = torch.jit.script(_NestedSubmod().eval())
+    raw = jit_script(_NestedSubmod().eval())
     x = torch.randn(3, 4)
 
     real_import = importlib.import_module
@@ -199,7 +200,7 @@ def test_export_auto_hardens_scripted_module(tmp_path, caplog):
     # Local import to keep the rest of the file independent of TractNNEF.
     from torch_to_nnef import TractNNEF, export_model_to_nnef
 
-    raw = torch.jit.script(_AutoHardenScripted().eval())
+    raw = jit_script(_AutoHardenScripted().eval())
     x = torch.randn(2, 3)
     out = tmp_path / "m.nnef.tgz"
 
@@ -231,7 +232,7 @@ def test_export_auto_harden_opt_out(tmp_path, caplog):
         harden_jit_for_export,
     )
 
-    raw = torch.jit.script(_AutoHardenScripted().eval())
+    raw = jit_script(_AutoHardenScripted().eval())
     x = torch.randn(2, 3)
     pre_hardened = harden_jit_for_export(raw, (x,))
     out = tmp_path / "m.nnef.tgz"

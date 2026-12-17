@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef.torch_graph.ir_data import TensorVariable
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import (
     ATEN_BOOL,
     ATEN_DIV,
@@ -33,7 +34,7 @@ class _IntDiv(nn.Module):
 
 
 def test_float_scalar_output_parses():
-    m = torch.jit.script(_IntDiv())
+    m = jit_script(_IntDiv())
     div_outputs = [
         out
         for n in _walk(m.graph)
@@ -54,7 +55,7 @@ class _BoolCast(nn.Module):
 
 
 def test_bool_scalar_output_parses():
-    m = torch.jit.script(_BoolCast())
+    m = jit_script(_BoolCast())
     bool_outputs = [
         out
         for n in _walk(m.graph)
@@ -76,7 +77,7 @@ def test_int_scalar_output_still_parses():
         def forward(self, x):
             return x[: len(x)]
 
-    m = torch.jit.script(_LenQ())
+    m = jit_script(_LenQ())
     len_outputs = [
         out
         for n in _walk(m.graph)
@@ -101,7 +102,7 @@ class _ItemScalar(nn.Module):
 
 
 def _bare_number_value():
-    m = torch.jit.script(_ItemScalar())
+    m = jit_script(_ItemScalar())
     for node in _walk(m.graph):
         if node.kind() == ATEN_SCALARIMPLICIT:
             continue

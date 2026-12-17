@@ -13,6 +13,7 @@ from torch_to_nnef import (
 )
 from torch_to_nnef.compress import DEFAULT_COMPRESSION
 from torch_to_nnef.tensor.opaque import NEW_OPAQUE_TRACING_STRATEGY
+from torch_to_nnef.torch_graph import jit_utils
 from torch_to_nnef.utils import torch_version
 
 
@@ -194,7 +195,7 @@ def test_retry_restores_inputs_buffers_rng_and_keeps_metadata_refs(
             raise RuntimeError("concrete trace failed")
         return "traced"
 
-    monkeypatch.setattr(torch.jit, "trace", trace)
+    monkeypatch.setattr(jit_utils, "_JIT_TRACE", trace)
     if retry_error:
         with pytest.raises(RuntimeError, match="concrete trace failed"):
             trace_with_opaque_retry(model, (x,))
@@ -219,7 +220,7 @@ def test_unrelated_trace_failure_is_not_retried(monkeypatch):
         calls.append(1)
         raise RuntimeError("unrelated model failure")
 
-    monkeypatch.setattr(torch.jit, "trace", trace)
+    monkeypatch.setattr(jit_utils, "_JIT_TRACE", trace)
     with pytest.raises(RuntimeError, match="unrelated model failure"):
         trace_with_opaque_retry(model, (torch.ones(1, 5, 32),))
     assert len(calls) == 1

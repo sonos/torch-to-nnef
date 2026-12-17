@@ -14,6 +14,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef.torch_graph import fold_data_dependent_ifs
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import IF_KIND
 from torch_to_nnef.utils import torch_version
 
@@ -55,7 +56,7 @@ class _DimDependentBranch(nn.Module):
 
 @skipif_torch_lt_20
 def test_fold_picks_branch_consistent_with_example():
-    m = torch.jit.script(_DimDependentBranch())
+    m = jit_script(_DimDependentBranch())
     torch._C._jit_pass_inline(m.graph)
     x = torch.randn(2, 3)  # 2D input -> the False branch is correct
     assert _node_count(m.graph, IF_KIND) == 1
@@ -74,7 +75,7 @@ def test_fold_preserves_output():
     x = torch.randn(2, 3)
     expected = ref(x)
 
-    m = torch.jit.script(_DimDependentBranch())
+    m = jit_script(_DimDependentBranch())
     torch._C._jit_pass_inline(m.graph)
     fold_data_dependent_ifs(m.graph, [m, x])
     torch._C._jit_pass_dce(m.graph)
@@ -100,7 +101,7 @@ class _NestedDimIfs(nn.Module):
 
 @skipif_torch_lt_20
 def test_fold_handles_nested_ifs_via_fixed_point():
-    m = torch.jit.script(_NestedDimIfs())
+    m = jit_script(_NestedDimIfs())
     torch._C._jit_pass_inline(m.graph)
     x = torch.randn(4, 5)
     assert _node_count(m.graph, IF_KIND) == 2
@@ -117,7 +118,7 @@ def test_fold_is_safe_when_no_if_present():
         def forward(self, x):
             return x + 1.0
 
-    m = torch.jit.script(_Plain())
+    m = jit_script(_Plain())
     x = torch.randn(3)
     folded = fold_data_dependent_ifs(m.graph, [m, x])
     assert folded == 0

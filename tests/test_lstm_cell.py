@@ -16,6 +16,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef.torch_graph import strip_assertion_ifs
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import IF_KIND
 
 from .utils import TRACT_INFERENCES_TO_TESTS_APPROX, check_model_io_test
@@ -84,7 +85,7 @@ def test_strip_assertion_ifs_drops_dim_check_branches():
     bitwise-identical.
     """
     cell = nn.LSTMCell(8, 4).eval()
-    scripted = torch.jit.script(cell)
+    scripted = jit_script(cell)
     torch._C._jit_pass_inline(scripted.graph)
     torch._C._jit_pass_dce(scripted.graph)
     n_if_before = sum(1 for n in scripted.graph.nodes() if n.kind() == IF_KIND)

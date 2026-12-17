@@ -17,6 +17,7 @@ from torch_to_nnef.torch_graph import (
     replace_size_calls_with_constants,
     strip_prim_data,
 )
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import DATA_KIND, IF_KIND
 from torch_to_nnef.utils import torch_version
 
@@ -48,7 +49,7 @@ class _DimEqIf(nn.Module):
     ),
 )
 def test_fold_constant_ifs_picks_true_branch():
-    m = torch.jit.script(_DimEqIf())
+    m = jit_script(_DimEqIf())
     x = torch.randn(3, 4)
 
     # Phase 2 folds dim() to constant; our scalar arithmetic fold then
@@ -74,7 +75,7 @@ def test_fold_scalar_arithmetic_no_crash_on_runtime_inputs():
     The graph has `aten::Bool` and `aten::__not__` on a runtime int
     input so nothing should fold; just check no crash.
     """
-    m = torch.jit.script(_BoolNot())
+    m = jit_script(_BoolNot())
     folded = fold_constant_scalar_arithmetic(m.graph)
     assert folded >= 0
 
@@ -86,7 +87,7 @@ class _DataAccess(nn.Module):
 
 
 def test_strip_prim_data():
-    m = torch.jit.script(_DataAccess())
+    m = jit_script(_DataAccess())
     assert _node_count(m.graph, DATA_KIND) == 1
     n_stripped = strip_prim_data(m.graph)
     torch._C._jit_pass_dce(m.graph)
@@ -105,8 +106,8 @@ def test_fold_chain_on_simple_dim_check():
     Result must be a graph with no `prim::If` and an output that
     matches the unmodified module on a 2D input.
     """
-    m = torch.jit.script(_DimEqIf())
-    m_ref = torch.jit.script(_DimEqIf())
+    m = jit_script(_DimEqIf())
+    m_ref = jit_script(_DimEqIf())
     x = torch.randn(3, 4)
 
     replace_size_calls_with_constants(m.graph, [m, x])
