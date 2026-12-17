@@ -23,10 +23,10 @@ import gc
 import json
 import logging
 import os
-import shutil
 import tarfile
 import tempfile
 import typing as T
+from pathlib import Path
 
 import ml_dtypes
 import nnef
@@ -36,7 +36,7 @@ from nnef_tools.model import Tensor
 from nnef_tools.utils.types import as_str, from_numpy
 
 from torch_to_nnef.dtypes import torch_to_numpy
-from torch_to_nnef.exceptions import T2NError
+from torch_to_nnef.exceptions import T2NError, T2NErrorInvalidArgument
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.inference_target.khronos import KhronosNNEF
 from torch_to_nnef.inference_target.tract import TractNNEF
@@ -473,33 +473,42 @@ class Writer:
                     )
 
     def __call__(self, graph, path):
-        compressing = self._compression is not None
-        LOGGER.info(
-            "start writing NNEF %s into: '%s'",
-            "archive" if compressing else "directory",
-            f"{path}"
-            + (
-                ".tgz"
-                if (compressing and (self._archive_format or "tgz") == "tgz")
-                else (".tar" if compressing else "")
-            ),
-        )
-        folder = None
-        try:
-            folder = self._ensure_output_folder(path, compressing)
-            self._emit_graph_files(graph, folder)
-        finally:
-            if compressing and folder:
-                self._finalize_archive(folder, path)
-            else:
-                LOGGER.info("finished writing NNEF directory: %s", path)
+        with self.stage(graph, Path(path)):
+            pass
 
-    def _ensure_output_folder(self, path: str, compressing: bool) -> str:
-        if compressing:
-            return tempfile.mkdtemp(prefix="nnef_")
-        if not os.path.exists(path):
-            os.makedirs(path)
-        return path
+    @contextlib.contextmanager
+    def stage(self, graph, base: Path):
+        """Publish only after serialization and caller validation succeed."""
+        kind = None
+        if self._compression is not None:
+            kind = self._archive_format or (
+                "tar" if self._compression == 0 else "tgz"
+            )
+        destination = base if kind is None else Path(f"{base}.{kind}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if kind is None and destination.is_dir() and any(destination.iterdir()):
+            # A directory can contain user files. Never merge or delete them.
+            raise T2NErrorInvalidArgument(
+                f"Export directory must be empty: {destination}"
+            )
+
+        # A sibling staging directory keeps the rename on one filesystem.
+        with tempfile.TemporaryDirectory(
+            dir=destination.parent.absolute(), prefix=".nnef-"
+        ) as tmp:
+            staged = Path(tmp) / destination.name
+            if kind is None:
+                staged.mkdir()
+                self._emit_graph_files(graph, str(staged))
+            else:
+                with tempfile.TemporaryDirectory(prefix="nnef_") as folder:
+                    self._emit_graph_files(graph, folder)
+                    if kind == "tar":
+                        self._write_plain_tar(folder, str(staged))
+                    else:
+                        self._write_tgz(folder, str(staged), self._compression)
+            yield staged, destination
+            os.replace(staged, destination)
 
     def _emit_graph_files(self, graph, folder: str) -> None:
         self._write_tensors_from_operators(graph, folder)
@@ -561,48 +570,6 @@ class Writer:
         with tarfile.open(dest_archive, "w:gz", compresslevel=level) as tf:
             for name in _contract_first(os.listdir(src_folder)):
                 tf.add(os.path.join(src_folder, name), arcname=name)
-
-    def _finalize_archive(self, folder: str, path: str) -> None:
-        def _create_archive(folder: str, base_path: str, kind: str) -> None:
-            assert kind in ("tar", "tgz")
-            ext = ".tar" if kind == "tar" else ".tgz"
-            final_path = base_path + ext
-            archive_tmp = final_path + ".tmp"
-            os.makedirs(os.path.dirname(final_path) or ".", exist_ok=True)
-            try:
-                if kind == "tar":
-                    # Add files at archive root without leading './'.
-                    self._write_plain_tar(folder, archive_tmp)
-                    logger_msg = (
-                        "finished writing NNEF archive: %s "
-                        "(tar, no compression)"
-                    )
-                else:
-                    self._write_tgz(folder, archive_tmp, self._compression)
-                    logger_msg = (
-                        "finished writing NNEF archive: %s (gzip level=%s)"
-                    )
-                os.replace(archive_tmp, final_path)
-                shutil.rmtree(folder)
-                if kind == "tar":
-                    LOGGER.info(logger_msg, final_path)
-                else:
-                    LOGGER.info(logger_msg, final_path, self._compression)
-            finally:
-                # Clean temp file on failure
-                if os.path.exists(archive_tmp):
-                    with contextlib.suppress(Exception):
-                        os.remove(archive_tmp)
-
-        # Choose archive kind preserving previous behavior
-        if (self._archive_format or "") == "tar":
-            _create_archive(folder, path, "tar")
-        elif (self._archive_format or "") == "tgz":
-            _create_archive(folder, path, "tgz")
-        elif isinstance(self._compression, int) and self._compression == 0:
-            _create_archive(folder, path, "tar")
-        else:
-            _create_archive(folder, path, "tgz")
 
     @staticmethod
     def _used_operators(graph, dependencies):

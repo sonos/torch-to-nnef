@@ -41,7 +41,7 @@ Accepted path forms for `file_path_export`:
 
 Export results by `compression_level`:
 
-- `compression_level is None` → writes a `.nnef` directory; returns its path.
+- `compression_level is None` → writes a new or empty `.nnef` directory and returns its path.
 - `compression_level == 0` →
   - If path ends with `.nnef.tgz`, writes `model.nnef.tgz` (gzip store) to honor suffix.
   - Otherwise writes `model.nnef.tar` (uncompressed tar).
@@ -49,7 +49,11 @@ Export results by `compression_level`:
   - If path ends with `.nnef.tar`, raises `T2NErrorInvalidArgument`: an uncompressed tar cannot honor a gzip level.
   - Otherwise writes a gzip tar `model.nnef.tgz` with the given level.
 
-export_model_to_nnef returns the path of the created artifact (directory, `.tar`, or `.tgz`).
+`export_model_to_nnef` returns the path of the created artifact (directory, `.tar`, or `.tgz`).
+An existing archive is replaced only after serialization and any requested
+output checks succeed. Directory exports reject nonempty destinations to keep
+old weights and metadata from being mixed with a new graph. Use a fresh path
+for each directory export.
 
 !!! info
 

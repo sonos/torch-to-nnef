@@ -39,7 +39,6 @@ from torch_to_nnef.tensor import (
     set_opaque_tensor_in_params_as_ref,
 )
 from torch_to_nnef.tensor.offload import OffloadedTensor
-from torch_to_nnef.tensor.updater import ModTensorUpdater
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
@@ -161,6 +160,47 @@ def _infer_outputs_via_forward(
             raise eager_err from meta_err
 
 
+@contextlib.contextmanager
+def _preserve_model_state(model):
+    """Keep original bindings, including aliases, without copying weights."""
+    # Frozen ScriptModules can have no training attribute.
+    modes = [
+        (module, getattr(module, "training", None))
+        for module in model.modules()
+    ]
+    slots = [
+        (mapping, name, tensor)
+        for module, _ in modes
+        for mapping in (module._parameters, module._buffers)
+        for name, tensor in mapping.items()
+    ]
+    # RNNBase caches parameter references outside the registration maps.
+    # A forward with named weights can rebuild both lists during tracing.
+    recurrent_caches = [
+        (module, name, getattr(module, name))
+        for module, _ in modes
+        if isinstance(module, torch.nn.RNNBase)
+        for name in ("_flat_weights", "_flat_weight_refs")
+        if hasattr(module, name)
+    ]
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    try:
+        for param in trainable:
+            param.requires_grad = False
+        yield
+    finally:
+        for mapping, name, tensor in slots:
+            mapping[name] = tensor
+        for module, name, cache in recurrent_caches:
+            setattr(module, name, cache)
+        for param in trainable:
+            param.requires_grad = True
+        # train() recurses and would overwrite mixed train/eval modes.
+        for module, training in modes:
+            if training is not None:
+                module.training = training
+
+
 def export_model_to_nnef(
     model: torch.nn.Module,
     args,  # args pushed with *args in forward of module
@@ -202,7 +242,7 @@ def export_model_to_nnef(
         file_path_export: target path for the exported model.
             Accepted forms are:
             - ".../model.nnef" → base path; creates:
-                • directory when `compression_level is None`
+                • new or empty directory when `compression_level is None`
                 • archive "model.nnef.tar" when `compression_level == 0`
                 • archive "model.nnef.tgz" when `compression_level in 1..9`
             - ".../model.nnef.tgz" or ".../model.nnef.tar" → base name
@@ -415,28 +455,6 @@ def export_model_to_nnef(
     # consistent across torch versions and tracing paths.
     args = ensure_tuple_io(args)
 
-    # Auto-apply the JIT-only export hardening chain when the input is
-    # a `torch.jit.ScriptModule`. The chain is a no-op on already-clean
-    # graphs, so the only cost on a well-behaved JIT artifact is the
-    # graph walk; on artifacts whose Python source isn't on the import
-    # path (e.g. `silero_vad.jit`) it's the difference between a
-    # successful export and a `ModuleNotFoundError`. Opt out via
-    # `auto_harden_jit=False` to drive the chain manually.
-    if frontend == Frontend.JIT and auto_harden_jit and is_script_module(model):
-        LOGGER.info(
-            "Detected torch.jit.ScriptModule; auto-applying "
-            "harden_jit_for_export. Pass auto_harden_jit=False to "
-            "drive the chain manually."
-        )
-        model = harden_jit_for_export(model, args)
-
-    mod_tensor_updater = ModTensorUpdater(
-        model,
-        add_buffers=False,
-        add_unregistred_tensor=False,
-        disable_requires_grad=True,
-    )
-
     if custom_extensions is not None and not isinstance(
         custom_extensions, list
     ):
@@ -444,6 +462,23 @@ def export_model_to_nnef(
             "custom extensions should be a list, because some extensions "
             "may be order sensitive (in tract)."
         )
+
+    LOGGER.info(
+        "start parse PyTorch model to be exported at %s", file_path_export
+    )
+    if not any(s == ".nnef" for s in file_path_export.suffixes):
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` should end with '.nnef', '.nnef.tar' or"
+            f" '.nnef.tgz', but found: {file_path_export.suffixes}"
+        )
+    if file_path_export.suffix == ".tar" and compression_level:
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` ends with '.tar' (uncompressed archive) but"
+            f" compression_level={compression_level} was requested: use"
+            " '.nnef.tgz' to compress, or compression_level=0"
+        )
+
+    _check_io_names(input_names, output_names, allow_same_io_names)
 
     # Optionally load external custom-op handler modules. Handlers registered
     # via `torch_to_nnef.op.extras.register` become available once their
@@ -475,100 +510,101 @@ def export_model_to_nnef(
     )
     _import_extra_modules(mods_to_import, strict_extra_imports)
 
-    # Run forward once to capture outputs under safe modes
-    if frontend == Frontend.TORCH_EXPORT and skip_eager_forward:
-        # pylint: disable-next=import-outside-toplevel
-        from torch_to_nnef.torch_graph.export_weights import fake_model_weights
-
-        with fake_model_weights(model, ensure_tuple_io(args)) as (fake_args, _):
-            outs = _infer_outputs_via_forward(model, fake_args, False)
-    else:
-        outs = _infer_outputs_via_forward(model, args, skip_eager_forward)
-    # Ensure inputs are normalized to a tuple before IO unfolding. Without this,
-    # passing a single Tensor input can lead to incorrect flattening (empty IO).
-    args = ensure_tuple_io(args)
-
-    # Normalize and validate IO names and shapes
-    apply_name_to_tensor_in_module(model)
-    outs = ensure_tuple_io(outs)
-    _check_io_names(input_names, output_names, allow_same_io_names)
-
-    LOGGER.info(
-        "start parse PyTorch model to be exported at %s", file_path_export
-    )
-    if not any(s == ".nnef" for s in file_path_export.suffixes):
-        raise T2NErrorInvalidArgument(
-            "`file_path_export` should end with '.nnef', '.nnef.tar' or"
-            f" '.nnef.tgz', but found: {file_path_export.suffixes}"
-        )
-    if file_path_export.suffix == ".tar" and compression_level:
-        raise T2NErrorInvalidArgument(
-            "`file_path_export` ends with '.tar' (uncompressed archive) but"
-            f" compression_level={compression_level} was requested: use"
-            " '.nnef.tgz' to compress, or compression_level=0"
-        )
-
-    with (
-        _unsupported_module_alerter(inference_target),
-        select_model_mode_for_export(model, TrainingMode.EVAL),
-    ):
-        model_info = _unfold_and_prepare_model_io(
-            model, args, outs, input_names, output_names
-        )
-        input_names = model_info.input_names
-        output_names = model_info.output_names
-
-        (
-            nnef_graph,
-            active_custom_extensions,
-            active_custom_fragments,
-        ) = _build_nnef_graph_and_fragments(
-            model_info,
-            model,
-            inference_target,
-            nnef_variable_naming_scheme,
-            check_io_names_qte_match,
-            input_names,
-            output_names,
-            custom_extensions,
-            frontend=frontend,
-            export_dynamic_shapes=export_dynamic_shapes,
-        )
-
-        nnef_exp_file_path, archive_format = _compute_archive_settings(
-            file_path_export, compression_level
-        )
-
-        NNEFWriter(
-            compression=compression_level,
-            fragments=active_custom_fragments,
-            generate_custom_fragments=False,
-            extensions=list(active_custom_extensions),
-            version_custom_fragments=None,
-            inference_target=inference_target,
-            archive_format=archive_format,
-            export_contract=getattr(nnef_graph, "export_contract", None),
-        )(nnef_graph, str(nnef_exp_file_path))
-
-        _log_extensions_and_success(
-            active_custom_extensions, inference_target, nnef_exp_file_path
-        )
-
-        exported_filepath = _finalize_export_path(
-            file_path_export,
-            nnef_exp_file_path,
-            compression_level,
-            archive_format,
-        )
-
-        with _fixed_backend():
-            inference_target.post_export(
-                model_info,
-                nnef_graph,
-                exported_filepath,
-                debug_bundle_path=debug_bundle_path,
+    with _preserve_model_state(model):
+        # Auto-apply the JIT-only export hardening chain when the input is
+        # a `torch.jit.ScriptModule`. The chain is a no-op on already-clean
+        # graphs, so the only cost on a well-behaved JIT artifact is the
+        # graph walk; on artifacts whose Python source isn't on the import
+        # path (e.g. `silero_vad.jit`) it's the difference between a
+        # successful export and a `ModuleNotFoundError`. Opt out via
+        # `auto_harden_jit=False` to drive the chain manually.
+        if (
+            frontend == Frontend.JIT
+            and auto_harden_jit
+            and is_script_module(model)
+        ):
+            LOGGER.info(
+                "Detected torch.jit.ScriptModule; auto-applying "
+                "harden_jit_for_export. Pass auto_harden_jit=False to "
+                "drive the chain manually."
             )
-    mod_tensor_updater.restore_require_grad()
+            model = harden_jit_for_export(model, args)
+
+        # Run forward once to capture outputs under safe modes
+        if frontend == Frontend.TORCH_EXPORT and skip_eager_forward:
+            # pylint: disable-next=import-outside-toplevel
+            from torch_to_nnef.torch_graph.export_weights import (
+                fake_model_weights,
+            )
+
+            with fake_model_weights(model, ensure_tuple_io(args)) as (
+                fake_args,
+                _,
+            ):
+                outs = _infer_outputs_via_forward(model, fake_args, False)
+        else:
+            outs = _infer_outputs_via_forward(model, args, skip_eager_forward)
+        # Normalize and validate IO names and shapes
+        apply_name_to_tensor_in_module(model)
+        outs = ensure_tuple_io(outs)
+
+        with (
+            _unsupported_module_alerter(inference_target),
+            select_model_mode_for_export(model, TrainingMode.EVAL),
+        ):
+            model_info = _unfold_and_prepare_model_io(
+                model, args, outs, input_names, output_names
+            )
+            input_names = model_info.input_names
+            output_names = model_info.output_names
+
+            (
+                nnef_graph,
+                active_custom_extensions,
+                active_custom_fragments,
+            ) = _build_nnef_graph_and_fragments(
+                model_info,
+                model,
+                inference_target,
+                nnef_variable_naming_scheme,
+                check_io_names_qte_match,
+                input_names,
+                output_names,
+                custom_extensions,
+                frontend=frontend,
+                export_dynamic_shapes=export_dynamic_shapes,
+            )
+
+            nnef_exp_file_path, archive_format = _compute_archive_settings(
+                file_path_export, compression_level
+            )
+
+            writer = NNEFWriter(
+                compression=compression_level,
+                fragments=active_custom_fragments,
+                generate_custom_fragments=False,
+                extensions=list(active_custom_extensions),
+                version_custom_fragments=None,
+                inference_target=inference_target,
+                archive_format=archive_format,
+                export_contract=getattr(nnef_graph, "export_contract", None),
+            )
+            with (
+                writer.stage(nnef_graph, nnef_exp_file_path) as (
+                    staged,
+                    exported_filepath,
+                ),
+                _fixed_backend(),
+            ):
+                inference_target.post_export(
+                    model_info,
+                    nnef_graph,
+                    staged,
+                    debug_bundle_path=debug_bundle_path,
+                )
+            _log_extensions_and_success(
+                active_custom_extensions, inference_target, exported_filepath
+            )
     return exported_filepath
 
 
@@ -708,38 +744,6 @@ def _log_extensions_and_success(
     LOGGER.info(
         "model exported successfully as NNEF at: %s", nnef_exp_file_path
     )
-
-
-def _finalize_export_path(
-    file_path_export: Path,
-    nnef_exp_file_path: Path,
-    compression_level: T.Optional[int],
-    archive_format: T.Optional[str],
-) -> Path:
-    """Return the final exported filepath and emit an informative log."""
-    if compression_level is not None:
-        if archive_format == "tgz":
-            suf = ".tgz"
-        elif archive_format == "tar":
-            suf = ".tar"
-        else:
-            suf = (
-                ".tgz"
-                if (compression_level and compression_level > 0)
-                else ".tar"
-            )
-        exported_filepath = file_path_export.parent / (
-            nnef_exp_file_path.name + suf
-        )
-        LOGGER.info(
-            "created archive: %s (compression=%s)",
-            exported_filepath,
-            compression_level,
-        )
-    else:
-        exported_filepath = nnef_exp_file_path
-        LOGGER.info("exported directory: %s", exported_filepath)
-    return exported_filepath
 
 
 def _check_io_names(
