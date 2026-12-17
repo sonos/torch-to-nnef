@@ -6,7 +6,7 @@
 ### Added
 
 - **Offload directory** (LLM): `--offload-dir` (`offload_dir=` in `load_model`, `dump_llm` and `dump_multimodal`) chooses where a disk-offloading `--device-map`, such as `t2n_offload_disk` or a map with `"disk"`, stores the weights, for example a disk with room for them. Each load gets a fresh subdirectory there, by default in the system temporary directory as before. Passing it without any `--device-map` raises `T2NErrorMisuse`; a device map that does not offload to disk leaves it unused.
-- **`min_max_q4_0_experts` compression** (core): a `DEFAULT_COMPRESSION` entry, so `-c min_max_q4_0_experts` from the LLM CLIs, that quantizes only the experts of MoE blocks to Q4_0, as `min_max_q4_0_with_embeddings_and_experts` does, in the linear layout. Routers, linear and embedding weights keep their dtype. A model without MoE experts raises `T2NErrorMisuse`.
+- **`min_max_q4_0_experts` compression** (core): a `DEFAULT_COMPRESSION` entry, so `-c min_max_q4_0_experts` from the LLM CLIs, that quantizes only the experts of MoE blocks to Q4_0, as `min_max_q4_0_with_embeddings_and_experts` does, in the linear layout. Routers, linear and embedding weights keep their dtype. Like every registry entry it applies to any model: one without MoE experts is left unchanged, with a warning.
 
 ### Changed
 

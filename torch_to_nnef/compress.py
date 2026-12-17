@@ -234,16 +234,18 @@ def quantize_moe_experts_min_max_Q4_0(  # noqa: N802
     The experts of large MoE models hold most of their weights, while
     routers, attention and dense layers are both small and the most
     sensitive to quantization. Experts are quantized as in
-    ``min_max_q4_0_with_embeddings_and_experts``. A model without MoE
-    experts raises, as nothing would be compressed.
+    ``min_max_q4_0_with_embeddings_and_experts``. Like every registry
+    entry it applies to any model: one without MoE experts is returned
+    unchanged, with a warning.
     """
     if not _quantize_moe_experts_q40(
         model,
         modules_to_skip=kwargs.get("modules_to_skip", ()),
         percentile=kwargs.get("percentile", 1.0),
     ):
-        raise T2NErrorMisuse(
-            "min_max_q4_0_experts found no MoE experts to quantize"
+        LOGGER.warning(
+            "min_max_q4_0_experts found no MoE experts to quantize: "
+            "the model is left unchanged"
         )
     return model
 

@@ -65,11 +65,7 @@ SUPPORT_LLM_CLI_OPTS = [
 # test all compression version
 if torch_version() >= "1.12.0":
     SUPPORT_LLM_CLI_OPTS += [
-        {"compression_method": _}
-        for _ in DEFAULT_COMPRESSION
-        # the dense test models have no MoE experts to quantize: this entry
-        # is covered by tests/test_moe.py and tests/test_selected_experts.py
-        if _ != "min_max_q4_0_experts"
+        {"compression_method": _} for _ in DEFAULT_COMPRESSION
     ]
 
 # test upcasting

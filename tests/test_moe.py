@@ -15,7 +15,7 @@ from torch import nn
 
 from torch_to_nnef import export_model_to_nnef
 from torch_to_nnef.compress import DEFAULT_COMPRESSION
-from torch_to_nnef.exceptions import T2NErrorMisuse, T2NErrorNotImplemented
+from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.inference_target.tract import TractCli
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
@@ -693,9 +693,13 @@ def test_q4_0_experts_recipe_quantizes_experts_only(inference_target):
     )
 
 
-def test_q4_0_experts_recipe_rejects_models_without_experts():
-    with pytest.raises(T2NErrorMisuse, match="no MoE experts"):
-        DEFAULT_COMPRESSION["min_max_q4_0_experts"](nn.Linear(32, 32))
+def test_q4_0_experts_recipe_leaves_models_without_experts(caplog):
+    model = nn.Linear(32, 32)
+    weight = model.weight.detach().clone()
+    assert DEFAULT_COMPRESSION["min_max_q4_0_experts"](model) is model
+    assert not isinstance(model.weight, QTensor)
+    torch.testing.assert_close(model.weight, weight, rtol=0, atol=0)
+    assert "no MoE experts" in caplog.text
 
 
 @skipif_unsupported_qtensor
