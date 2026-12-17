@@ -24,11 +24,13 @@ device movable tensors (mutation support could be envisioned if needed).
 
 """
 
+import atexit
 import gc
 import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import typing as T
 import uuid
@@ -68,6 +70,30 @@ SAFE_WEIGHTS_NAME = f"{SAFE_MODEL_NAME}.safetensors"
 
 
 TDEVICE = T.Union[int, str, torch.device]
+
+
+def new_offload_dir(
+    parent: T.Optional[Path] = None, prefix: str = "t2n_offload_"
+) -> Path:
+    """Create a fresh offload directory, removed when the process exits.
+
+    Offloaded payloads are unlinked when their tensor is collected, but
+    tensors still alive at interpreter shutdown are not always collected,
+    so their files and the directory itself would otherwise stay behind.
+
+    Args:
+        parent: directory to create it in (created if missing), for example
+            a disk with room for the offloaded weights. Defaults to the
+            system temporary directory.
+        prefix: name prefix of the created directory.
+    """
+    if parent is not None:
+        parent = Path(parent)
+        parent.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -614,9 +640,7 @@ class OffloadedTensor(OpaqueTensor):
         """
         if offload_dir is None:
             if not hasattr(cls, "tmp_basedir"):
-                cls.tmp_basedir = Path(
-                    tempfile.mkdtemp(prefix="t2n_offload_disk")
-                )
+                cls.tmp_basedir = new_offload_dir(prefix="t2n_offload_disk")
             offload_dir = cls.tmp_basedir
         # A logical tensor name is not a storage identity: independent model or
         # calibration runs routinely reuse names in the same temporary

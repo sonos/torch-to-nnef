@@ -733,3 +733,32 @@ def test_offload_compress_tied_weights(tmp_path):
     model.head.weight = model.emb.weight
     DEFAULT_COMPRESSION["min_max_q4_0_with_embeddings"](model)
     assert model.head.weight is model.emb.weight
+
+
+def test_new_offload_dir_is_removed_at_exit(tmp_path):
+    """Files of tensors still alive at shutdown go with their directory."""
+    import subprocess
+    import sys
+
+    parent = tmp_path / "disk" / "offload"
+    script = (
+        "import sys, torch\n"
+        "from pathlib import Path\n"
+        "from torch_to_nnef.tensor.offload import (\n"
+        "    OffloadedTensor, new_offload_dir)\n"
+        "d = new_offload_dir(Path(sys.argv[1]))\n"
+        "kept = OffloadedTensor.from_original_tensor(\n"
+        "    torch.ones(4), 'kept', offload_dir=d)\n"
+        "assert any(d.iterdir())\n"
+        "print(d)\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(parent)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    created = Path(out.strip().splitlines()[-1])
+    assert created.parent == parent
+    assert not created.exists()
+    assert parent.exists()

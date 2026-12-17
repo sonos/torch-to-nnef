@@ -28,6 +28,7 @@ from torch_to_nnef.op.custom_extractors.moe import (
     _get_adapter,
     _GraniteMoEAdapter,
     _MixtralAdapter,
+    _quantized_expert_spill,
     _QwenMoEAdapter,
 )
 from torch_to_nnef.tensor.offload import OffloadedTensor
@@ -225,6 +226,79 @@ def _opaque_ref(tensor, tmp_path, name):
         torch.empty(tuple(tensor.shape), dtype=tensor.dtype, device="meta"),
         offloaded,
     )
+
+
+def _offload_moe_params(moe, offload_dir):
+    for prefix, module in moe.named_modules():
+        for name, param in list(module.named_parameters(recurse=False)):
+            weight = OffloadedTensor.from_original_tensor(
+                param.detach(),
+                f"{prefix}.{name}" if prefix else name,
+                offload_dir=offload_dir,
+            )
+            setattr(module, name, nn.Parameter(weight, requires_grad=False))
+
+
+@skipif_limited_offload_support
+@pytest.mark.parametrize(
+    "env, offloaded, expected",
+    [
+        (None, False, (False, False)),
+        (None, True, (True, True)),
+        ("1", False, (True, False)),
+        ("1", True, (True, True)),
+        ("0", True, (False, False)),
+    ],
+)
+def test_quantized_expert_spill_policy(
+    monkeypatch, tmp_path, env, offloaded, expected
+):
+    if env is None:
+        monkeypatch.delenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", raising=False)
+    else:
+        monkeypatch.setenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", env)
+    moe = MoEFFN(num_experts=4, d_model=32, d_hidden=64)
+    if offloaded:
+        _offload_moe_params(moe, tmp_path)
+    spill, spill_dir = _quantized_expert_spill(moe)
+    # Spilled next to the offloaded weights, else in the default directory.
+    assert (spill, spill_dir == tmp_path) == expected
+    if not expected[1]:
+        assert spill_dir is None
+
+
+@skipif_unsupported_qtensor
+@skipif_limited_offload_support
+def test_offloaded_moe_spills_quantized_experts(
+    monkeypatch, export_only_target, tmp_path
+):
+    monkeypatch.delenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", raising=False)
+    offload_dir = tmp_path / "offload"
+    offload_dir.mkdir()
+    model = MoEFFNWrapper(num_experts=4, d_model=32, d_hidden=64, k=2).eval()
+    _init_moe_weights(model)
+    _offload_moe_params(model.moe, offload_dir)
+    model.moe._t2n_quantize_moe_experts_q40 = True
+    spilled = []
+    original = OffloadedTensor.from_original_tensor.__func__
+
+    def spy(cls, tensor, name, offload_dir=None, **kwargs):
+        spilled.append((name, offload_dir))
+        return original(cls, tensor, name, offload_dir=offload_dir, **kwargs)
+
+    monkeypatch.setattr(
+        OffloadedTensor, "from_original_tensor", classmethod(spy)
+    )
+    target = export_only_target()
+    path = tmp_path / "spilled.nnef.tgz"
+    with torch.no_grad():
+        export_model_to_nnef(model, (torch.randn(8, 32),), path, target)
+    assert sorted(name.rsplit("_", 1)[-1] for name, _ in spilled) == [
+        "w1",
+        "w2",
+    ]
+    assert all(directory == offload_dir for _, directory in spilled)
+    _assert_moe_expert_weights_q40(target, path, expected_count=2)
 
 
 @skipif_limited_offload_support

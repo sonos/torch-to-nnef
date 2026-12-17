@@ -3,6 +3,16 @@
 
 ## Unreleased
 
+### Added
+
+- **Offload directory** (LLM): `--offload-dir` (`offload_dir=` in `load_model`, `dump_llm` and `dump_multimodal`) chooses where a disk-offloading `--device-map`, such as `t2n_offload_disk`, stores the weights, for example a disk with room for them. Each load gets a fresh subdirectory there, by default in the system temporary directory as before. Passing it without a `--device-map` raises instead of being ignored.
+- **MoE expert quantization from the CLI** (LLM): `--quantize-moe-experts q40` and `--moe-expert-layout {linear,canonical}` quantize the routed experts of every `tract_moe_ffn` block to Q4_0 and choose their stored layout, keeping routers and other weights in the `-dt` dtype. `dump_multimodal` now accepts both options too and applies them to the decoder, like `dump_llm` already did.
+
+### Changed
+
+- **Quantized experts of offloaded MoE blocks spill to disk** (core): when a MoE block's weights are disk-offloaded, its Q4_0-quantized experts are written next to them as they are quantized, instead of all staying in RAM until the archive is written. `T2N_OFFLOAD_QUANTIZED_EXPERTS=1` still spills them for in-memory models, and `0` now turns spilling off.
+- **Offload directory cleanup** (core, LLM): offload directories created by torch-to-nnef, including the one under `--offload-dir`, are removed when the process exits, with the files of tensors still alive at shutdown. They used to stay behind in the temporary directory.
+
 ### Fixed
 
 - **MoE export without eager routing** (core): during NNEF tracing, single-output MoE blocks (`MoEFFN`, Gemma4 routed experts, NemotronH and Mistral4 MoE) are traced through a marker instead of their routing on torch >= 1.12, and the output shapes of every extracted MoE block come from the traced types instead of an eager replay of the block. Other MoE families still trace their real routing. For those single-output blocks, exports with offloaded, opaque or Q4_0-marked expert weights no longer page the experts in or fall back to the concrete FakeTensor/JIT retry; an accelerate offload hook still loads its block's weights in its own `pre_forward`. Outputs are bound by type, so the routed output lands on the right tensor when JIT reorders or prunes router outputs; integer outputs and ambiguous cases keep the eager replay. Inline `moe.forward(x)` calls, chained ones included, now export on torch >= 1.12. Blocks behind an accelerate hook, or left with their own bound forward once it is removed, are still extracted, while a block whose instance `forward` was replaced exports its replacement's graph, and a block whose forward is annotated with a non-tensor result keeps its real trace. The FakeTensor/JIT retry warning now names the operands and the op that failed.

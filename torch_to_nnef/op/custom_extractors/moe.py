@@ -36,6 +36,7 @@ import os
 import threading
 import typing as T
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 import nnef
@@ -1125,6 +1126,37 @@ def _should_quantize_expert_weights(moe, adapter) -> bool:
     )
 
 
+def _offloaded_source(tensor) -> T.Optional[OffloadedTensor]:
+    if isinstance(tensor, OpaqueTensorRef):
+        tensor = tensor.opaque_tensor
+    return tensor if isinstance(tensor, OffloadedTensor) else None
+
+
+def _quantized_expert_spill(moe) -> T.Tuple[bool, T.Optional[Path]]:
+    """Whether, and where, to spill quantized experts to disk.
+
+    A block whose weights are offloaded to disk is too large to hold its
+    quantized experts in RAM until the archive is written: they are
+    spilled next to its weights, so they share their storage and cleanup.
+    `T2N_OFFLOAD_QUANTIZED_EXPERTS` overrides this: "1" always spills,
+    "0" never does.
+    """
+    override = os.environ.get("T2N_OFFLOAD_QUANTIZED_EXPERTS")
+    if override == "0":
+        return False, None
+    offloaded = next(
+        (
+            src
+            for src in map(_offloaded_source, moe.parameters())
+            if src is not None
+        ),
+        None,
+    )
+    if offloaded is not None:
+        return True, offloaded.offload_dir
+    return override == "1", None
+
+
 def _maybe_quantize_expert_weight(
     node,
     name: str,
@@ -1132,6 +1164,7 @@ def _maybe_quantize_expert_weight(
     quantize_experts_q40: bool,
     expert_q40_quantizer,
     expert_q40_quantizer_kwargs,
+    spill: T.Tuple[bool, T.Optional[Path]] = (False, None),
 ) -> torch.Tensor:
     if (
         not quantize_experts_q40
@@ -1154,7 +1187,8 @@ def _maybe_quantize_expert_weight(
         **expert_q40_quantizer_kwargs,
     )
     q_data.nnef_name = f"{node.outputs[0].name}_{name}"
-    if os.environ.get("T2N_OFFLOAD_QUANTIZED_EXPERTS") == "1":
+    spill_to_disk, spill_dir = spill
+    if spill_to_disk:
         # Spill each freshly quantized expert tensor to disk so a large
         # MoE conversion does not accumulate every QTensor in RAM: the
         # NNEF writer re-materializes them one at a time at archive
@@ -1162,6 +1196,7 @@ def _maybe_quantize_expert_weight(
         offloaded = OffloadedTensor.from_original_tensor(
             q_data,
             name=q_data.nnef_name,
+            offload_dir=spill_dir,
         )
         offloaded.nnef_name = q_data.nnef_name
         del q_data
@@ -1279,6 +1314,7 @@ def _convert_moe_to_nnef(g, node, name_to_tensor, inference_target):
         _expert_q40_quantizer_config(moe, quantize_experts_q40_percentile)
     )
     expert_layout = _expert_layout(moe)
+    spill = _quantized_expert_spill(moe)
 
     def _add_weight(name: str, data: torch.Tensor):
         data = _layout_expert_weight(name, data, expert_layout)
@@ -1289,6 +1325,7 @@ def _convert_moe_to_nnef(g, node, name_to_tensor, inference_target):
             quantize_experts_q40,
             expert_q40_quantizer,
             expert_q40_quantizer_kwargs,
+            spill,
         )
         wnode = tg.TensorVariable(
             name=f"{node.outputs[0].name}_{name}",

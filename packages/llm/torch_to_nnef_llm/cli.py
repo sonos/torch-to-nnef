@@ -8,6 +8,7 @@ import argparse
 import json
 import logging
 import typing as T
+from pathlib import Path
 
 from torch_to_nnef.compress import dynamic_load_registry
 from torch_to_nnef.exceptions import T2NErrorInvalidArgument
@@ -236,6 +237,37 @@ def parser_cli(  # pylint: disable=too-many-positional-arguments
             " Also we observed memory allocation issue with 3.13.X and "
             "'QTensor' mix, so for now we recommend 3.12 in those case. "
             "https://huggingface.co/docs/accelerate/en/concept_guides/big_model_inference",
+        )
+
+        parser.add_argument(
+            "--offload-dir",
+            type=Path,
+            default=None,
+            help="directory in which a disk-offloading --device-map (such as "
+            "'t2n_offload_disk') stores the weights, for example a disk with "
+            "room for them. They go in a fresh subdirectory removed when the "
+            "export process exits. Defaults to the system temporary "
+            "directory.",
+        )
+
+        parser.add_argument(
+            "--quantize-moe-experts",
+            choices=["q40"],
+            default=None,
+            help="quantize the routed experts of every MoE block exported as "
+            "tract_moe_ffn to Q4_0 (min-max), keeping the other weights in "
+            "the -dt dtype. Unlike -c, routers and the other linear layers "
+            "stay unquantized. Combine with --moe-expert-layout linear for "
+            "tract's matmul-friendly expert layout.",
+        )
+
+        parser.add_argument(
+            "--moe-expert-layout",
+            choices=["linear", "canonical"],
+            default=None,
+            help="storage layout of the MoE expert weights in tract_moe_ffn: "
+            "'linear' keeps nn.Linear's [out, in] rows, 'canonical' the "
+            "operator's default [in, out].",
         )
 
         parser.add_argument(
