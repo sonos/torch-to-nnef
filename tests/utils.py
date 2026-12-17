@@ -136,6 +136,50 @@ class TestSuiteInferenceExactnessBuilder:
         )
 
 
+# oneDNN error torch 2.16 on macOS ARM raises in plain eager PyTorch for some
+# small batch-1 LSTMs without grad (for example nn.LSTM(3, 4) on one sequence)
+TORCH_ONEDNN_PRIMITIVE_ERROR = "could not create a primitive"
+
+
+def cases_torch_can_run(model, cases):
+    """The input cases eager PyTorch runs ``model`` on, in their order.
+
+    Drops the cases this torch build itself fails with oneDNN's
+    "could not create a primitive", which no export can match, and skips
+    the test when none is left. Other eager errors are left to the test.
+    """
+    runnable = []
+    training = model.training
+    model.eval()
+    try:
+        for case in cases:
+            case = (case,) if isinstance(case, Torch.Tensor) else tuple(case)
+            try:
+                with Torch.inference_mode():
+                    model(*case)
+            except RuntimeError as exp:
+                if TORCH_ONEDNN_PRIMITIVE_ERROR in str(exp):
+                    continue
+            runnable.append(case)
+    finally:
+        model.train(training)
+    if not runnable:
+        pytest.skip(
+            f"torch {Torch.__version__} on this platform fails this model in "
+            f"eager PyTorch on every case ({TORCH_ONEDNN_PRIMITIVE_ERROR}): "
+            "not a torch-to-nnef bug"
+        )
+    if len(runnable) < len(cases):
+        log.warning(
+            "torch %s fails %d of %d cases in eager PyTorch (%s): dropped",
+            Torch.__version__,
+            len(cases) - len(runnable),
+            len(cases),
+            TORCH_ONEDNN_PRIMITIVE_ERROR,
+        )
+    return runnable
+
+
 def set_seed(seed=0, cudnn=False, torch=True):
     if cudnn and Torch.cuda.is_available():
         Torch.backends.cudnn.deterministic = True

@@ -18,6 +18,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef.torch_graph import replace_size_calls_with_constants
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import (
     ATEN_DIM,
     ATEN_LEN,
@@ -60,7 +61,7 @@ class _DimCheckIf(nn.Module):
 
 @skipif_torch_lt_20
 def test_dim_in_if_condition_folds():
-    m = torch.jit.script(_DimCheckIf())
+    m = jit_script(_DimCheckIf())
     x = torch.randn(2, 4)
     assert _node_count(m.graph, ATEN_DIM) == 1
     assert _node_count(m.graph, IF_KIND) == 1
@@ -85,7 +86,7 @@ class _LenInIfCondition(nn.Module):
 
 @skipif_torch_lt_20
 def test_len_in_if_condition_folds():
-    m = torch.jit.script(_LenInIfCondition())
+    m = jit_script(_LenInIfCondition())
     state = torch.zeros(2, 1, 5)
     x = torch.randn(1, 5)
     assert _node_count(m.graph, ATEN_LEN) == 1
@@ -111,7 +112,7 @@ class _SizeFedToTensorOp(nn.Module):
 
 
 def test_size_consumed_by_tensor_op_is_not_folded():
-    m = torch.jit.script(_SizeFedToTensorOp())
+    m = jit_script(_SizeFedToTensorOp())
     x = torch.randn(3, 5)
     assert _node_count(m.graph, ATEN_SIZE_KIND) == 1
 
@@ -130,7 +131,7 @@ class _LenAsSliceBound(nn.Module):
 
 
 def test_len_as_slice_bound_is_not_folded():
-    m = torch.jit.script(_LenAsSliceBound())
+    m = jit_script(_LenAsSliceBound())
     x = torch.randn(7, 4)
     assert _node_count(m.graph, ATEN_LEN) == 1
 
@@ -148,7 +149,7 @@ class _NumelAsScalar(nn.Module):
 
 
 def test_numel_as_scalar_is_not_folded():
-    m = torch.jit.script(_NumelAsScalar())
+    m = jit_script(_NumelAsScalar())
     x = torch.randn(2, 3, 4)
     assert _node_count(m.graph, ATEN_NUMEL) == 1
 
@@ -169,7 +170,7 @@ class _SizeInReshape(nn.Module):
 
 
 def test_size_in_reshape_target_is_not_folded():
-    m = torch.jit.script(_SizeInReshape())
+    m = jit_script(_SizeInReshape())
     x = torch.randn(3, 5)
     assert _node_count(m.graph, ATEN_SIZE_KIND) == 1
 
@@ -188,7 +189,7 @@ def test_pass_is_safe_when_no_size_ops_present():
         def forward(self, x):
             return x * 2
 
-    m = torch.jit.script(_Plain())
+    m = jit_script(_Plain())
     x = torch.randn(2, 4)
     folded = replace_size_calls_with_constants(m.graph, [m, x])
     assert folded == 0

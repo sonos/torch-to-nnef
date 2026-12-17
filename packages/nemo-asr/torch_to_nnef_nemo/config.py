@@ -130,7 +130,9 @@ class NemoTractConfig:
         compression: Compression options.
         inspect: Inspection and dry-run options.
         log: Logging verbosity.
-        frontend: Capture engine; JIT remains the default.
+        frontend: Capture engine; the default, auto, keeps JIT unless
+            export dynamic shapes are given or torch has no TorchScript
+            tracer.
     """
 
     model: ModelSelectionConfig = field(default_factory=ModelSelectionConfig)
@@ -142,7 +144,7 @@ class NemoTractConfig:
     compression: CompressionConfig = field(default_factory=CompressionConfig)
     inspect: InspectionConfig = field(default_factory=InspectionConfig)
     log: LogConfig = field(default_factory=LogConfig)
-    frontend: Frontend = Frontend.JIT
+    frontend: Frontend = Frontend.AUTO
 
 
 @dataclass
@@ -158,7 +160,9 @@ class NemoExportConfig:
         naming_scheme: NNEF variable naming scheme.
         data_type: Export dtype policy: float32 | float16 | mixed.
         pretrained_name: Human-readable label embedded in export metadata.
-        frontend: Capture engine; JIT remains the default.
+        frontend: Capture engine; the default, auto, keeps JIT unless
+            export dynamic shapes are given or torch has no TorchScript
+            tracer.
         export_dynamic_shapes: Explicit named torch.export Dim specifications
             keyed by subnet, for flattened inputs after boundary remodeling.
     """
@@ -170,6 +174,6 @@ class NemoExportConfig:
     )
     data_type: str = "float32"
     pretrained_name: str = ""
-    frontend: Frontend = Frontend.JIT
+    frontend: Frontend = Frontend.AUTO
     # Per-subnet specs for flattened, remodeled input tensors.
     export_dynamic_shapes: T.Dict[str, T.Any] = field(default_factory=dict)

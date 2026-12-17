@@ -17,7 +17,7 @@ import torch
 from hypothesis import example, given
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
-from torch_to_nnef.frontend import Frontend
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS, Frontend
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.utils import torch_version
 
@@ -38,7 +38,9 @@ def pytest_generate_tests(metafunc):
     if "frontend" not in metafunc.fixturenames:
         return
     selected = metafunc.config.getoption("proptest_frontend")
-    frontends = tuple(Frontend) if selected == "both" else (Frontend(selected),)
+    frontends = (
+        CAPTURE_FRONTENDS if selected == "both" else (Frontend(selected),)
+    )
     params = []
     for spec in REGISTRY:
         for frontend in frontends:

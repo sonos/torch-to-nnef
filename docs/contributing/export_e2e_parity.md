@@ -1,6 +1,7 @@
 # Experimental export frontend: current qualification
 
-Updated December 14, 2026. JIT remains the default. Both capture frontends use
+Updated December 14, 2026. JIT remains the capture used by default (the
+`auto` frontend picks it while PyTorch can trace). Both capture frontends use
 the same TorchOp/Data IR, ATen emitters, fragments and serialization. Export
 requires PyTorch >=2.6 and never falls back to JIT. This records the tested
 support boundary, not support for every operator composition or model.

@@ -19,7 +19,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
-from torch_to_nnef.frontend import Frontend
+from torch_to_nnef.frontend import Frontend, resolve_frontend
 from torch_to_nnef.inference_target import InferenceTarget
 from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION, TractNNEF
 from torch_to_nnef.log import set_lib_log_level
@@ -45,6 +45,7 @@ from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
     VariableNamingScheme,
 )
+from torch_to_nnef.torch_graph.jit_utils import is_script_module
 from torch_to_nnef.utils import (
     dedup_list,
     ensure_tuple_io,
@@ -179,7 +180,7 @@ def export_model_to_nnef(
     discover_extra_entrypoints: bool = False,
     strict_extra_imports: bool = False,
     skip_eager_forward: bool = False,
-    frontend: T.Union[Frontend, str] = Frontend.JIT,
+    frontend: T.Union[Frontend, str] = Frontend.AUTO,
     export_dynamic_shapes=None,
 ) -> Path:
     """Main entrypoint of this library.
@@ -293,7 +294,13 @@ def export_model_to_nnef(
             Some libs like 'nvidia/nemo' use this pattern.
             (note that it only make sense if it's a no operation)
 
-        frontend: Frontend or str (default: Frontend.JIT)
+        frontend: Frontend or str (default: Frontend.AUTO)
+            Frontend.AUTO captures with TorchScript (Frontend.JIT) while the
+            installed torch can, and otherwise falls back, with a warning, to
+            Frontend.TORCH_EXPORT, which it also picks when
+            export_dynamic_shapes is not empty. Frontend.JIT raises on a torch
+            without a TorchScript tracer for an eager module; a
+            torch.jit.ScriptModule input needs no tracer.
             Use Frontend.TORCH_EXPORT for the experimental capture adapter
             (PyTorch >= 2.6). It shares the existing IR and lowering, rejects
             unsupported capture, and never falls back to JIT. Validate the
@@ -302,7 +309,8 @@ def export_model_to_nnef(
 
         export_dynamic_shapes: optional tuple
             torch.export dynamic shape specifications for flattened inputs.
-            Alternative to target.dynamic_axes, only with "torch_export".
+            Alternative to target.dynamic_axes, only with "torch_export"
+            (which the default "auto" frontend then selects).
             Call validate_export_inputs before executing dynamic artifacts;
             Tract symbolic assertions are not runtime guards.
 
@@ -387,6 +395,10 @@ def export_model_to_nnef(
         raise T2NErrorInvalidArgument(
             f"Unknown frontend: {frontend!r}"
         ) from exc
+    # an empty spec asks for no dynamic shapes, as resolve_frontend reads it
+    if not export_dynamic_shapes:
+        export_dynamic_shapes = None
+    frontend = resolve_frontend(frontend, model, export_dynamic_shapes)
     if frontend == Frontend.JIT and export_dynamic_shapes is not None:
         raise T2NErrorInvalidArgument(
             "export_dynamic_shapes requires frontend='torch_export'"
@@ -410,11 +422,7 @@ def export_model_to_nnef(
     # path (e.g. `silero_vad.jit`) it's the difference between a
     # successful export and a `ModuleNotFoundError`. Opt out via
     # `auto_harden_jit=False` to drive the chain manually.
-    if (
-        frontend == Frontend.JIT
-        and auto_harden_jit
-        and isinstance(model, torch.jit.ScriptModule)
-    ):
+    if frontend == Frontend.JIT and auto_harden_jit and is_script_module(model):
         LOGGER.info(
             "Detected torch.jit.ScriptModule; auto-applying "
             "harden_jit_for_export. Pass auto_harden_jit=False to "

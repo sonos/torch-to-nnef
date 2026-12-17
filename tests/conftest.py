@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.proptest.conftest_helpers import register_profiles
-from torch_to_nnef.frontend import Frontend
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS, Frontend
 
 
 def pytest_configure(config):
@@ -25,7 +25,7 @@ def pytest_generate_tests(metafunc):
     if "e2e_frontend" in metafunc.fixturenames:
         selected = metafunc.config.getoption("e2e_frontend")
         frontends = (
-            tuple(Frontend) if selected == "both" else (Frontend(selected),)
+            CAPTURE_FRONTENDS if selected == "both" else (Frontend(selected),)
         )
         metafunc.parametrize(
             "e2e_frontend", frontends, ids=lambda x: x.value, indirect=True
@@ -44,13 +44,13 @@ def e2e_frontend(request):
 def pytest_addoption(parser):
     parser.addoption(
         "--e2e-frontend",
-        choices=(*[x.value for x in Frontend], "both"),
+        choices=(*[x.value for x in CAPTURE_FRONTENDS], "both"),
         default="jit",
         help="capture frontend(s) for model/zoo/FFT/dynamic tests",
     )
     parser.addoption(
         "--proptest-frontend",
-        choices=(*[frontend.value for frontend in Frontend], "both"),
+        choices=(*[frontend.value for frontend in CAPTURE_FRONTENDS], "both"),
         default="jit",
         help="capture frontend(s) for primitive property tests",
     )

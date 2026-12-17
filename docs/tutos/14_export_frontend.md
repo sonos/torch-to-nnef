@@ -1,9 +1,14 @@
 # Experimental torch.export frontend
 
-JIT remains the default frontend. With PyTorch 2.6 or newer, select
+JIT remains the capture used by default. With PyTorch 2.6 or newer, select
 `Frontend.TORCH_EXPORT` to capture an eager module through `torch.export`.
 Both frontends use the same TorchOp/Data IR and NNEF emitters. Unsupported
-capture fails explicitly; there is no automatic JIT fallback.
+capture fails explicitly; there is no automatic fallback to JIT.
+
+The default, `Frontend.AUTO`, picks between them: JIT while the installed
+torch can trace with TorchScript, `torch_export` when `export_dynamic_shapes`
+is given, and `torch_export`, with a warning, on a torch whose TorchScript
+tracer is gone. Pass `Frontend.JIT` to require TorchScript.
 
 ## Export and validate a dynamic model
 
@@ -144,8 +149,9 @@ details tested configurations, expected failures and unmeasured optional models.
 ## NeMo Parakeet qualification
 
 `NemoExportConfig(frontend=Frontend.TORCH_EXPORT)` selects the new capture path;
-`t2n_export_nemo --frontend torch_export` exposes the same choice. JIT remains
-the default. Selecting the frontend alone does not make an unbounded shape YAML
+`t2n_export_nemo --frontend torch_export` exposes the same choice. The default,
+`auto`, keeps JIT unless `export_dynamic_shapes` is given or torch has no
+TorchScript tracer. Selecting the frontend alone does not make an unbounded shape YAML
 capturable. The programmatic API accepts `export_dynamic_shapes`, a mapping from
 subnet names to core export shape specifications for the **flattened, remodeled**
 inputs. These are explicit caller contracts, never inferred replacements for a

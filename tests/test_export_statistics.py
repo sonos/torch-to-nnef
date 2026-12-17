@@ -15,6 +15,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
 from torch_to_nnef.utils import torch_version
 
@@ -46,7 +47,7 @@ def test_bincount_fractional_downstream(tmp_path):
         )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64, torch.int64])
 @pytest.mark.parametrize("minlength", [0, 7])
 def test_weighted_bincount_replay(tmp_path, frontend, dtype, minlength):
@@ -81,7 +82,7 @@ def test_bincount_unweighted(tmp_path, empty):
             validate_export_inputs(path, (torch.tensor([-1, 2, 2]),))
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize(
     "indices",
     [lambda x: x.argmax(-1), lambda x: (x > 0).sum(-1) + 1],
@@ -110,7 +111,7 @@ def test_bincount_weighted_empty_rejected(tmp_path):
         )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize(
     "mode", ["linear", "lower", "higher", "nearest", "midpoint"]
 )

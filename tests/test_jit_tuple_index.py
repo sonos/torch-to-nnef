@@ -15,6 +15,7 @@ from torch import nn
 from torch_to_nnef.torch_graph import (
     fold_tuple_index_through_tuple_construct,
 )
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import (
     TUPLECONSTRUCT_KIND,
     TUPLEINDEX_KIND,
@@ -51,7 +52,7 @@ class _PairBuilderTwoIndex(nn.Module):
 
 
 def _scripted_inlined(cls):
-    m = torch.jit.script(cls())
+    m = jit_script(cls())
     torch._C._jit_pass_inline(m.graph)
     return m
 
@@ -141,6 +142,6 @@ def test_pass_is_safe_when_no_tuple_index_present():
         def forward(self, x):
             return x + 1.0
 
-    m = torch.jit.script(_Plain())
+    m = jit_script(_Plain())
     folded = fold_tuple_index_through_tuple_construct(m.graph)
     assert folded == 0

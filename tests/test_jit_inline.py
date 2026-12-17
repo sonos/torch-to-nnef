@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef.torch_graph import inline_unresolvable_submodules
+from torch_to_nnef.torch_graph.jit_utils import jit_script
 from torch_to_nnef.torch_graph.torch_const import CALL_KIND
 
 
@@ -63,7 +64,7 @@ def test_inline_is_noop_when_all_classes_resolvable():
 
     The graph should be untouched; count stays the same.
     """
-    m = torch.jit.script(_PureTorchOuter().eval())
+    m = jit_script(_PureTorchOuter().eval())
     before = _callmethod_counts(m.graph)
     assert before, "test setup expected at least one CallMethod"
 
@@ -83,7 +84,7 @@ def test_inline_drops_non_importable_targets_and_preserves_torchnn(
     raises. Afterwards every surviving CallMethod must target an
     importable `torch.nn.*` class, and outputs must match.
     """
-    m = torch.jit.script(_PureTorchOuter().eval())
+    m = jit_script(_PureTorchOuter().eval())
 
     # Find the qualname host module for our test-local class and patch
     # importlib.import_module to raise on that exact path. Real torch.nn.*
@@ -127,7 +128,7 @@ def test_inline_drops_non_importable_targets_and_preserves_torchnn(
 
 
 def test_inline_is_idempotent():
-    m = torch.jit.script(_PureTorchOuter().eval())
+    m = jit_script(_PureTorchOuter().eval())
     n1 = inline_unresolvable_submodules(m.graph, m)
     n2 = inline_unresolvable_submodules(m.graph, m)
     assert (n1, n2) == (0, 0)

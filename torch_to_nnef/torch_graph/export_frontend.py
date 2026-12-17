@@ -38,6 +38,7 @@ from torch_to_nnef.torch_graph.ir_naming import (
     apply_nnef_variable_naming_scheme,
 )
 from torch_to_nnef.torch_graph.ir_op import TorchOp
+from torch_to_nnef.torch_graph.jit_utils import is_script_module
 from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)
@@ -530,7 +531,7 @@ def capture_export_ir(
         raise T2NErrorNotImplemented(
             "torch_export frontend requires PyTorch >= 2.6"
         )
-    if isinstance(model, torch.jit.ScriptModule):
+    if is_script_module(model):
         raise T2NErrorNotImplemented(
             "torch_export requires an eager nn.Module, not TorchScript"
         )

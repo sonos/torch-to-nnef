@@ -27,6 +27,7 @@ import torch
 
 from torch_to_nnef.exceptions import T2NErrorOpaqueTraceBoundary
 from torch_to_nnef.tensor import opaque
+from torch_to_nnef.torch_graph.jit_utils import jit_trace
 from torch_to_nnef.utils import select_ctx_disable_torch_fn
 
 LOGGER = logging.getLogger(__name__)
@@ -121,14 +122,14 @@ def trace_with_opaque_retry(module, args, **kwargs):
         isinstance(p, opaque.OpaqueTensorRef) for p in module.parameters()
     )
     if not enabled:
-        return torch.jit.trace(module, args, **kwargs)
+        return jit_trace(module, args, **kwargs)
     return _trace_with_checkpoint(module, args, **kwargs)
 
 
 def _trace_with_checkpoint(module, args, **kwargs):
     checkpoint = _TraceCheckpoint(module, args)
     try:
-        return torch.jit.trace(module, args, **kwargs)
+        return jit_trace(module, args, **kwargs)
     except T2NErrorOpaqueTraceBoundary as exc:
         checkpoint.restore()
         LOGGER.warning(
@@ -139,7 +140,7 @@ def _trace_with_checkpoint(module, args, **kwargs):
         )
         with opaque.materialized_opaque_trace():
             try:
-                return torch.jit.trace(module, args, **kwargs)
+                return jit_trace(module, args, **kwargs)
             except Exception:
                 checkpoint.restore()
                 raise

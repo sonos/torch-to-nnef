@@ -8,6 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from torch_to_nnef import Frontend, TractNNEF
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.utils import torch_version
 
 from .proptest.dynamic_replay import check_replay
@@ -17,7 +18,9 @@ pytestmark = pytest.mark.proptest
 
 def pytest_generate_tests(metafunc):
     selected = metafunc.config.getoption("proptest_frontend")
-    frontends = tuple(Frontend) if selected == "both" else (Frontend(selected),)
+    frontends = (
+        CAPTURE_FRONTENDS if selected == "both" else (Frontend(selected),)
+    )
     metafunc.parametrize("frontend", frontends, ids=lambda value: value.value)
 
 

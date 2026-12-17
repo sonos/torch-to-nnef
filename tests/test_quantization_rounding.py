@@ -4,7 +4,8 @@ import pytest
 import torch
 from torch import nn
 
-from torch_to_nnef import Frontend, TractNNEF
+from torch_to_nnef import TractNNEF
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
 from torch_to_nnef.utils import torch_version
 
@@ -16,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("version", ["0.22.1", "0.23.11"])
 @pytest.mark.parametrize("zero_point", [0, 1, 126, 127, 128, 255])
 @pytest.mark.parametrize("scale", [0.25, 0.1])

@@ -897,10 +897,11 @@ def export_nemo_from_model(
     (``float16`` / ``mixed``) internally so callers don't need to
     apply ``model.half()`` or ``WrapPreprocessorCast`` themselves.
     """
-    if (
-        cfg.export_dynamic_shapes
-        and Frontend(cfg.frontend) != Frontend.TORCH_EXPORT
-    ):
+    frontend = Frontend(cfg.frontend)
+    if frontend == Frontend.AUTO and cfg.export_dynamic_shapes:
+        # every subnet with the frontend that reads these shapes
+        frontend = Frontend.TORCH_EXPORT
+    if cfg.export_dynamic_shapes and frontend != Frontend.TORCH_EXPORT:
         raise T2NErrorInvalidArgument(
             "NeMo export_dynamic_shapes requires frontend='torch_export'"
         )
@@ -926,7 +927,7 @@ def export_nemo_from_model(
             target,
             export_dir,
             nnef_variable_naming_scheme=cfg.naming_scheme,
-            frontend=cfg.frontend,
+            frontend=frontend,
             export_dynamic_shapes=cfg.export_dynamic_shapes,
             compress_registry=cfg.compression.compress_registry,
             compress_method=cfg.compression.compress_method,

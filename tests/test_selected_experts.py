@@ -8,6 +8,7 @@ from tests.utils import TRACT_INFERENCES_TO_TESTS_APPROX
 from torch_to_nnef.compress import DEFAULT_COMPRESSION
 from torch_to_nnef.op.custom_extractors.moe import SelectedGatedExperts
 from torch_to_nnef.tensor.quant import QTensor
+from torch_to_nnef.torch_graph.jit_utils import jit_trace
 
 
 class SoftcappedGate(nn.Module):
@@ -58,7 +59,7 @@ def test_selected_experts_changes_routes_after_trace(quantize):
         )
         # QTensor is converted to an opaque reference by the export pipeline;
         # direct JIT tracing of its packed storage is not supported.
-        traced = model if quantize else torch.jit.trace(model, args)
+        traced = model if quantize else jit_trace(model, args)
         for n in (1, 5):
             x, indices, weights = (
                 torch.randn(n, 8),

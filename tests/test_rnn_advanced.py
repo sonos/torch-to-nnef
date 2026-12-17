@@ -6,7 +6,11 @@ from torch import nn
 
 from torch_to_nnef.utils import torch_version
 
-from .utils import TRACT_INFERENCES_TO_TESTS_APPROX, check_model_io_test
+from .utils import (
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    cases_torch_can_run,
+    check_model_io_test,
+)
 
 skipif_sub_torch2 = pytest.mark.skipif(
     condition=torch_version() < "2.0.0",
@@ -247,13 +251,17 @@ def _bidirectional_states_check(
     inference_target = deepcopy(inference_target)
     inference_target.dynamic_axes = axes
     n_inputs = 3 if kind == "lstm" else 2
+    model = BidirectionalStates(kind, num_layers, batch_first, proj_size)
+    first, *replays = cases_torch_can_run(
+        model, [sample(5, 2), sample(1, 3), sample(9, 1)]
+    )
     check_model_io_test(
-        BidirectionalStates(kind, num_layers, batch_first, proj_size),
-        sample(5, 2),
+        model,
+        first,
         inference_target,
         input_names=[f"input_{i}" for i in range(n_inputs)],
         output_names=[f"output_{i}" for i in range(n_inputs)],
-        replay_inputs=[sample(1, 3), sample(9, 1)],
+        replay_inputs=replays,
     )
 
 
@@ -287,13 +295,22 @@ def test_bidirectional_zero_initial_states(kind, inference_target):
     inference_target = deepcopy(inference_target)
     inference_target.dynamic_axes = {"input_0": {0: "T", 1: "B"}}
     n_outputs = 3 if kind == "lstm" else 2
+    model = BidirectionalNoStates(kind)
+    first, *replays = cases_torch_can_run(
+        model,
+        [
+            (torch.randn(5, 2, 3),),
+            (torch.randn(1, 3, 3),),
+            (torch.randn(9, 1, 3),),
+        ],
+    )
     check_model_io_test(
-        BidirectionalNoStates(kind),
-        (torch.randn(5, 2, 3),),
+        model,
+        first,
         inference_target,
         input_names=["input_0"],
         output_names=[f"output_{i}" for i in range(n_outputs)],
-        replay_inputs=[(torch.randn(1, 3, 3),), (torch.randn(9, 1, 3),)],
+        replay_inputs=replays,
     )
 
 

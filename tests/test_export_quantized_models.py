@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef import Frontend
+from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -89,7 +90,7 @@ def converted_model(kind, per_channel):
     return converted, cases
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("per_channel", [False, True])
 @pytest.mark.parametrize("kind", ["mlp", "cnn"])
 def test_converted_quantized_model(tmp_path, frontend, per_channel, kind):
@@ -160,7 +161,7 @@ class UnequalScaleArithmetic(nn.Module):
         return self.dequant(value)
 
 
-@pytest.mark.parametrize("frontend", list(Frontend))
+@pytest.mark.parametrize("frontend", list(CAPTURE_FRONTENDS))
 @pytest.mark.parametrize("operation", ["add", "mul", "add_relu"])
 @pytest.mark.parametrize("version", ["0.22.1", "0.23.11"])
 def test_unequal_scale_arithmetic(tmp_path, frontend, operation, version):
