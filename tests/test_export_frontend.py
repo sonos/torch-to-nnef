@@ -9,7 +9,7 @@ from torch_to_nnef.utils import torch_version
 
 from .utils import (
     TRACT_INFERENCES_TO_TESTS_APPROX,
-    skip_if_torch_lstm_batch_one_broken,
+    cases_torch_can_run,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -549,9 +549,6 @@ def test_gated_recurrent_dynamic_state(
 ):
     import tarfile
 
-    if kind == "lstm":
-        # the replayed cases include a batch of 1
-        skip_if_torch_lstm_batch_one_broken()
     model = GatedRecurrent(
         kind, layers, bidirectional, bias, batch_first
     ).eval()
@@ -564,6 +561,7 @@ def test_gated_recurrent_dynamic_state(
         )
         for time, batch in ((5, 2), (1, 3), (9, 1))
     ]
+    cases = cases_torch_can_run(model, cases)
     time = torch.export.Dim("time", min=1, max=20)
     batch = torch.export.Dim("batch", min=1, max=4)
     shape = {0: batch, 1: time} if batch_first else {0: time, 1: batch}

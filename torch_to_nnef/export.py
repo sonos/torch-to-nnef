@@ -298,8 +298,9 @@ def export_model_to_nnef(
             Frontend.AUTO captures with TorchScript (Frontend.JIT) while the
             installed torch can, and otherwise falls back, with a warning, to
             Frontend.TORCH_EXPORT, which it also picks when
-            export_dynamic_shapes is given. Frontend.JIT raises on a torch
-            without a TorchScript tracer.
+            export_dynamic_shapes is not empty. Frontend.JIT raises on a torch
+            without a TorchScript tracer for an eager module; a
+            torch.jit.ScriptModule input needs no tracer.
             Use Frontend.TORCH_EXPORT for the experimental capture adapter
             (PyTorch >= 2.6). It shares the existing IR and lowering, rejects
             unsupported capture, and never falls back to JIT. Validate the

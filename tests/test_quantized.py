@@ -1,5 +1,6 @@
 """Tests export quantized models."""
 
+import functools
 import os
 import sys
 import typing as T
@@ -22,22 +23,45 @@ from .utils import (  # noqa: E402
     TestSuiteInferenceExactnessBuilder,
     check_model_io_test,
     set_seed,
-    skip_if_torch_quantized_engine_rejects_weight_offsets,
 )
 
 if "qnnpack" not in torch.backends.quantized.supported_engines:
     pytest.skip("native quantization requires qnnpack", allow_module_level=True)
 
 
+@functools.lru_cache(maxsize=None)
+def _engine_rejects_weight_offsets(engine: str) -> bool:
+    """Whether ``engine`` refuses weights with a nonzero zero point.
+
+    oneDNN, the default engine of torch 2.16 macOS wheels, only packs
+    symmetric weights.
+    """
+    previous = torch.backends.quantized.engine
+    torch.backends.quantized.engine = engine
+    try:
+        weight = torch.quantize_per_tensor(
+            torch.ones(2, 2), scale=0.1, zero_point=1, dtype=torch.qint8
+        )
+        torch.ops.quantized.linear_prepack(weight, None)
+    except RuntimeError as exp:
+        return "only supports symmetric quantization" in str(exp)
+    finally:
+        torch.backends.quantized.engine = previous
+    return False
+
+
 @contextmanager
 def quantized_engine():
     """Pick qnnpack only on builds without a usable default engine.
 
-    macOS wheels start on "none"; Linux keeps its x86/fbgemm default so the
-    suite still covers that engine.
+    macOS wheels start on "none" up to torch 2.15 and on oneDNN, which
+    rejects weights with a nonzero zero point, from torch 2.16; Linux keeps
+    its x86/fbgemm default so the suite still covers that engine.
     """
     previous = torch.backends.quantized.engine
-    if previous not in ("none", None):
+    if previous not in ("none", None) and not _engine_rejects_weight_offsets(
+        previous
+    ):
         yield
         return
     torch.backends.quantized.engine = "qnnpack"
@@ -592,8 +616,6 @@ def _native_layer_model(scheme: str, kind: str):
 )
 def test_quantize_native_layer_weights(inference_target, kind, scheme):
     """Per-tensor and per-channel weights, with a nonzero bias."""
-    if scheme.endswith("_offset"):
-        skip_if_torch_quantized_engine_rejects_weight_offsets()
     torch.manual_seed(143)
     model = _native_layer_model(scheme, kind)
     if kind == "linear":

@@ -182,3 +182,20 @@ def test_default_export_accepts_empty_export_dynamic_shapes(empty, tmp_path):
         export_dynamic_shapes=empty,
     )
     assert export_path.exists()
+
+
+def test_concurrent_jit_calls_restore_warning_filters():
+    """Scoped warning filters do not leak when t2n traces from threads."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    model = torch.nn.Linear(2, 2).eval()
+    before = list(warnings.filters)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        traced = list(
+            pool.map(
+                lambda _: jit_utils.jit_trace(model, (torch.randn(1, 2),)),
+                range(8),
+            )
+        )
+    assert len(traced) == 8
+    assert warnings.filters == before

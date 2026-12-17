@@ -72,9 +72,11 @@ PyTorch >= 1.10.0 on Linux and macOS, against the last two major tract releases 
 
 The NeMo ASR add-on requires Python >= 3.11 to use patched Pillow releases.
 
-JIT remains the default. PyTorch >= 2.6 also supports an opt-in
-[experimental torch.export frontend](docs/tutos/14_export_frontend.md), with
-explicit input contracts and documented whole-model parity gaps.
+Capture defaults to `auto`: JIT while the installed PyTorch can trace with
+TorchScript, otherwise the
+[experimental torch.export frontend](docs/tutos/14_export_frontend.md)
+(PyTorch >= 2.6), which can also be selected explicitly, with explicit input
+contracts and documented whole-model parity gaps.
 
 ## Learn more
 

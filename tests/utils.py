@@ -1,6 +1,5 @@
 """Make training and any ops involving random reproducible."""
 
-import functools
 import inspect
 import os
 import random
@@ -137,64 +136,48 @@ class TestSuiteInferenceExactnessBuilder:
         )
 
 
-@functools.lru_cache(maxsize=None)
-def torch_lstm_batch_one_inference_mode_broken() -> bool:
-    """Whether this torch build fails ``nn.LSTM`` on batch 1 in inference mode.
+# oneDNN error torch 2.16 on macOS ARM raises in plain eager PyTorch for some
+# small batch-1 LSTMs without grad (for example nn.LSTM(3, 4) on one sequence)
+TORCH_ONEDNN_PRIMITIVE_ERROR = "could not create a primitive"
 
-    torch 2.16 on macOS ARM raises oneDNN's "could not create a primitive"
-    there, in plain eager PyTorch, before any export.
+
+def cases_torch_can_run(model, cases):
+    """The input cases eager PyTorch runs ``model`` on, in their order.
+
+    Drops the cases this torch build itself fails with oneDNN's
+    "could not create a primitive", which no export can match, and skips
+    the test when none is left. Other eager errors are left to the test.
     """
-    lstm = Torch.nn.LSTM(1, 1).eval()
+    runnable = []
+    training = model.training
+    model.eval()
     try:
-        with Torch.inference_mode():
-            lstm(Torch.zeros(1, 1, 1))
-    except RuntimeError as exp:
-        if "could not create a primitive" in str(exp):
-            return True
-        raise
-    return False
-
-
-def skip_if_torch_lstm_batch_one_broken():
-    """Skip a test feeding ``nn.LSTM`` a batch of 1 where torch fails it."""
-    if torch_lstm_batch_one_inference_mode_broken():
+        for case in cases:
+            case = (case,) if isinstance(case, Torch.Tensor) else tuple(case)
+            try:
+                with Torch.inference_mode():
+                    model(*case)
+            except RuntimeError as exp:
+                if TORCH_ONEDNN_PRIMITIVE_ERROR in str(exp):
+                    continue
+            runnable.append(case)
+    finally:
+        model.train(training)
+    if not runnable:
         pytest.skip(
-            f"torch {Torch.__version__} on this platform fails nn.LSTM with "
-            "batch size 1 under torch.inference_mode (oneDNN: could not "
-            "create a primitive) in eager PyTorch: not a torch-to-nnef bug"
+            f"torch {Torch.__version__} on this platform fails this model in "
+            f"eager PyTorch on every case ({TORCH_ONEDNN_PRIMITIVE_ERROR}): "
+            "not a torch-to-nnef bug"
         )
-
-
-def torch_quantized_engine_rejects_weight_offsets() -> bool:
-    """Whether the active quantized engine refuses nonzero weight zero points.
-
-    oneDNN, the default engine of torch 2.16 on macOS ARM, only packs
-    symmetric weights.
-    """
-    return _engine_rejects_weight_offsets(Torch.backends.quantized.engine)
-
-
-@functools.lru_cache(maxsize=None)
-def _engine_rejects_weight_offsets(engine: str) -> bool:
-    weight = Torch.quantize_per_tensor(
-        Torch.ones(2, 2), scale=0.1, zero_point=1, dtype=Torch.qint8
-    )
-    try:
-        Torch.ops.quantized.linear_prepack(weight, None)
-    except RuntimeError as exp:
-        # anything else (such as no engine selected yet) is not this bug
-        return "only supports symmetric quantization" in str(exp)
-    return False
-
-
-def skip_if_torch_quantized_engine_rejects_weight_offsets():
-    """Skip a test packing nonzero weight zero points where torch cannot."""
-    if torch_quantized_engine_rejects_weight_offsets():
-        pytest.skip(
-            f"torch {Torch.__version__} quantized engine "
-            f"'{Torch.backends.quantized.engine}' on this platform only "
-            "packs weights with a zero point of 0: not a torch-to-nnef bug"
+    if len(runnable) < len(cases):
+        log.warning(
+            "torch %s fails %d of %d cases in eager PyTorch (%s): dropped",
+            Torch.__version__,
+            len(cases) - len(runnable),
+            len(cases),
+            TORCH_ONEDNN_PRIMITIVE_ERROR,
         )
+    return runnable
 
 
 def set_seed(seed=0, cudnn=False, torch=True):

@@ -8,6 +8,7 @@ They also give TorchScript entry points that work across torch versions.
 from __future__ import annotations
 
 import importlib
+import threading
 import typing as T
 import warnings
 
@@ -44,6 +45,12 @@ _JIT_SAVE = _resolve_jit_fn("save", "_serialization")
 # torch-to-nnef cannot act on: "is deprecated" up to Python 3.13, "is not
 # supported in Python 3.14+ and may break" from Python 3.14
 _JIT_DEPRECATION = r"`torch\.jit\.\w+` is (deprecated|not supported in Python)"
+# `catch_warnings` swaps the process-wide filter list: two threads tracing at
+# once could restore each other's list and leave the ignore filter on. This
+# lock serializes torch-to-nnef's own calls. A process-wide filter cannot be
+# scoped instead: torch attributes these warnings to its dynamo wrapper,
+# for torch-to-nnef's calls and a user's own alike.
+_JIT_WARNINGS_LOCK = threading.RLock()
 
 
 # the type survives the public names, but read it the same safe way
@@ -75,7 +82,7 @@ def require_jit_trace() -> None:
 
 def _call_jit_fn(fn, name: str, args, kwargs):
     _require_jit_fn(fn, name)
-    with warnings.catch_warnings():
+    with _JIT_WARNINGS_LOCK, warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore", message=_JIT_DEPRECATION, category=FutureWarning
         )

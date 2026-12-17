@@ -32,8 +32,8 @@ from torch_to_nnef.op.aten.rnn import (
 
 from .utils import (
     TRACT_INFERENCES_TO_TESTS_APPROX,
+    cases_torch_can_run,
     check_model_io_test,
-    skip_if_torch_lstm_batch_one_broken,
 )
 
 
@@ -264,8 +264,6 @@ def test_aten_bidirectional_multi_layer_states(
     dropout,
     inference_target,
 ):
-    if kind == "lstm":
-        skip_if_torch_lstm_batch_one_broken()
     states = num_layers * (2 if bidirectional else 1)
 
     def sample(time, batch):
@@ -279,7 +277,18 @@ def test_aten_bidirectional_multi_layer_states(
             inputs += (torch.randn(states, batch, 4),)
         return inputs
 
-    inputs = sample(5, 2)
+    model = FunctionalRecurrent(
+        kind,
+        proj_size,
+        num_layers,
+        bidirectional,
+        bias,
+        batch_first,
+        dropout,
+    )
+    inputs, *replays = cases_torch_can_run(
+        model, [sample(5, 2), sample(1, 3), sample(8, 1)]
+    )
     names = [f"input_{i}" for i in range(len(inputs))]
     inference_target = deepcopy(inference_target)
     inference_target.dynamic_axes = {
@@ -289,18 +298,10 @@ def test_aten_bidirectional_multi_layer_states(
         for i, name in enumerate(names)
     }
     check_model_io_test(
-        FunctionalRecurrent(
-            kind,
-            proj_size,
-            num_layers,
-            bidirectional,
-            bias,
-            batch_first,
-            dropout,
-        ),
+        model,
         inputs,
         inference_target,
         input_names=names,
         output_names=[f"output_{i}" for i in range(len(inputs))],
-        replay_inputs=[sample(1, 3), sample(8, 1)],
+        replay_inputs=replays,
     )
