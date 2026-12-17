@@ -396,6 +396,25 @@ def _contract_first(names):
     return sorted(names, key=lambda name: name != "export_contract.json")
 
 
+def export_destination(
+    base: Path, compression: T.Optional[int], archive_format: T.Optional[str]
+) -> T.Tuple[Path, T.Optional[str]]:
+    """Return the published path and archive kind (None for a directory)."""
+    if compression is None:
+        return base, None
+    kind = archive_format or ("tar" if compression == 0 else "tgz")
+    return Path(f"{base}.{kind}"), kind
+
+
+def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
+    """Reject a destination that publishing would have to merge into."""
+    if kind is None and destination.is_dir() and any(destination.iterdir()):
+        # A directory can contain user files. Never merge or delete them.
+        raise T2NErrorInvalidArgument(
+            f"Export directory must be empty: {destination}"
+        )
+
+
 class Writer:
     def __init__(
         self,
@@ -479,22 +498,18 @@ class Writer:
     @contextlib.contextmanager
     def stage(self, graph, base: Path):
         """Publish only after serialization and caller validation succeed."""
-        kind = None
-        if self._compression is not None:
-            kind = self._archive_format or (
-                "tar" if self._compression == 0 else "tgz"
-            )
-        destination = base if kind is None else Path(f"{base}.{kind}")
+        destination, kind = export_destination(
+            base, self._compression, self._archive_format
+        )
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if kind is None and destination.is_dir() and any(destination.iterdir()):
-            # A directory can contain user files. Never merge or delete them.
-            raise T2NErrorInvalidArgument(
-                f"Export directory must be empty: {destination}"
-            )
-
-        # A sibling staging directory keeps the rename on one filesystem.
+        check_export_destination(destination, kind)
+        # An existing directory may be a mount point or a symlink: renaming
+        # over it would fail or replace the link, so stage inside it and move
+        # the entries in. Otherwise a sibling keeps the rename on one device.
+        in_place = kind is None and destination.is_dir()
         with tempfile.TemporaryDirectory(
-            dir=destination.parent.absolute(), prefix=".nnef-"
+            dir=destination if in_place else destination.parent.absolute(),
+            prefix=".nnef-",
         ) as tmp:
             staged = Path(tmp) / destination.name
             if kind is None:
@@ -508,10 +523,11 @@ class Writer:
                     else:
                         self._write_tgz(folder, str(staged), self._compression)
             yield staged, destination
-            if kind is None and destination.is_dir():
-                # Keep a caller-created private directory private.
-                staged.chmod(destination.stat().st_mode & 0o777)
-            os.replace(staged, destination)
+            if in_place:
+                for entry in staged.iterdir():
+                    os.replace(entry, destination / entry.name)
+            else:
+                os.replace(staged, destination)
 
     def _emit_graph_files(self, graph, folder: str) -> None:
         self._write_tensors_from_operators(graph, folder)

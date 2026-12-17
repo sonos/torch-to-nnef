@@ -73,6 +73,51 @@ def test_directory_reuse_preserves_existing_files(tmp_path):
     assert {p.name: p.read_bytes() for p in path.iterdir()} == before
 
 
+def test_nonempty_directory_rejected_before_forward(tmp_path):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+    (path / "keep").write_text("user file")
+    model = nn.Linear(4, 3)
+    model.register_forward_pre_hook(_fail)
+    with pytest.raises(T2NErrorInvalidArgument, match="must be empty"):
+        export_model_to_nnef(
+            model,
+            torch.randn(2, 4),
+            path,
+            TractNNEF.latest(),
+            compression_level=None,
+        )
+    assert [p.name for p in path.iterdir()] == ["keep"]
+
+
+def test_existing_directory_is_written_in_place(tmp_path, monkeypatch):
+    real = tmp_path / "big_disk"
+    real.mkdir()
+    link = tmp_path / "model.nnef"
+    link.symlink_to(real, target_is_directory=True)
+    target = TractNNEF.latest()
+
+    def export():
+        return export_model_to_nnef(
+            nn.Linear(4, 3).eval(),
+            torch.randn(2, 4),
+            link,
+            target,
+            compression_level=None,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(target, "post_export", _fail)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            export()
+    assert link.is_symlink()
+    assert not list(real.iterdir())
+    assert export() == link
+    assert link.is_symlink()
+    assert (real / "graph.nnef").is_file()
+    assert not [p for p in real.iterdir() if p.name.startswith(".nnef-")]
+
+
 @pytest.mark.parametrize(
     "frontend",
     [

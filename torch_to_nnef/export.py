@@ -27,6 +27,8 @@ from torch_to_nnef.model_wrapper import unfold_model_io
 from torch_to_nnef.nnef_graph import TorchToNGraphExtractor
 from torch_to_nnef.nnef_io.writer import Writer as NNEFWriter
 from torch_to_nnef.nnef_io.writer import (
+    check_export_destination,
+    export_destination,
     write_nnef_tensor,
     write_tensor_quantization_infos,
 )
@@ -477,6 +479,15 @@ def export_model_to_nnef(
             f" compression_level={compression_level} was requested: use"
             " '.nnef.tgz' to compress, or compression_level=0"
         )
+    nnef_exp_file_path, archive_format = _compute_archive_settings(
+        file_path_export, compression_level
+    )
+    # Fail before tracing, which can take minutes on large models.
+    check_export_destination(
+        *export_destination(
+            nnef_exp_file_path, compression_level, archive_format
+        )
+    )
 
     _check_io_names(input_names, output_names, allow_same_io_names)
 
@@ -573,10 +584,6 @@ def export_model_to_nnef(
                 custom_extensions,
                 frontend=frontend,
                 export_dynamic_shapes=export_dynamic_shapes,
-            )
-
-            nnef_exp_file_path, archive_format = _compute_archive_settings(
-                file_path_export, compression_level
             )
 
             writer = NNEFWriter(
