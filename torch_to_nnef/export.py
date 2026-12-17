@@ -394,6 +394,9 @@ def export_model_to_nnef(
         raise T2NErrorInvalidArgument(
             f"Unknown frontend: {frontend!r}"
         ) from exc
+    # an empty spec asks for no dynamic shapes, as resolve_frontend reads it
+    if not export_dynamic_shapes:
+        export_dynamic_shapes = None
     frontend = resolve_frontend(frontend, model, export_dynamic_shapes)
     if frontend == Frontend.JIT and export_dynamic_shapes is not None:
         raise T2NErrorInvalidArgument(

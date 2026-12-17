@@ -170,3 +170,15 @@ def test_jit_save_and_load_round_trip(tmp_path):
     loaded = jit_utils.jit_load(tmp_path / "model.jit").eval()
     x = torch.randn(2, 4)
     torch.testing.assert_close(loaded(x), scripted(x))
+
+
+@pytest.mark.parametrize("empty", [{}, (), []])
+def test_default_export_accepts_empty_export_dynamic_shapes(empty, tmp_path):
+    export_path = export_model_to_nnef(
+        torch.nn.Linear(4, 3).eval(),
+        (torch.randn(2, 4),),
+        tmp_path / "model.nnef.tgz",
+        TractNNEF.latest(),
+        export_dynamic_shapes=empty,
+    )
+    assert export_path.exists()
