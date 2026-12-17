@@ -150,7 +150,7 @@ def quantize_weights_min_max_Q4_0(model: nn.Module, **kwargs):  # noqa: N802
 def _quantize_selected_experts_q40(
     model: nn.Module, *, modules_to_skip=(), percentile=1.0
 ) -> int:
-    """Quantize selected-expert tables in place and return the block count."""
+    """Quantize selected-expert tables in place, the count of blocks changed."""
     updater = ModTensorUpdater(model)
     skipped = {
         id(param) for module in modules_to_skip for param in module.parameters()
@@ -159,6 +159,7 @@ def _quantize_selected_experts_q40(
     for name, module in model.named_modules():
         if not isinstance(module, SelectedGatedExperts):
             continue
+        quantized_any = False
         for attr in ("gate_up_proj", "down_proj"):
             weight = getattr(module, attr)
             if id(weight) in skipped:
@@ -173,7 +174,8 @@ def _quantize_selected_experts_q40(
             )
             quantized.nnef_name = f"{name}.{attr}"
             updater.update_by_ref(weight, quantized)
-        selected_count += 1
+            quantized_any = True
+        selected_count += quantized_any
     return selected_count
 
 
@@ -199,13 +201,25 @@ def quantize_weights_min_max_Q4_0_with_experts(  # noqa: N802
         *iter_moe_routers(model),
     )
     model = quantize_weights_min_max_Q4_0(model, **kwargs)
-    selected_count = _quantize_selected_experts_q40(
+    _quantize_moe_experts_q40(
         model,
         modules_to_skip=kwargs["modules_to_skip"],
         percentile=kwargs.get("percentile", 1.0),
     )
+    return model
+
+
+def _quantize_moe_experts_q40(
+    model: nn.Module, *, modules_to_skip=(), percentile=1.0
+) -> int:
+    """Q4_0 for the experts of every MoE block, the number of blocks."""
+    selected_count = _quantize_selected_experts_q40(
+        model, modules_to_skip=modules_to_skip, percentile=percentile
+    )
     try:
-        marked = mark_moe_experts_for_q40(model, layout="linear")
+        marked = mark_moe_experts_for_q40(
+            model, layout="linear", modules_to_skip=modules_to_skip
+        )
     except T2NErrorNotImplemented:
         marked = 0
     LOGGER.info(
@@ -213,6 +227,30 @@ def quantize_weights_min_max_Q4_0_with_experts(  # noqa: N802
         selected_count,
         marked,
     )
+    return selected_count + marked
+
+
+def quantize_moe_experts_min_max_Q4_0(  # noqa: N802
+    model: nn.Module, **kwargs
+):
+    """Q4_0 for MoE experts only, every other weight keeps its dtype.
+
+    The experts of large MoE models hold most of their weights, while
+    routers, attention and dense layers are both small and the most
+    sensitive to quantization. Experts are quantized as in
+    ``min_max_q4_0_with_embeddings_and_experts``. Like every registry
+    entry it applies to any model: one without MoE experts is returned
+    unchanged, with a warning.
+    """
+    if not _quantize_moe_experts_q40(
+        model,
+        modules_to_skip=kwargs.get("modules_to_skip", ()),
+        percentile=kwargs.get("percentile", 1.0),
+    ):
+        LOGGER.warning(
+            "min_max_q4_0_experts found no MoE experts to quantize: "
+            "the model is left unchanged"
+        )
     return model
 
 
@@ -382,6 +420,7 @@ DEFAULT_COMPRESSION = {
     "min_max_q4_0_with_embeddings_and_experts": (
         quantize_weights_min_max_Q4_0_with_experts
     ),
+    "min_max_q4_0_experts": quantize_moe_experts_min_max_Q4_0,
     "min_max_q4_0_with_embeddings_99": partial(
         partial(quantize_weights_min_max_Q4_0, percentile=0.99),
         to_quantize_module_classes=(nn.Linear, nn.Embedding),

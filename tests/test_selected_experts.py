@@ -85,6 +85,42 @@ def test_selected_experts_registry_respects_skip_and_keeps_router_float():
     assert isinstance(block.projection.weight, QTensor)
 
 
+def test_selected_experts_experts_only_registry_keeps_other_weights_float():
+    block = nn.Module()
+    block.experts = _experts()
+    block.gate = nn.Linear(32, 4)
+    block.projection = nn.Linear(32, 32)
+    DEFAULT_COMPRESSION["min_max_q4_0_experts"](block)
+    assert isinstance(block.experts.gate_up_proj, QTensor)
+    assert isinstance(block.experts.down_proj, QTensor)
+    assert not isinstance(block.gate.weight, QTensor)
+    assert not isinstance(block.projection.weight, QTensor)
+
+
+def test_selected_experts_experts_only_registry_respects_skip():
+    block = nn.Module()
+    block.experts = _experts()
+    block.other = _experts()
+    DEFAULT_COMPRESSION["min_max_q4_0_experts"](
+        block, modules_to_skip=(block.experts,)
+    )
+    assert not isinstance(block.experts.gate_up_proj, QTensor)
+    assert not isinstance(block.experts.down_proj, QTensor)
+    assert isinstance(block.other.gate_up_proj, QTensor)
+
+
+def test_selected_experts_experts_only_registry_warns_when_all_skipped(
+    caplog,
+):
+    block = nn.Module()
+    block.experts = _experts()
+    DEFAULT_COMPRESSION["min_max_q4_0_experts"](
+        block, modules_to_skip=(block.experts,)
+    )
+    assert not isinstance(block.experts.gate_up_proj, QTensor)
+    assert "no MoE experts" in caplog.text
+
+
 @pytest.mark.parametrize("quantize", [False, True])
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_selected_experts_dynamic_nnef(tmp_path, quantize, inference_target):

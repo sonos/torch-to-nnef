@@ -219,6 +219,7 @@ def _load_exporter_from(
     upcast_quant: T.Optional[T.Sequence[str]] = None,
     attn_implementation: T.Optional[str] = None,
     experts_implementation: T.Optional[str] = "auto",
+    offload_dir: T.Optional[Path] = None,
 ):
     if (
         is_forced_half_precision_model(force_inputs_dtype, force_module_dtype)
@@ -240,6 +241,7 @@ def _load_exporter_from(
         upcast_quant=upcast_quant,
         attn_implementation=attn_implementation,
         experts_implementation=experts_implementation,
+        offload_dir=offload_dir,
     )
     tokenizer = load_tokenizer(
         hf_model_causal.config,
@@ -1248,6 +1250,7 @@ def dump_llm(
     experts_implementation: T.Optional[str] = "auto",
     quantize_moe_experts: T.Optional[str] = None,
     moe_expert_layout: T.Optional[str] = None,
+    offload_dir: T.Optional[Path] = None,
     **kwargs,
 ) -> T.Tuple[T.Union[Path, None], LLMExporter]:
     """Util to export LLM model.
@@ -1256,6 +1259,8 @@ def dump_llm(
     block so the ``tract_moe_ffn`` extractor quantizes expert w1/w2/w3
     to tract q4_0 min-max at extraction; ``moe_expert_layout``
     ("linear" or "canonical") selects the stored expert weight layout.
+    ``offload_dir`` is where a disk-offloading ``device_map`` stores the
+    weights, see :func:`~torch_to_nnef_llm.loader.load_model`.
     """
     if quantize_moe_experts not in (None, "q40"):
         raise T2NErrorMisuse(
@@ -1279,6 +1284,7 @@ def dump_llm(
         upcast_quant=upcast_quant,
         attn_implementation=attn_implementation,
         experts_implementation=experts_implementation,
+        offload_dir=offload_dir,
     )
     _reject_multimodal_in_llm_dump(exporter.model_infos.conf.model_type)
     if quantize_moe_experts or moe_expert_layout:

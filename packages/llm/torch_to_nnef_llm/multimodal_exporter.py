@@ -488,6 +488,7 @@ def dump_multimodal(
     upcast_quant: T.Optional[T.Sequence[str]] = None,
     attn_implementation: T.Optional[str] = None,
     experts_implementation: T.Optional[str] = "auto",
+    offload_dir: T.Optional[Path] = None,
     **kwargs,
 ) -> T.Tuple[Path, "MultiModalExporter"]:
     """Export a multimodal model as coordinated NNEF graphs + a manifest.
@@ -495,7 +496,7 @@ def dump_multimodal(
     Mirrors :func:`~torch_to_nnef_llm.exporter.dump_llm`, but loads via
     :class:`MultiModalExporter` and writes the vision/audio encoder graph(s),
     the LLM decoder graph, and a ``multimodal.json`` manifest tying them
-    together.
+    together. ``offload_dir`` is as in ``dump_llm``.
     """
     attn_implementation = _resolve_attn_implementation(
         attn_implementation,
@@ -514,6 +515,7 @@ def dump_multimodal(
         upcast_quant=upcast_quant,
         attn_implementation=attn_implementation,
         experts_implementation=experts_implementation,
+        offload_dir=offload_dir,
     )
     dump_kwargs = _normalize_dump_kwargs(kwargs)
     target_kwargs = _split_inference_target_kwargs(exporter, dump_kwargs)

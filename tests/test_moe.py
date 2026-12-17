@@ -28,6 +28,7 @@ from torch_to_nnef.op.custom_extractors.moe import (
     _get_adapter,
     _GraniteMoEAdapter,
     _MixtralAdapter,
+    _quantized_expert_spill,
     _QwenMoEAdapter,
 )
 from torch_to_nnef.tensor.offload import OffloadedTensor
@@ -225,6 +226,79 @@ def _opaque_ref(tensor, tmp_path, name):
         torch.empty(tuple(tensor.shape), dtype=tensor.dtype, device="meta"),
         offloaded,
     )
+
+
+def _offload_moe_params(moe, offload_dir):
+    for prefix, module in moe.named_modules():
+        for name, param in list(module.named_parameters(recurse=False)):
+            weight = OffloadedTensor.from_original_tensor(
+                param.detach(),
+                f"{prefix}.{name}" if prefix else name,
+                offload_dir=offload_dir,
+            )
+            setattr(module, name, nn.Parameter(weight, requires_grad=False))
+
+
+@skipif_limited_offload_support
+@pytest.mark.parametrize(
+    "env, offloaded, expected",
+    [
+        (None, False, (False, False)),
+        (None, True, (True, True)),
+        ("1", False, (True, False)),
+        ("1", True, (True, True)),
+        ("0", True, (False, False)),
+    ],
+)
+def test_quantized_expert_spill_policy(
+    monkeypatch, tmp_path, env, offloaded, expected
+):
+    if env is None:
+        monkeypatch.delenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", raising=False)
+    else:
+        monkeypatch.setenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", env)
+    moe = MoEFFN(num_experts=4, d_model=32, d_hidden=64)
+    if offloaded:
+        _offload_moe_params(moe, tmp_path)
+    spill, spill_dir = _quantized_expert_spill(moe)
+    # Spilled next to the offloaded weights, else in the default directory.
+    assert (spill, spill_dir == tmp_path) == expected
+    if not expected[1]:
+        assert spill_dir is None
+
+
+@skipif_unsupported_qtensor
+@skipif_limited_offload_support
+def test_offloaded_moe_spills_quantized_experts(
+    monkeypatch, export_only_target, tmp_path
+):
+    monkeypatch.delenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", raising=False)
+    offload_dir = tmp_path / "offload"
+    offload_dir.mkdir()
+    model = MoEFFNWrapper(num_experts=4, d_model=32, d_hidden=64, k=2).eval()
+    _init_moe_weights(model)
+    _offload_moe_params(model.moe, offload_dir)
+    model.moe._t2n_quantize_moe_experts_q40 = True
+    spilled = []
+    original = OffloadedTensor.from_original_tensor.__func__
+
+    def spy(cls, tensor, name, offload_dir=None, **kwargs):
+        spilled.append((name, offload_dir))
+        return original(cls, tensor, name, offload_dir=offload_dir, **kwargs)
+
+    monkeypatch.setattr(
+        OffloadedTensor, "from_original_tensor", classmethod(spy)
+    )
+    target = export_only_target()
+    path = tmp_path / "spilled.nnef.tgz"
+    with torch.no_grad():
+        export_model_to_nnef(model, (torch.randn(8, 32),), path, target)
+    assert sorted(name.rsplit("_", 1)[-1] for name, _ in spilled) == [
+        "w1",
+        "w2",
+    ]
+    assert all(directory == offload_dir for _, directory in spilled)
+    _assert_moe_expert_weights_q40(target, path, expected_count=2)
 
 
 @skipif_limited_offload_support
@@ -551,6 +625,134 @@ def test_q4_0_with_embeddings_and_experts_recipe(inference_target):
         inference_target=export_target,
         callback_post_export=_assert_linear_q40,
     )
+
+
+@skipif_unsupported_qtensor
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_q4_0_experts_recipe_quantizes_experts_only(inference_target):
+    """Only the experts go Q4_0: router, linear and embedding stay float."""
+    _skip_if_unsupported(inference_target)
+    export_target = deepcopy(inference_target)
+    export_target.check_io = False
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = nn.Embedding(16, 32)
+            self.moe = MoEFFN(4, 32, 64, k=2)
+            self.proj = nn.Linear(32, 32)
+
+        def forward(self, ids):
+            return self.proj(self.moe(self.embedding(ids)))
+
+    model = Model().eval()
+    _init_moe_weights(model)
+    float_weights = {
+        name: param.detach().clone()
+        for name, param in model.named_parameters()
+        if not name.startswith(("moe.w", "moe.b"))
+    }
+    model = DEFAULT_COMPRESSION["min_max_q4_0_experts"](model)
+    for name, weight in float_weights.items():
+        param = model.get_parameter(name)
+        assert not isinstance(param, QTensor), name
+        torch.testing.assert_close(param, weight, rtol=0, atol=0)
+
+    def _assert_experts_only_q40(inference_target, path):
+        _assert_graph_contains(
+            inference_target, path, "expert_layout = 'linear'"
+        )
+        _assert_moe_expert_weights_q40(inference_target, path, expected_count=2)
+        with (
+            tempfile.TemporaryDirectory() as td,
+            tarfile.open(path, "r:*") as tf,
+        ):
+            members = [m for m in tf.getmembers() if m.name.endswith(".dat")]
+            for member in members:
+                tf.extract(member, td)
+            q40 = [
+                member.name
+                for member in members
+                if DatBinHeader.from_dat(
+                    Path(td) / member.name
+                ).torch_dtype_or_custom
+                in (
+                    DatBinHeader.TractCustomTypes.Q40,
+                    DatBinHeader.TractCustomTypes.Q40_LEGACY,
+                )
+            ]
+            assert len(q40) == 2, q40
+
+    check_model_io_test(
+        model=model,
+        test_input=(torch.randint(0, 16, (8,)),),
+        input_names=["ids"],
+        output_names=["output"],
+        inference_target=export_target,
+        callback_post_export=_assert_experts_only_q40,
+    )
+
+
+@skipif_unsupported_qtensor
+@pytest.mark.parametrize(
+    "entry",
+    ["min_max_q4_0_experts", "min_max_q4_0_with_embeddings_and_experts"],
+)
+@pytest.mark.parametrize("skip", ["block", "parent", "router"])
+def test_q4_0_experts_recipes_skip_fused_blocks(entry, skip):
+    model = nn.Module()
+    model.inner = nn.Module()
+    model.inner.moe = MoEFFN(4, 32, 64)
+    model.other = MoEFFN(4, 32, 64)
+    skipped = {
+        "block": model.inner.moe,
+        "parent": model.inner,
+        "router": model.inner.moe.gate,
+    }[skip]
+    DEFAULT_COMPRESSION[entry](model, modules_to_skip=(skipped,))
+    marked = getattr(model.inner.moe, "_t2n_quantize_moe_experts_q40", False)
+    # a router alone does not hold the routed experts
+    assert marked is (skip == "router")
+    assert model.other._t2n_quantize_moe_experts_q40 is True
+
+
+@skipif_unsupported_qtensor
+@pytest.mark.parametrize(
+    "entry",
+    ["min_max_q4_0_experts", "min_max_q4_0_with_embeddings_and_experts"],
+)
+def test_q4_0_experts_recipes_skip_transformers_experts_module(entry):
+    qwen3 = pytest.importorskip(
+        "transformers.models.qwen3_moe.modeling_qwen3_moe"
+    )
+    config = qwen3.Qwen3MoeConfig(
+        hidden_size=32,
+        moe_intermediate_size=64,
+        num_experts=4,
+        num_experts_per_tok=2,
+    )
+    skipped, kept = (qwen3.Qwen3MoeSparseMoeBlock(config) for _ in range(2))
+    model = nn.ModuleDict({"skipped": skipped, "kept": kept})
+    DEFAULT_COMPRESSION[entry](model, modules_to_skip=(skipped.experts,))
+    # the routed experts live in the `experts` child, not in the block
+    assert not getattr(skipped, "_t2n_quantize_moe_experts_q40", False)
+    assert kept._t2n_quantize_moe_experts_q40 is True
+
+
+def test_q4_0_experts_recipe_warns_when_every_block_is_skipped(caplog):
+    model = MoEFFN(4, 32, 64)
+    DEFAULT_COMPRESSION["min_max_q4_0_experts"](model, modules_to_skip=(model,))
+    assert not getattr(model, "_t2n_quantize_moe_experts_q40", False)
+    assert "no MoE experts" in caplog.text
+
+
+def test_q4_0_experts_recipe_leaves_models_without_experts(caplog):
+    model = nn.Linear(32, 32)
+    weight = model.weight.detach().clone()
+    assert DEFAULT_COMPRESSION["min_max_q4_0_experts"](model) is model
+    assert not isinstance(model.weight, QTensor)
+    torch.testing.assert_close(model.weight, weight, rtol=0, atol=0)
+    assert "no MoE experts" in caplog.text
 
 
 @skipif_unsupported_qtensor

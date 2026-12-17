@@ -285,7 +285,6 @@ def test_offloaded_moe_export_skips_routing(
     block.gate.register_forward_pre_hook(
         lambda *_: calls.append(torch.jit.is_tracing())
     )
-    monkeypatch.setenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", "1")
     monkeypatch.setattr(
         TractCli,
         "download",

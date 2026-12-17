@@ -2,7 +2,6 @@ import inspect
 import json
 import logging
 import os
-import tempfile
 import typing as T
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,6 +17,7 @@ from torch_to_nnef.tensor.offload import (
     AUTO_DEVICE_MAP_KEY,
     ON_DISK_DEVICE_MAP_KEY,
     OffloadedTensor,
+    new_offload_dir,
     t2n_load_checkpoint_and_dispatch,
 )
 from torch_to_nnef.utils import (
@@ -691,6 +691,7 @@ def _from_pretrained(
     huggingface_hub: InjectedHuggingFaceHubModule = INJECTED,
     transformers: InjectedTransformersModule = INJECTED,
     t2n_upcast_plan=("none", None),
+    t2n_offload_dir: T.Optional[Path] = None,
     **kwargs,
 ):
     if "device_map" in kwargs and kwargs["device_map"] is not None:
@@ -723,7 +724,7 @@ def _from_pretrained(
                 model,
                 weights_location,
                 device_map=device_map,
-                offload_dir=Path(tempfile.mkdtemp(suffix="offload_t2n")),
+                offload_dir=new_offload_dir(t2n_offload_dir),
                 weight_converters=weight_converters,
                 hf_quantizer=hf_quantizer,
             )
@@ -735,7 +736,11 @@ def _from_pretrained(
                 model,
                 weights_location,
                 device_map=device_map,
-                offload_folder=tempfile.mkdtemp(suffix="offload_accelerate"),
+                offload_folder=str(
+                    new_offload_dir(
+                        t2n_offload_dir, prefix="accelerate_offload_"
+                    )
+                ),
             )
         if hasattr(model, "tie_weights"):
             # from_pretrained normally re-ties after loading. The manual
@@ -750,6 +755,22 @@ def _from_pretrained(
     return auto_model_class.from_pretrained(slug_or_dir, **kwargs)
 
 
+def _check_offload_dir(offload_dir, device_map, custom_config, slug) -> None:
+    """Reject an ``offload_dir`` that the requested load would not use."""
+    if offload_dir is None:
+        return
+    if device_map is None:
+        raise T2NErrorMisuse(
+            "offload_dir is only used with a device_map that offloads "
+            "weights, such as 't2n_offload_disk'"
+        )
+    if custom_config is not None:
+        raise T2NErrorMisuse(
+            f"offload_dir is not supported for '{slug}': built-in "
+            "test configs are not loaded from a checkpoint"
+        )
+
+
 @require_extra_decorator(extra=T2NExtra.LLM_TRACT, module="transformers")
 # pylint: disable-next=too-many-branches
 def load_model(
@@ -762,10 +783,17 @@ def load_model(
     upcast_quant: T.Optional[T.Sequence[str]] = None,
     attn_implementation: T.Optional[str] = None,
     experts_implementation: T.Optional[str] = "auto",
+    offload_dir: T.Optional[Path] = None,
     *,
     transformers: InjectedTransformersModule = INJECTED,
 ):
     """Load a model from a slug, local checkpoint, or custom config.
+
+    ``offload_dir`` is the directory in which a disk-offloading
+    ``device_map`` (such as ``t2n_offload_disk``) stores the weights, in a
+    fresh subdirectory removed when the process exits. It defaults to the
+    system temporary directory, and needs a ``device_map``. Built-in test
+    configs and PEFT adapter directories do not support it.
 
     ``trust_remote_code`` is forwarded to transformers. When True (the default,
     needed by models whose architecture ships custom code on the Hub), loading
@@ -800,6 +828,7 @@ def load_model(
         kwargs["device_map"] = device_map
 
     custom_config = CUSTOM_CONFIGS.get(hf_model_slug or "")
+    _check_offload_dir(offload_dir, device_map, custom_config, hf_model_slug)
 
     # Plan native-quant up-cast (fp8/fp4/mxfp4/... to dense float) before load,
     # and inject the load-time dequant flag into kwargs when applicable.
@@ -832,6 +861,7 @@ def load_model(
                     dir_path,
                     auto_model_class,
                     t2n_upcast_plan=upcast_plan,
+                    t2n_offload_dir=offload_dir,
                     **kwargs,
                 )
             LOGGER.info(
@@ -839,7 +869,14 @@ def load_model(
                 hf_model_causal.config.model_type,
                 dir_path,
             )
-        except (T2NErrorNotFoundFile, OSError):
+        except (T2NErrorNotFoundFile, OSError) as exp:
+            if offload_dir is not None:
+                # the PEFT adapter fallback does not use offload_dir: keep
+                # the full-checkpoint error rather than drop the option
+                raise T2NErrorMisuse(
+                    f"loading '{local_dir}' with offload_dir failed ({exp}); "
+                    "the PEFT adapter fallback does not support offload_dir"
+                ) from exp
             hf_model_causal = load_peft_model(local_dir, kwargs)
     elif hf_model_slug is not None:
         config = transformers.AutoConfig.from_pretrained(
@@ -851,6 +888,7 @@ def load_model(
                 hf_model_slug,
                 auto_model_class,
                 t2n_upcast_plan=upcast_plan,
+                t2n_offload_dir=offload_dir,
                 **kwargs,
             )
         LOGGER.info(

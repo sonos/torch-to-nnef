@@ -36,6 +36,7 @@ import os
 import threading
 import typing as T
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 import nnef
@@ -822,12 +823,27 @@ def iter_moe_routers(model: nn.Module) -> T.Iterator[nn.Module]:
 _EXPERT_LAYOUTS = {"canonical", "linear", "tract_moe_ffn"}
 
 
+def _routed_expert_params(module: nn.Module) -> T.Iterator[torch.Tensor]:
+    """Parameters holding the routed experts of a MoE block.
+
+    The adapter's raw expert sources, when it declares them, and the
+    parameters of an ``experts`` submodule, where transformers keeps them.
+    """
+    adapter_cls = _ADAPTER_BY_CLASSNAME.get(type(module).__name__)
+    if adapter_cls is not None:
+        yield from adapter_cls().expert_sources(module)
+    experts = getattr(module, "experts", None)
+    if isinstance(experts, nn.Module):
+        yield from experts.parameters()
+
+
 def mark_moe_experts_for_q40(
     model: nn.Module,
     *,
     quantize_q40: bool = True,
     layout: T.Optional[str] = None,
     module_class_names: T.Optional[T.Collection[str]] = None,
+    modules_to_skip: T.Collection[nn.Module] = (),
 ) -> int:
     """Mark every MoE block of ``model`` for export-time expert handling.
 
@@ -840,8 +856,14 @@ def mark_moe_experts_for_q40(
     on (i.e. with a registered weight adapter) is marked; pass
     ``module_class_names`` to restrict marking to explicit class names.
 
+    A block is left unmarked when ``modules_to_skip`` names it, a module
+    containing it, or a module holding its routed expert weights (such as
+    its ``experts``). Naming another submodule, such as a router or a
+    shared expert, leaves the routed experts marked.
+
     Returns the number of modules marked; raises if nothing matched
-    (silently exporting dense f16 experts is never what the caller wants).
+    (silently exporting dense f16 experts is never what the caller wants),
+    but not when every matching block was skipped.
     """
     if layout is not None and layout not in _EXPERT_LAYOUTS:
         raise T2NErrorNotImplemented(
@@ -849,7 +871,11 @@ def mark_moe_experts_for_q40(
             f"(expected one of {sorted(_EXPERT_LAYOUTS)})"
         )
     wanted = set(module_class_names) if module_class_names is not None else None
-    marked = 0
+    skipped = {id(sub) for m in modules_to_skip for sub in m.modules()}
+    skipped_params = {
+        id(param) for m in modules_to_skip for param in m.parameters()
+    }
+    marked = found = 0
     for module in model.modules():
         cls_name = type(module).__name__
         if wanted is not None:
@@ -857,12 +883,18 @@ def mark_moe_experts_for_q40(
                 continue
         elif cls_name not in _ADAPTER_BY_CLASSNAME:
             continue
+        found += 1
+        if id(module) in skipped or any(
+            id(param) in skipped_params
+            for param in _routed_expert_params(module)
+        ):
+            continue
         if quantize_q40:
             module._t2n_quantize_moe_experts_q40 = True
         if layout is not None:
             module._t2n_moe_expert_layout = layout
         marked += 1
-    if marked == 0:
+    if found == 0:
         raise T2NErrorNotImplemented(
             "no MoE module found: wrong transformers class? (looked for "
             f"{sorted(wanted) if wanted is not None else 'any registered'})"
@@ -1125,6 +1157,37 @@ def _should_quantize_expert_weights(moe, adapter) -> bool:
     )
 
 
+def _offloaded_source(tensor) -> T.Optional[OffloadedTensor]:
+    if isinstance(tensor, OpaqueTensorRef):
+        tensor = tensor.opaque_tensor
+    return tensor if isinstance(tensor, OffloadedTensor) else None
+
+
+def _quantized_expert_spill(moe) -> T.Tuple[bool, T.Optional[Path]]:
+    """Whether, and where, to spill quantized experts to disk.
+
+    A block whose weights are offloaded to disk is too large to hold its
+    quantized experts in RAM until the archive is written: they are
+    spilled next to its weights, so they share their storage and cleanup.
+    `T2N_OFFLOAD_QUANTIZED_EXPERTS` overrides this: "1" always spills,
+    "0" never does.
+    """
+    override = os.environ.get("T2N_OFFLOAD_QUANTIZED_EXPERTS")
+    if override == "0":
+        return False, None
+    offloaded = next(
+        (
+            src
+            for src in map(_offloaded_source, moe.parameters())
+            if src is not None
+        ),
+        None,
+    )
+    if offloaded is not None:
+        return True, offloaded.offload_dir
+    return override == "1", None
+
+
 def _maybe_quantize_expert_weight(
     node,
     name: str,
@@ -1132,6 +1195,7 @@ def _maybe_quantize_expert_weight(
     quantize_experts_q40: bool,
     expert_q40_quantizer,
     expert_q40_quantizer_kwargs,
+    spill: T.Tuple[bool, T.Optional[Path]] = (False, None),
 ) -> torch.Tensor:
     if (
         not quantize_experts_q40
@@ -1154,7 +1218,8 @@ def _maybe_quantize_expert_weight(
         **expert_q40_quantizer_kwargs,
     )
     q_data.nnef_name = f"{node.outputs[0].name}_{name}"
-    if os.environ.get("T2N_OFFLOAD_QUANTIZED_EXPERTS") == "1":
+    spill_to_disk, spill_dir = spill
+    if spill_to_disk:
         # Spill each freshly quantized expert tensor to disk so a large
         # MoE conversion does not accumulate every QTensor in RAM: the
         # NNEF writer re-materializes them one at a time at archive
@@ -1162,6 +1227,7 @@ def _maybe_quantize_expert_weight(
         offloaded = OffloadedTensor.from_original_tensor(
             q_data,
             name=q_data.nnef_name,
+            offload_dir=spill_dir,
         )
         offloaded.nnef_name = q_data.nnef_name
         del q_data
@@ -1279,6 +1345,7 @@ def _convert_moe_to_nnef(g, node, name_to_tensor, inference_target):
         _expert_q40_quantizer_config(moe, quantize_experts_q40_percentile)
     )
     expert_layout = _expert_layout(moe)
+    spill = _quantized_expert_spill(moe)
 
     def _add_weight(name: str, data: torch.Tensor):
         data = _layout_expert_weight(name, data, expert_layout)
@@ -1289,6 +1356,7 @@ def _convert_moe_to_nnef(g, node, name_to_tensor, inference_target):
             quantize_experts_q40,
             expert_q40_quantizer,
             expert_q40_quantizer_kwargs,
+            spill,
         )
         wnode = tg.TensorVariable(
             name=f"{node.outputs[0].name}_{name}",

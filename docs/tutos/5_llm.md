@@ -162,7 +162,15 @@ t2n_export_llm_to_tract \
 
 And pouf done. It will be a bit slower because SSD are slower than RAM but hey
 exporting Qwen3 8B in f16 takes around 4min for a 16Go stored model (this trade
-is fine for most big models). See [our offloaded tensor tutorial](./7_offloaded_tensor.md)
+is fine for most big models). The weights go to the system temporary directory
+by default: pass `--offload-dir /path/on/a/big/disk` to store them elsewhere.
+Either way they are removed when the export exits.
+
+For large mixture-of-experts models, `-c min_max_q4_0_experts` quantizes only
+the experts to Q4_0, keeping the rest in the `-dt` dtype. With
+`--device-map t2n_offload_disk`, experts exported as `tract_moe_ffn` are
+quantized one at a time and spilled to disk next to their weights, so RAM
+stays low. See [our offloaded tensor tutorial](./7_offloaded_tensor.md)
 to learn more about how to leverage this further (even in your PyTorch based apps).
 
 ## Export a model from different library
