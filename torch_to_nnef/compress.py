@@ -150,7 +150,7 @@ def quantize_weights_min_max_Q4_0(model: nn.Module, **kwargs):  # noqa: N802
 def _quantize_selected_experts_q40(
     model: nn.Module, *, modules_to_skip=(), percentile=1.0
 ) -> int:
-    """Quantize selected-expert tables in place and return the block count."""
+    """Quantize selected-expert tables in place, the count of blocks changed."""
     updater = ModTensorUpdater(model)
     skipped = {
         id(param) for module in modules_to_skip for param in module.parameters()
@@ -159,6 +159,7 @@ def _quantize_selected_experts_q40(
     for name, module in model.named_modules():
         if not isinstance(module, SelectedGatedExperts):
             continue
+        quantized_any = False
         for attr in ("gate_up_proj", "down_proj"):
             weight = getattr(module, attr)
             if id(weight) in skipped:
@@ -173,7 +174,8 @@ def _quantize_selected_experts_q40(
             )
             quantized.nnef_name = f"{name}.{attr}"
             updater.update_by_ref(weight, quantized)
-        selected_count += 1
+            quantized_any = True
+        selected_count += quantized_any
     return selected_count
 
 
@@ -215,7 +217,9 @@ def _quantize_moe_experts_q40(
         model, modules_to_skip=modules_to_skip, percentile=percentile
     )
     try:
-        marked = mark_moe_experts_for_q40(model, layout="linear")
+        marked = mark_moe_experts_for_q40(
+            model, layout="linear", modules_to_skip=modules_to_skip
+        )
     except T2NErrorNotImplemented:
         marked = 0
     LOGGER.info(

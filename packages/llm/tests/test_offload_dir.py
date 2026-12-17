@@ -73,3 +73,27 @@ def test_cli_offload_dir_defaults_to_none(monkeypatch):
     )
     kwargs, _ = _parse_cli_to_kwargs()
     assert kwargs["offload_dir"] is None
+
+
+def test_offload_dir_rejected_for_builtin_test_configs(tmp_path):
+    from torch_to_nnef_llm.config import CUSTOM_CONFIGS
+
+    if not CUSTOM_CONFIGS:
+        pytest.skip("no built-in test config with this transformers")
+    with pytest.raises(T2NErrorMisuse, match="built-in test configs"):
+        loader.load_model(
+            next(iter(CUSTOM_CONFIGS)),
+            device_map=ON_DISK_DEVICE_MAP_KEY,
+            offload_dir=tmp_path,
+        )
+
+
+def test_offload_dir_rejected_for_peft_fallback(tmp_path):
+    # no config.json: load_model would fall back to a PEFT adapter
+    (tmp_path / "adapter").mkdir()
+    with pytest.raises(T2NErrorMisuse, match="PEFT adapter fallback"):
+        loader.load_model(
+            local_dir=tmp_path / "adapter",
+            device_map=ON_DISK_DEVICE_MAP_KEY,
+            offload_dir=tmp_path / "offload",
+        )

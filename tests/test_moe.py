@@ -693,6 +693,36 @@ def test_q4_0_experts_recipe_quantizes_experts_only(inference_target):
     )
 
 
+@skipif_unsupported_qtensor
+@pytest.mark.parametrize(
+    "entry",
+    ["min_max_q4_0_experts", "min_max_q4_0_with_embeddings_and_experts"],
+)
+@pytest.mark.parametrize("skip", ["block", "parent", "router"])
+def test_q4_0_experts_recipes_skip_fused_blocks(entry, skip):
+    model = nn.Module()
+    model.inner = nn.Module()
+    model.inner.moe = MoEFFN(4, 32, 64)
+    model.other = MoEFFN(4, 32, 64)
+    skipped = {
+        "block": model.inner.moe,
+        "parent": model.inner,
+        "router": model.inner.moe.gate,
+    }[skip]
+    DEFAULT_COMPRESSION[entry](model, modules_to_skip=(skipped,))
+    marked = getattr(model.inner.moe, "_t2n_quantize_moe_experts_q40", False)
+    # a router alone does not hold the routed experts
+    assert marked is (skip == "router")
+    assert model.other._t2n_quantize_moe_experts_q40 is True
+
+
+def test_q4_0_experts_recipe_warns_when_every_block_is_skipped(caplog):
+    model = MoEFFN(4, 32, 64)
+    DEFAULT_COMPRESSION["min_max_q4_0_experts"](model, modules_to_skip=(model,))
+    assert not getattr(model, "_t2n_quantize_moe_experts_q40", False)
+    assert "no MoE experts" in caplog.text
+
+
 def test_q4_0_experts_recipe_leaves_models_without_experts(caplog):
     model = nn.Linear(32, 32)
     weight = model.weight.detach().clone()

@@ -776,7 +776,8 @@ def load_model(
     ``offload_dir`` is the directory in which a disk-offloading
     ``device_map`` (such as ``t2n_offload_disk``) stores the weights, in a
     fresh subdirectory removed when the process exits. It defaults to the
-    system temporary directory, and needs a ``device_map``.
+    system temporary directory, and needs a ``device_map``. Built-in test
+    configs and PEFT adapter directories do not support it.
 
     ``trust_remote_code`` is forwarded to transformers. When True (the default,
     needed by models whose architecture ships custom code on the Hub), loading
@@ -828,6 +829,11 @@ def load_model(
         transformers,
     )
 
+    if custom_config is not None and offload_dir is not None:
+        raise T2NErrorMisuse(
+            f"offload_dir is not supported for '{hf_model_slug}': built-in "
+            "test configs are not loaded from a checkpoint"
+        )
     if custom_config is not None:
         auto_model_class = resolve_auto_model_class(custom_config.model_type)
         hf_model_causal = auto_model_class.from_config(custom_config, **kwargs)
@@ -856,7 +862,14 @@ def load_model(
                 hf_model_causal.config.model_type,
                 dir_path,
             )
-        except (T2NErrorNotFoundFile, OSError):
+        except (T2NErrorNotFoundFile, OSError) as exp:
+            if offload_dir is not None:
+                # the PEFT adapter fallback does not use offload_dir: keep
+                # the full-checkpoint error rather than drop the option
+                raise T2NErrorMisuse(
+                    f"loading '{local_dir}' with offload_dir failed ({exp}); "
+                    "the PEFT adapter fallback does not support offload_dir"
+                ) from exp
             hf_model_causal = load_peft_model(local_dir, kwargs)
     elif hf_model_slug is not None:
         config = transformers.AutoConfig.from_pretrained(

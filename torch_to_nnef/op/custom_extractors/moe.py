@@ -829,6 +829,7 @@ def mark_moe_experts_for_q40(
     quantize_q40: bool = True,
     layout: T.Optional[str] = None,
     module_class_names: T.Optional[T.Collection[str]] = None,
+    modules_to_skip: T.Collection[nn.Module] = (),
 ) -> int:
     """Mark every MoE block of ``model`` for export-time expert handling.
 
@@ -841,8 +842,13 @@ def mark_moe_experts_for_q40(
     on (i.e. with a registered weight adapter) is marked; pass
     ``module_class_names`` to restrict marking to explicit class names.
 
+    A block is left unmarked when ``modules_to_skip`` names it or a module
+    containing it. Naming one of its submodules, such as a router or a
+    shared expert, leaves the routed experts marked.
+
     Returns the number of modules marked; raises if nothing matched
-    (silently exporting dense f16 experts is never what the caller wants).
+    (silently exporting dense f16 experts is never what the caller wants),
+    but not when every matching block was skipped.
     """
     if layout is not None and layout not in _EXPERT_LAYOUTS:
         raise T2NErrorNotImplemented(
@@ -850,7 +856,8 @@ def mark_moe_experts_for_q40(
             f"(expected one of {sorted(_EXPERT_LAYOUTS)})"
         )
     wanted = set(module_class_names) if module_class_names is not None else None
-    marked = 0
+    skipped = {id(sub) for m in modules_to_skip for sub in m.modules()}
+    marked = found = 0
     for module in model.modules():
         cls_name = type(module).__name__
         if wanted is not None:
@@ -858,12 +865,15 @@ def mark_moe_experts_for_q40(
                 continue
         elif cls_name not in _ADAPTER_BY_CLASSNAME:
             continue
+        found += 1
+        if id(module) in skipped:
+            continue
         if quantize_q40:
             module._t2n_quantize_moe_experts_q40 = True
         if layout is not None:
             module._t2n_moe_expert_layout = layout
         marked += 1
-    if marked == 0:
+    if found == 0:
         raise T2NErrorNotImplemented(
             "no MoE module found: wrong transformers class? (looked for "
             f"{sorted(wanted) if wanted is not None else 'any registered'})"
