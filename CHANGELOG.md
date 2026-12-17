@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+## [0.26.1] - 2026-12-17
+
 ### Added
 
 - **Offload directory** (LLM): `--offload-dir` (`offload_dir=` in `load_model`, `dump_llm` and `dump_multimodal`) chooses where a disk-offloading `--device-map`, such as `t2n_offload_disk` or a map with `"disk"`, stores the weights, for example a disk with room for them. Each load gets a fresh subdirectory there, by default in the system temporary directory as before. Passing it without any `--device-map`, or for a built-in test config or a PEFT adapter directory, raises `T2NErrorMisuse`; a device map that does not offload to disk leaves it unused.
