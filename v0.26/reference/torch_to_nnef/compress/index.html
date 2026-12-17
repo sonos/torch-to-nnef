@@ -1059,6 +1059,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#torch_to_nnef.compress.quantize_moe_experts_min_max_Q4_0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;quantize_moe_experts_min_max_Q4_0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#torch_to_nnef.compress.quantize_weights_ggml_IQ2_S" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4939,6 +4950,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#torch_to_nnef.compress.quantize_moe_experts_min_max_Q4_0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;quantize_moe_experts_min_max_Q4_0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#torch_to_nnef.compress.quantize_weights_ggml_IQ2_S" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5103,6 +5125,14 @@
               </td>
             </tr>
             <tr class="doc-section-item">
+              <td><code><a class="autorefs autorefs-internal" title="            quantize_moe_experts_min_max_Q4_0 (torch_to_nnef.compress.quantize_moe_experts_min_max_Q4_0)" href="#torch_to_nnef.compress.quantize_moe_experts_min_max_Q4_0">quantize_moe_experts_min_max_Q4_0</a></code></td>
+              <td>
+                <div class="doc-md-description">
+                  <p>Q4_0 for MoE experts only, every other weight keeps its dtype.</p>
+                </div>
+              </td>
+            </tr>
+            <tr class="doc-section-item">
               <td><code><a class="autorefs autorefs-internal" title="            quantize_weights_ggml_IQ2_S (torch_to_nnef.compress.quantize_weights_ggml_IQ2_S)" href="#torch_to_nnef.compress.quantize_weights_ggml_IQ2_S">quantize_weights_ggml_IQ2_S</a></code></td>
               <td>
                 <div class="doc-md-description">
@@ -5238,6 +5268,32 @@
     <div class="doc doc-contents ">
 
         <p>Maintains a QTensor offloaded if original tensor is offloaded.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="torch_to_nnef.compress.quantize_moe_experts_min_max_Q4_0" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">quantize_moe_experts_min_max_Q4_0</span>
+
+
+</h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">quantize_moe_experts_min_max_Q4_0</span><span class="p">(</span><span class="n">model</span><span class="p">:</span> <span class="n">Module</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Q4_0 for MoE experts only, every other weight keeps its dtype.</p>
+<p>The experts of large MoE models hold most of their weights, while
+routers, attention and dense layers are both small and the most
+sensitive to quantization. Experts are quantized as in
+<code>min_max_q4_0_with_embeddings_and_experts</code>. Like every registry
+entry it applies to any model: one without MoE experts is returned
+unchanged, with a warning.</p>
 
 
     </div>

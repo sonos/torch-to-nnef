@@ -5045,7 +5045,14 @@ provide a convenient solution if you have a <em>descent SSD</em> disk just add:<
 </span></code></pre></div>
 <p>And pouf done. It will be a bit slower because SSD are slower than RAM but hey
 exporting Qwen3 8B in f16 takes around 4min for a 16Go stored model (this trade
-is fine for most big models). See <a href="../7_offloaded_tensor/">our offloaded tensor tutorial</a>
+is fine for most big models). The weights go to the system temporary directory
+by default: pass <code>--offload-dir /path/on/a/big/disk</code> to store them elsewhere.
+Either way they are removed when the export exits.</p>
+<p>For large mixture-of-experts models, <code>-c min_max_q4_0_experts</code> quantizes only
+the experts to Q4_0, keeping the rest in the <code>-dt</code> dtype. With
+<code>--device-map t2n_offload_disk</code>, experts exported as <code>tract_moe_ffn</code> are
+quantized one at a time and spilled to disk next to their weights, so RAM
+stays low. See <a href="../7_offloaded_tensor/">our offloaded tensor tutorial</a>
 to learn more about how to leverage this further (even in your PyTorch based apps).</p>
 <h2 id="export-a-model-from-different-library">Export a model from different library</h2>
 <p>As long as your model can be serialized into the <code>torch.jit</code> internal
@@ -5112,7 +5119,7 @@ this demo is for demonstration purpose.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="November 6, 2026 20:21:19 UTC">November 6, 2026</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 17, 2026 14:36:44 UTC">December 17, 2026</span>
   </span>
 
     

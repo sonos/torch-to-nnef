@@ -3592,6 +3592,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#torch_to_nnef.tensor.offload.new_offload_dir" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;new_offload_dir
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label=" new_offload_dir">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.tensor.offload.new_offload_dir(parent)" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-parameter"></code>&nbsp;parent
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.tensor.offload.new_offload_dir(prefix)" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-parameter"></code>&nbsp;prefix
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#torch_to_nnef.tensor.offload.safe_load_file" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5546,6 +5585,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#torch_to_nnef.tensor.offload.new_offload_dir" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;new_offload_dir
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label=" new_offload_dir">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.tensor.offload.new_offload_dir(parent)" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-parameter"></code>&nbsp;parent
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.tensor.offload.new_offload_dir(prefix)" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-parameter"></code>&nbsp;prefix
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#torch_to_nnef.tensor.offload.safe_load_file" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5894,6 +5972,14 @@ device movable tensors (mutation support could be envisioned if needed).</p>
               <td>
                 <div class="doc-md-description">
                   <p>Load a checkpoint from a given file.</p>
+                </div>
+              </td>
+            </tr>
+            <tr class="doc-section-item">
+              <td><code><a class="autorefs autorefs-internal" title="            new_offload_dir (torch_to_nnef.tensor.offload.new_offload_dir)" href="#torch_to_nnef.tensor.offload.new_offload_dir">new_offload_dir</a></code></td>
+              <td>
+                <div class="doc-md-description">
+                  <p>Create a fresh offload directory, removed when the process exits.</p>
                 </div>
               </td>
             </tr>
@@ -6505,6 +6591,78 @@ dtype casting in memory directly)</p>
             </td>
             <td>
                   <code>False</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h2 id="torch_to_nnef.tensor.offload.new_offload_dir" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <span class="doc doc-object-name doc-function-name">new_offload_dir</span>
+
+
+</h2>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">new_offload_dir</span><span class="p">(</span><span class="n">parent</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Path</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="n">prefix</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;t2n_offload_&#39;</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Path</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Create a fresh offload directory, removed when the process exits.</p>
+<p>Offloaded payloads are unlinked when their tensor is collected, but
+tensors still alive at interpreter shutdown are not always collected,
+so their files and the directory itself would otherwise stay behind.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+<h3 id="torch_to_nnef.tensor.offload.new_offload_dir(parent)" class="doc doc-heading doc-heading-parameter">                  <code>parent</code>
+</h3>            </td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="pathlib.Path">Path</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>directory to create it in (created if missing), for example
+a disk with room for the offloaded weights. Defaults to the
+system temporary directory.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+<h3 id="torch_to_nnef.tensor.offload.new_offload_dir(prefix)" class="doc doc-heading doc-heading-parameter">                  <code>prefix</code>
+</h3>            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>name prefix of the created directory.</p>
+              </div>
+            </td>
+            <td>
+                  <code>&#39;t2n_offload_&#39;</code>
             </td>
           </tr>
       </tbody>

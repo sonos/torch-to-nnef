@@ -2720,6 +2720,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label=" MoEFFNExtractor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.capture_for_nnef" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;capture_for_nnef
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.inline_trace_module" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;inline_trace_module
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -4941,6 +4969,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label=" MoEFFNExtractor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.capture_for_nnef" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;capture_for_nnef
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.inline_trace_module" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;inline_trace_module
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -5381,6 +5437,45 @@ the operator's positional bias inputs require a SwiGLU expert layout.</p>
 
 
 
+<p><span class="doc-section-title">Methods:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+            <tr class="doc-section-item">
+              <td><code><a class="autorefs autorefs-internal" title="            capture_for_nnef
+
+
+  
+      classmethod
+   (torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.capture_for_nnef)" href="#torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.capture_for_nnef">capture_for_nnef</a></code></td>
+              <td>
+                <div class="doc-md-description">
+                  <p>Substitute eligible MoEs for the duration of one NNEF JIT trace.</p>
+                </div>
+              </td>
+            </tr>
+            <tr class="doc-section-item">
+              <td><code><a class="autorefs autorefs-internal" title="            inline_trace_module
+
+
+  
+      staticmethod
+   (torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.inline_trace_module)" href="#torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.inline_trace_module">inline_trace_module</a></code></td>
+              <td>
+                <div class="doc-md-description">
+                  <p>Recover only our own marker when JIT inlined module.forward().</p>
+                </div>
+              </td>
+            </tr>
+      </tbody>
+    </table>
+
+
 
 
 
@@ -5395,6 +5490,54 @@ the operator's positional bias inputs require a SwiGLU expert layout.</p>
 
 
 
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.capture_for_nnef" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">capture_for_nnef</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-classmethod"><code>classmethod</code></small>
+  </span>
+
+</h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">capture_for_nnef</span><span class="p">(</span><span class="n">root</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Substitute eligible MoEs for the duration of one NNEF JIT trace.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="torch_to_nnef.op.custom_extractors.moe.MoEFFNExtractor.inline_trace_module" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <span class="doc doc-object-name doc-function-name">inline_trace_module</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-staticmethod"><code>staticmethod</code></small>
+  </span>
+
+</h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">inline_trace_module</span><span class="p">(</span><span class="n">node</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Recover only our own marker when JIT inlined module.forward().</p>
+
+
+    </div>
+
+</div>
 
 
 
@@ -5493,7 +5636,7 @@ materializing expert weights or matching unrelated modules by name.</p>
 
 
 </h2>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">mark_moe_experts_for_q40</span><span class="p">(</span><span class="n">model</span><span class="p">:</span> <span class="n">Module</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">quantize_q40</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span> <span class="n">layout</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="n">module_class_names</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Collection</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">mark_moe_experts_for_q40</span><span class="p">(</span><span class="n">model</span><span class="p">:</span> <span class="n">Module</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">quantize_q40</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span> <span class="n">layout</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="n">module_class_names</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Collection</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="n">modules_to_skip</span><span class="p">:</span> <span class="n">Collection</span><span class="p">[</span><span class="n">Module</span><span class="p">]</span> <span class="o">=</span> <span class="p">())</span> <span class="o">-&gt;</span> <span class="nb">int</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -5506,8 +5649,13 @@ float experts) and <code>_t2n_moe_expert_layout</code>.</p>
 <p>By default any module whose class the MoE extractor itself dispatches
 on (i.e. with a registered weight adapter) is marked; pass
 <code>module_class_names</code> to restrict marking to explicit class names.</p>
+<p>A block is left unmarked when <code>modules_to_skip</code> names it, a module
+containing it, or a module holding its routed expert weights (such as
+its <code>experts</code>). Naming another submodule, such as a router or a
+shared expert, leaves the routed experts marked.</p>
 <p>Returns the number of modules marked; raises if nothing matched
-(silently exporting dense f16 experts is never what the caller wants).</p>
+(silently exporting dense f16 experts is never what the caller wants),
+but not when every matching block was skipped.</p>
 
 
     </div>
