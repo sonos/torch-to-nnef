@@ -7,7 +7,10 @@ from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.utils import torch_version
 
-from .utils import TRACT_INFERENCES_TO_TESTS_APPROX
+from .utils import (
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    skip_if_torch_lstm_batch_one_broken,
+)
 
 pytestmark = pytest.mark.skipif(
     torch_version() < "2.6.0", reason="torch.export frontend requires 2.6"
@@ -546,6 +549,9 @@ def test_gated_recurrent_dynamic_state(
 ):
     import tarfile
 
+    if kind == "lstm":
+        # the replayed cases include a batch of 1
+        skip_if_torch_lstm_batch_one_broken()
     model = GatedRecurrent(
         kind, layers, bidirectional, bias, batch_first
     ).eval()

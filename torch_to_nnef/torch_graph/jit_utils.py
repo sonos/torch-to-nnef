@@ -15,9 +15,10 @@ import torch
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 
-# torch 2.16 drops `torch.jit.trace`, `torch.jit.script` and
-# `torch.jit.freeze` from the public namespace (TorchScript is deprecated)
-# but keeps their implementations in private modules. Prefer the public
+# torch 2.16 drops `torch.jit.trace`, `torch.jit.script`, `torch.jit.freeze`,
+# `torch.jit.load` and `torch.jit.save` from the public namespace
+# (TorchScript is deprecated) but keeps their implementations in private
+# modules. Prefer the public
 # names while they exist, then the private ones; a later torch may remove
 # both, which the `auto` frontend handles by capturing with torch.export.
 
@@ -36,9 +37,13 @@ def _resolve_jit_fn(name: str, private_module: str):
 _JIT_TRACE = _resolve_jit_fn("trace", "_trace")
 _JIT_SCRIPT = _resolve_jit_fn("script", "_script")
 _JIT_FREEZE = _resolve_jit_fn("freeze", "_freeze")
+_JIT_LOAD = _resolve_jit_fn("load", "_serialization")
+_JIT_SAVE = _resolve_jit_fn("save", "_serialization")
 
-# warnings that only say TorchScript is deprecated: users cannot act on them
-_JIT_DEPRECATION = r"`torch\.jit\.\w+` is deprecated"
+# warnings that only say TorchScript is going away, which users of
+# torch-to-nnef cannot act on: "is deprecated" up to Python 3.13, "is not
+# supported in Python 3.14+ and may break" from Python 3.14
+_JIT_DEPRECATION = r"`torch\.jit\.\w+` is (deprecated|not supported in Python)"
 
 
 # the type survives the public names, but read it the same safe way
@@ -90,6 +95,16 @@ def jit_script(*args, **kwargs):
 def jit_freeze(*args, **kwargs):
     """``torch.jit.freeze``, also on torch versions that no longer export it."""
     return _call_jit_fn(_JIT_FREEZE, "freeze", args, kwargs)
+
+
+def jit_load(*args, **kwargs):
+    """``torch.jit.load``, also on torch versions that no longer export it."""
+    return _call_jit_fn(_JIT_LOAD, "load", args, kwargs)
+
+
+def jit_save(*args, **kwargs):
+    """``torch.jit.save``, also on torch versions that no longer export it."""
+    return _call_jit_fn(_JIT_SAVE, "save", args, kwargs)
 
 
 def walk_nodes(graph_or_block) -> T.Iterator[torch._C.Node]:

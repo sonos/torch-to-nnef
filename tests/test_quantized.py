@@ -22,6 +22,7 @@ from .utils import (  # noqa: E402
     TestSuiteInferenceExactnessBuilder,
     check_model_io_test,
     set_seed,
+    skip_if_torch_quantized_engine_rejects_weight_offsets,
 )
 
 if "qnnpack" not in torch.backends.quantized.supported_engines:
@@ -591,6 +592,8 @@ def _native_layer_model(scheme: str, kind: str):
 )
 def test_quantize_native_layer_weights(inference_target, kind, scheme):
     """Per-tensor and per-channel weights, with a nonzero bias."""
+    if scheme.endswith("_offset"):
+        skip_if_torch_quantized_engine_rejects_weight_offsets()
     torch.manual_seed(143)
     model = _native_layer_model(scheme, kind)
     if kind == "linear":

@@ -29,8 +29,10 @@ case is just:
 ```python
 import torch
 from torch_to_nnef import TractNNEF, export_model_to_nnef
+from torch_to_nnef.torch_graph.jit_utils import jit_load
 
-inner = torch.jit.load("model.jit").eval()
+# torch.jit.load, which torch 2.16 no longer exports
+inner = jit_load("model.jit").eval()
 example_inputs = (x, state)
 
 export_model_to_nnef(
@@ -102,8 +104,9 @@ from torch_to_nnef.torch_graph import (
     strip_assertion_ifs,
     strip_prim_data,
 )
+from torch_to_nnef.torch_graph.jit_utils import jit_load
 
-inner = torch.jit.load("model.jit").eval()
+inner = jit_load("model.jit").eval()
 example_inputs = (x, state)  # tensors with concrete shapes
 
 # Phase 1: inline only the JIT submodules whose source class is not

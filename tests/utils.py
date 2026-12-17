@@ -1,5 +1,6 @@
 """Make training and any ops involving random reproducible."""
 
+import functools
 import inspect
 import os
 import random
@@ -133,6 +134,66 @@ class TestSuiteInferenceExactnessBuilder:
         return (
             "<TestSuiteInferenceExactnessBuilder "
             f"len({len(self.test_samples)})>"
+        )
+
+
+@functools.lru_cache(maxsize=None)
+def torch_lstm_batch_one_inference_mode_broken() -> bool:
+    """Whether this torch build fails ``nn.LSTM`` on batch 1 in inference mode.
+
+    torch 2.16 on macOS ARM raises oneDNN's "could not create a primitive"
+    there, in plain eager PyTorch, before any export.
+    """
+    lstm = Torch.nn.LSTM(1, 1).eval()
+    try:
+        with Torch.inference_mode():
+            lstm(Torch.zeros(1, 1, 1))
+    except RuntimeError as exp:
+        if "could not create a primitive" in str(exp):
+            return True
+        raise
+    return False
+
+
+def skip_if_torch_lstm_batch_one_broken():
+    """Skip a test feeding ``nn.LSTM`` a batch of 1 where torch fails it."""
+    if torch_lstm_batch_one_inference_mode_broken():
+        pytest.skip(
+            f"torch {Torch.__version__} on this platform fails nn.LSTM with "
+            "batch size 1 under torch.inference_mode (oneDNN: could not "
+            "create a primitive) in eager PyTorch: not a torch-to-nnef bug"
+        )
+
+
+def torch_quantized_engine_rejects_weight_offsets() -> bool:
+    """Whether the active quantized engine refuses nonzero weight zero points.
+
+    oneDNN, the default engine of torch 2.16 on macOS ARM, only packs
+    symmetric weights.
+    """
+    return _engine_rejects_weight_offsets(Torch.backends.quantized.engine)
+
+
+@functools.lru_cache(maxsize=None)
+def _engine_rejects_weight_offsets(engine: str) -> bool:
+    weight = Torch.quantize_per_tensor(
+        Torch.ones(2, 2), scale=0.1, zero_point=1, dtype=Torch.qint8
+    )
+    try:
+        Torch.ops.quantized.linear_prepack(weight, None)
+    except RuntimeError as exp:
+        # anything else (such as no engine selected yet) is not this bug
+        return "only supports symmetric quantization" in str(exp)
+    return False
+
+
+def skip_if_torch_quantized_engine_rejects_weight_offsets():
+    """Skip a test packing nonzero weight zero points where torch cannot."""
+    if torch_quantized_engine_rejects_weight_offsets():
+        pytest.skip(
+            f"torch {Torch.__version__} quantized engine "
+            f"'{Torch.backends.quantized.engine}' on this platform only "
+            "packs weights with a zero point of 0: not a torch-to-nnef bug"
         )
 
 

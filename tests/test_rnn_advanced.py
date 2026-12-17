@@ -6,7 +6,11 @@ from torch import nn
 
 from torch_to_nnef.utils import torch_version
 
-from .utils import TRACT_INFERENCES_TO_TESTS_APPROX, check_model_io_test
+from .utils import (
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    check_model_io_test,
+    skip_if_torch_lstm_batch_one_broken,
+)
 
 skipif_sub_torch2 = pytest.mark.skipif(
     condition=torch_version() < "2.0.0",
@@ -229,6 +233,8 @@ class BidirectionalStates(nn.Module):
 def _bidirectional_states_check(
     kind, num_layers, batch_first, inference_target, proj_size=0
 ):
+    if kind == "lstm":
+        skip_if_torch_lstm_batch_one_broken()
     slabs = num_layers * 2
 
     def sample(time, batch):
@@ -284,6 +290,8 @@ class BidirectionalNoStates(nn.Module):
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
 def test_bidirectional_zero_initial_states(kind, inference_target):
     """Without `h0`, zero states follow the dynamic batch."""
+    if kind == "lstm":
+        skip_if_torch_lstm_batch_one_broken()
     inference_target = deepcopy(inference_target)
     inference_target.dynamic_axes = {"input_0": {0: "T", 1: "B"}}
     n_outputs = 3 if kind == "lstm" else 2

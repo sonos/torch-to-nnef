@@ -30,7 +30,11 @@ from torch_to_nnef.op.aten.rnn import (
     _RNNAtenAdapter,
 )
 
-from .utils import TRACT_INFERENCES_TO_TESTS_APPROX, check_model_io_test
+from .utils import (
+    TRACT_INFERENCES_TO_TESTS_APPROX,
+    check_model_io_test,
+    skip_if_torch_lstm_batch_one_broken,
+)
 
 
 def test_aten_rnn_handlers_registered():
@@ -260,6 +264,8 @@ def test_aten_bidirectional_multi_layer_states(
     dropout,
     inference_target,
 ):
+    if kind == "lstm":
+        skip_if_torch_lstm_batch_one_broken()
     states = num_layers * (2 if bidirectional else 1)
 
     def sample(time, batch):

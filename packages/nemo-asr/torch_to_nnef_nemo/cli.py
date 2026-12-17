@@ -679,7 +679,7 @@ def parse_config() -> NemoTractConfig:
         default=Frontend.AUTO,
         help="Capture frontend; torch_export requires PyTorch >=2.6. 'auto' "
         "uses jit while this torch can trace with TorchScript, else "
-        "torch_export (always with export dynamic shapes).",
+        "torch_export.",
     )
     ns = parser.parse_args()
 

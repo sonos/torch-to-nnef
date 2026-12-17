@@ -23,14 +23,15 @@ def resolve_frontend(
 ) -> Frontend:
     """Pick the capture frontend that ``Frontend.AUTO`` stands for.
 
-    torch.export when ``export_dynamic_shapes`` is given, as only it reads
-    them. Otherwise JIT while this torch can trace with TorchScript, or when
-    ``model`` is already a ``torch.jit.ScriptModule``, and torch.export on a
-    torch whose TorchScript tracer is gone. An explicit frontend is kept.
+    torch.export when ``export_dynamic_shapes`` is not empty, as only it
+    reads them. Otherwise JIT while this torch can trace with TorchScript,
+    or when ``model`` is already a ``torch.jit.ScriptModule``, and
+    torch.export on a torch whose TorchScript tracer is gone. An explicit
+    frontend is kept.
     """
     if frontend != Frontend.AUTO:
         return frontend
-    if export_dynamic_shapes is not None:
+    if export_dynamic_shapes:
         return Frontend.TORCH_EXPORT
     # pylint: disable-next=import-outside-toplevel
     import torch

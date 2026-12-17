@@ -22,6 +22,7 @@ from .utils import (  # noqa: E402
     combine_conditions,
     cond_tract_gt_0_22_0,
     set_seed,
+    skip_if_torch_lstm_batch_one_broken,
 )
 from .wrapper import (
     BinaryPrimitive,
@@ -2202,6 +2203,11 @@ def test_should_fail_since_false_output():
 )
 def test_primitive_export(id, test_input, model, inference_target):
     """Test simple aten PyTorch core."""
+    if isinstance(model, nn.LSTM):
+        single = isinstance(test_input, torch.Tensor)
+        x = test_input if single else test_input[0]
+        if x.shape[0 if model.batch_first else 1] == 1:
+            skip_if_torch_lstm_batch_one_broken()
     check_model_io_test(
         model=model, test_input=test_input, inference_target=inference_target
     )

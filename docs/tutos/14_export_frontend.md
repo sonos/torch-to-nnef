@@ -3,7 +3,7 @@
 JIT remains the capture used by default. With PyTorch 2.6 or newer, select
 `Frontend.TORCH_EXPORT` to capture an eager module through `torch.export`.
 Both frontends use the same TorchOp/Data IR and NNEF emitters. Unsupported
-capture fails explicitly; there is no automatic JIT fallback.
+capture fails explicitly; there is no automatic fallback to JIT.
 
 The default, `Frontend.AUTO`, picks between them: JIT while the installed
 torch can trace with TorchScript, `torch_export` when `export_dynamic_shapes`
