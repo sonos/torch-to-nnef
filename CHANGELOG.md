@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+## [0.27.0] - 2026-12-17
+
 ### Added
 
 - **`auto` frontend, now the default** (core, NeMo): `export_model_to_nnef` (and the NeMo exporter and `--frontend`) default to `frontend="auto"`, which captures with TorchScript (`jit`) as before while the installed torch can trace, and otherwise falls back, with a warning, to the experimental `torch_export` frontend, so a torch without any TorchScript tracer still exports. It keeps `jit` for an input that is already a `torch.jit.ScriptModule`, which exports without a tracer, and picks `torch_export` when `export_dynamic_shapes` is not empty, which used to raise with the default. In NeMo, export dynamic shapes for any subnet put every subnet on `torch_export`. An explicit `frontend="jit"` on a torch without a tracer raises `T2NErrorNotImplemented` for an eager module, and still exports a `torch.jit.ScriptModule`.
