@@ -716,6 +716,29 @@ def test_q4_0_experts_recipes_skip_fused_blocks(entry, skip):
     assert model.other._t2n_quantize_moe_experts_q40 is True
 
 
+@skipif_unsupported_qtensor
+@pytest.mark.parametrize(
+    "entry",
+    ["min_max_q4_0_experts", "min_max_q4_0_with_embeddings_and_experts"],
+)
+def test_q4_0_experts_recipes_skip_transformers_experts_module(entry):
+    qwen3 = pytest.importorskip(
+        "transformers.models.qwen3_moe.modeling_qwen3_moe"
+    )
+    config = qwen3.Qwen3MoeConfig(
+        hidden_size=32,
+        moe_intermediate_size=64,
+        num_experts=4,
+        num_experts_per_tok=2,
+    )
+    skipped, kept = (qwen3.Qwen3MoeSparseMoeBlock(config) for _ in range(2))
+    model = nn.ModuleDict({"skipped": skipped, "kept": kept})
+    DEFAULT_COMPRESSION[entry](model, modules_to_skip=(skipped.experts,))
+    # the routed experts live in the `experts` child, not in the block
+    assert not getattr(skipped, "_t2n_quantize_moe_experts_q40", False)
+    assert kept._t2n_quantize_moe_experts_q40 is True
+
+
 def test_q4_0_experts_recipe_warns_when_every_block_is_skipped(caplog):
     model = MoEFFN(4, 32, 64)
     DEFAULT_COMPRESSION["min_max_q4_0_experts"](model, modules_to_skip=(model,))

@@ -755,6 +755,22 @@ def _from_pretrained(
     return auto_model_class.from_pretrained(slug_or_dir, **kwargs)
 
 
+def _check_offload_dir(offload_dir, device_map, custom_config, slug) -> None:
+    """Reject an ``offload_dir`` that the requested load would not use."""
+    if offload_dir is None:
+        return
+    if device_map is None:
+        raise T2NErrorMisuse(
+            "offload_dir is only used with a device_map that offloads "
+            "weights, such as 't2n_offload_disk'"
+        )
+    if custom_config is not None:
+        raise T2NErrorMisuse(
+            f"offload_dir is not supported for '{slug}': built-in "
+            "test configs are not loaded from a checkpoint"
+        )
+
+
 @require_extra_decorator(extra=T2NExtra.LLM_TRACT, module="transformers")
 # pylint: disable-next=too-many-branches
 def load_model(
@@ -810,13 +826,9 @@ def load_model(
 
     if device_map is not None:
         kwargs["device_map"] = device_map
-    elif offload_dir is not None:
-        raise T2NErrorMisuse(
-            "offload_dir is only used with a device_map that offloads "
-            "weights, such as 't2n_offload_disk'"
-        )
 
     custom_config = CUSTOM_CONFIGS.get(hf_model_slug or "")
+    _check_offload_dir(offload_dir, device_map, custom_config, hf_model_slug)
 
     # Plan native-quant up-cast (fp8/fp4/mxfp4/... to dense float) before load,
     # and inject the load-time dequant flag into kwargs when applicable.
@@ -829,11 +841,6 @@ def load_model(
         transformers,
     )
 
-    if custom_config is not None and offload_dir is not None:
-        raise T2NErrorMisuse(
-            f"offload_dir is not supported for '{hf_model_slug}': built-in "
-            "test configs are not loaded from a checkpoint"
-        )
     if custom_config is not None:
         auto_model_class = resolve_auto_model_class(custom_config.model_type)
         hf_model_causal = auto_model_class.from_config(custom_config, **kwargs)

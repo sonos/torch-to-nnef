@@ -823,6 +823,20 @@ def iter_moe_routers(model: nn.Module) -> T.Iterator[nn.Module]:
 _EXPERT_LAYOUTS = {"canonical", "linear", "tract_moe_ffn"}
 
 
+def _routed_expert_params(module: nn.Module) -> T.Iterator[torch.Tensor]:
+    """Parameters holding the routed experts of a MoE block.
+
+    The adapter's raw expert sources, when it declares them, and the
+    parameters of an ``experts`` submodule, where transformers keeps them.
+    """
+    adapter_cls = _ADAPTER_BY_CLASSNAME.get(type(module).__name__)
+    if adapter_cls is not None:
+        yield from adapter_cls().expert_sources(module)
+    experts = getattr(module, "experts", None)
+    if isinstance(experts, nn.Module):
+        yield from experts.parameters()
+
+
 def mark_moe_experts_for_q40(
     model: nn.Module,
     *,
@@ -842,8 +856,9 @@ def mark_moe_experts_for_q40(
     on (i.e. with a registered weight adapter) is marked; pass
     ``module_class_names`` to restrict marking to explicit class names.
 
-    A block is left unmarked when ``modules_to_skip`` names it or a module
-    containing it. Naming one of its submodules, such as a router or a
+    A block is left unmarked when ``modules_to_skip`` names it, a module
+    containing it, or a module holding its routed expert weights (such as
+    its ``experts``). Naming another submodule, such as a router or a
     shared expert, leaves the routed experts marked.
 
     Returns the number of modules marked; raises if nothing matched
@@ -857,6 +872,9 @@ def mark_moe_experts_for_q40(
         )
     wanted = set(module_class_names) if module_class_names is not None else None
     skipped = {id(sub) for m in modules_to_skip for sub in m.modules()}
+    skipped_params = {
+        id(param) for m in modules_to_skip for param in m.parameters()
+    }
     marked = found = 0
     for module in model.modules():
         cls_name = type(module).__name__
@@ -866,7 +884,10 @@ def mark_moe_experts_for_q40(
         elif cls_name not in _ADAPTER_BY_CLASSNAME:
             continue
         found += 1
-        if id(module) in skipped:
+        if id(module) in skipped or any(
+            id(param) in skipped_params
+            for param in _routed_expert_params(module)
+        ):
             continue
         if quantize_q40:
             module._t2n_quantize_moe_experts_q40 = True
