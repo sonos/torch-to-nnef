@@ -6,7 +6,7 @@
 ### Added
 
 - **Offload directory** (LLM): `--offload-dir` (`offload_dir=` in `load_model`, `dump_llm` and `dump_multimodal`) chooses where a disk-offloading `--device-map`, such as `t2n_offload_disk`, stores the weights, for example a disk with room for them. Each load gets a fresh subdirectory there, by default in the system temporary directory as before. Passing it without a `--device-map` raises instead of being ignored.
-- **MoE expert quantization from the CLI** (LLM): `--quantize-moe-experts q40` and `--moe-expert-layout {linear,canonical}` quantize the routed experts of every `tract_moe_ffn` block to Q4_0 and choose their stored layout, keeping routers and other weights in the `-dt` dtype. `dump_multimodal` now accepts both options too and applies them to the decoder, like `dump_llm` already did.
+- **`min_max_q4_0_experts` compression** (core): a `DEFAULT_COMPRESSION` entry, so `-c min_max_q4_0_experts` from the LLM CLIs, that quantizes only the experts of MoE blocks to Q4_0, as `min_max_q4_0_with_embeddings_and_experts` does, in the linear layout. Routers, linear and embedding weights keep their dtype. A model without MoE experts raises `T2NErrorMisuse`.
 
 ### Changed
 

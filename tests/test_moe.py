@@ -15,7 +15,7 @@ from torch import nn
 
 from torch_to_nnef import export_model_to_nnef
 from torch_to_nnef.compress import DEFAULT_COMPRESSION
-from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.exceptions import T2NErrorMisuse, T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.inference_target.tract import TractCli
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
@@ -625,6 +625,77 @@ def test_q4_0_with_embeddings_and_experts_recipe(inference_target):
         inference_target=export_target,
         callback_post_export=_assert_linear_q40,
     )
+
+
+@skipif_unsupported_qtensor
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_q4_0_experts_recipe_quantizes_experts_only(inference_target):
+    """Only the experts go Q4_0: router, linear and embedding stay float."""
+    _skip_if_unsupported(inference_target)
+    export_target = deepcopy(inference_target)
+    export_target.check_io = False
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = nn.Embedding(16, 32)
+            self.moe = MoEFFN(4, 32, 64, k=2)
+            self.proj = nn.Linear(32, 32)
+
+        def forward(self, ids):
+            return self.proj(self.moe(self.embedding(ids)))
+
+    model = Model().eval()
+    _init_moe_weights(model)
+    float_weights = {
+        name: param.detach().clone()
+        for name, param in model.named_parameters()
+        if not name.startswith(("moe.w", "moe.b"))
+    }
+    model = DEFAULT_COMPRESSION["min_max_q4_0_experts"](model)
+    for name, weight in float_weights.items():
+        param = model.get_parameter(name)
+        assert not isinstance(param, QTensor), name
+        torch.testing.assert_close(param, weight, rtol=0, atol=0)
+
+    def _assert_experts_only_q40(inference_target, path):
+        _assert_graph_contains(
+            inference_target, path, "expert_layout = 'linear'"
+        )
+        _assert_moe_expert_weights_q40(inference_target, path, expected_count=2)
+        with (
+            tempfile.TemporaryDirectory() as td,
+            tarfile.open(path, "r:*") as tf,
+        ):
+            members = [m for m in tf.getmembers() if m.name.endswith(".dat")]
+            for member in members:
+                tf.extract(member, td)
+            q40 = [
+                member.name
+                for member in members
+                if DatBinHeader.from_dat(
+                    Path(td) / member.name
+                ).torch_dtype_or_custom
+                in (
+                    DatBinHeader.TractCustomTypes.Q40,
+                    DatBinHeader.TractCustomTypes.Q40_LEGACY,
+                )
+            ]
+            assert len(q40) == 2, q40
+
+    check_model_io_test(
+        model=model,
+        test_input=(torch.randint(0, 16, (8,)),),
+        input_names=["ids"],
+        output_names=["output"],
+        inference_target=export_target,
+        callback_post_export=_assert_experts_only_q40,
+    )
+
+
+def test_q4_0_experts_recipe_rejects_models_without_experts():
+    with pytest.raises(T2NErrorMisuse, match="no MoE experts"):
+        DEFAULT_COMPRESSION["min_max_q4_0_experts"](nn.Linear(32, 32))
 
 
 @skipif_unsupported_qtensor

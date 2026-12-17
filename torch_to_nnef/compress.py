@@ -199,10 +199,20 @@ def quantize_weights_min_max_Q4_0_with_experts(  # noqa: N802
         *iter_moe_routers(model),
     )
     model = quantize_weights_min_max_Q4_0(model, **kwargs)
-    selected_count = _quantize_selected_experts_q40(
+    _quantize_moe_experts_q40(
         model,
         modules_to_skip=kwargs["modules_to_skip"],
         percentile=kwargs.get("percentile", 1.0),
+    )
+    return model
+
+
+def _quantize_moe_experts_q40(
+    model: nn.Module, *, modules_to_skip=(), percentile=1.0
+) -> int:
+    """Q4_0 for the experts of every MoE block, the number of blocks."""
+    selected_count = _quantize_selected_experts_q40(
+        model, modules_to_skip=modules_to_skip, percentile=percentile
     )
     try:
         marked = mark_moe_experts_for_q40(model, layout="linear")
@@ -213,6 +223,26 @@ def quantize_weights_min_max_Q4_0_with_experts(  # noqa: N802
         selected_count,
         marked,
     )
+    return selected_count + marked
+
+
+def quantize_moe_experts_min_max_Q4_0(  # noqa: N802
+    model: nn.Module, **kwargs
+):
+    """Q4_0 for MoE experts only, every other weight keeps its dtype.
+
+    The experts of large MoE models hold most of their weights, while
+    routers, attention and dense layers are both small and the most
+    sensitive to quantization. Experts are quantized as in
+    ``min_max_q4_0_with_embeddings_and_experts``. A model without MoE
+    experts raises, as nothing would be compressed.
+    """
+    if not _quantize_moe_experts_q40(
+        model, percentile=kwargs.get("percentile", 1.0)
+    ):
+        raise T2NErrorMisuse(
+            "min_max_q4_0_experts found no MoE experts to quantize"
+        )
     return model
 
 
@@ -382,6 +412,7 @@ DEFAULT_COMPRESSION = {
     "min_max_q4_0_with_embeddings_and_experts": (
         quantize_weights_min_max_Q4_0_with_experts
     ),
+    "min_max_q4_0_experts": quantize_moe_experts_min_max_Q4_0,
     "min_max_q4_0_with_embeddings_99": partial(
         partial(quantize_weights_min_max_Q4_0, percentile=0.99),
         to_quantize_module_classes=(nn.Linear, nn.Embedding),

@@ -251,26 +251,6 @@ def parser_cli(  # pylint: disable=too-many-positional-arguments
         )
 
         parser.add_argument(
-            "--quantize-moe-experts",
-            choices=["q40"],
-            default=None,
-            help="quantize the routed experts of every MoE block exported as "
-            "tract_moe_ffn to Q4_0 (min-max), keeping the other weights in "
-            "the -dt dtype. Unlike -c, routers and the other linear layers "
-            "stay unquantized. Combine with --moe-expert-layout linear for "
-            "tract's matmul-friendly expert layout.",
-        )
-
-        parser.add_argument(
-            "--moe-expert-layout",
-            choices=["linear", "canonical"],
-            default=None,
-            help="storage layout of the MoE expert weights in tract_moe_ffn: "
-            "'linear' keeps nn.Linear's [out, in] rows, 'canonical' the "
-            "operator's default [in, out].",
-        )
-
-        parser.add_argument(
             "-tt",
             "--tract-check-io-tolerance",
             default=TractCheckTolerance.APPROXIMATE.value,

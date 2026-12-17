@@ -1235,44 +1235,6 @@ def _reject_multimodal_in_llm_dump(model_type: str) -> None:
     )
 
 
-def _check_quantize_moe_experts(quantize_moe_experts) -> None:
-    if quantize_moe_experts not in (None, "q40"):
-        raise T2NErrorMisuse(
-            "quantize_moe_experts must be 'q40' or None, got "
-            f"{quantize_moe_experts!r}"
-        )
-
-
-def mark_moe_experts_from_options(
-    exporter: "LLMExporter",
-    quantize_moe_experts: T.Optional[str] = None,
-    moe_expert_layout: T.Optional[str] = None,
-) -> int:
-    """Apply the ``quantize_moe_experts`` / ``moe_expert_layout`` options.
-
-    ``quantize_moe_experts`` ("q40" or None) marks every detected MoE
-    block so the ``tract_moe_ffn`` extractor quantizes expert w1/w2/w3
-    to tract q4_0 min-max at extraction; ``moe_expert_layout``
-    ("linear" or "canonical") selects the stored expert weight layout.
-    Other weights keep their dtype. Returns the number of MoE modules
-    marked (0 when both options are None).
-    """
-    _check_quantize_moe_experts(quantize_moe_experts)
-    if not (quantize_moe_experts or moe_expert_layout):
-        return 0
-    marked = exporter.mark_moe_experts_for_q40(
-        quantize_q40=quantize_moe_experts == "q40",
-        layout=moe_expert_layout,
-    )
-    LOGGER.info(
-        "marked %d MoE modules (quantize=%s, layout=%s)",
-        marked,
-        quantize_moe_experts,
-        moe_expert_layout,
-    )
-    return marked
-
-
 def dump_llm(
     model_slug: T.Optional[str] = None,
     local_dir: T.Optional[Path] = None,
@@ -1293,12 +1255,18 @@ def dump_llm(
 ) -> T.Tuple[T.Union[Path, None], LLMExporter]:
     """Util to export LLM model.
 
-    ``quantize_moe_experts`` and ``moe_expert_layout`` are described in
-    :func:`mark_moe_experts_from_options`. ``offload_dir`` is where a
-    disk-offloading ``device_map`` stores the weights, see
-    :func:`~torch_to_nnef_llm.loader.load_model`.
+    ``quantize_moe_experts`` ("q40" or None) marks every detected MoE
+    block so the ``tract_moe_ffn`` extractor quantizes expert w1/w2/w3
+    to tract q4_0 min-max at extraction; ``moe_expert_layout``
+    ("linear" or "canonical") selects the stored expert weight layout.
+    ``offload_dir`` is where a disk-offloading ``device_map`` stores the
+    weights, see :func:`~torch_to_nnef_llm.loader.load_model`.
     """
-    _check_quantize_moe_experts(quantize_moe_experts)
+    if quantize_moe_experts not in (None, "q40"):
+        raise T2NErrorMisuse(
+            "quantize_moe_experts must be 'q40' or None, got "
+            f"{quantize_moe_experts!r}"
+        )
     attn_implementation = _resolve_attn_implementation(
         attn_implementation,
         kwargs.get("reify_sdpa_operator"),
@@ -1319,9 +1287,17 @@ def dump_llm(
         offload_dir=offload_dir,
     )
     _reject_multimodal_in_llm_dump(exporter.model_infos.conf.model_type)
-    mark_moe_experts_from_options(
-        exporter, quantize_moe_experts, moe_expert_layout
-    )
+    if quantize_moe_experts or moe_expert_layout:
+        marked = exporter.mark_moe_experts_for_q40(
+            quantize_q40=quantize_moe_experts == "q40",
+            layout=moe_expert_layout,
+        )
+        LOGGER.info(
+            "marked %d MoE modules (quantize=%s, layout=%s)",
+            marked,
+            quantize_moe_experts,
+            moe_expert_layout,
+        )
     dump_kwargs = _normalize_dump_kwargs(kwargs)
     exporter.dump(**dump_kwargs)
     export_path = dump_kwargs.get("export_dirpath")
