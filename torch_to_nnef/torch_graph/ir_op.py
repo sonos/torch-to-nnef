@@ -40,6 +40,7 @@ from torch_to_nnef.torch_graph.ir_helpers import (
     _expand_containers_if_exists,
     _expand_node_containers_if_exists,
     _extract_op_infos,
+    _find_data_node,
     _reconstruct_view_dims,
     _rerouted_parsing,
     dynamic_tensor_list_parse,
@@ -710,6 +711,7 @@ class TorchOp:
     scope: str
     op_ref: T.Optional[T.Callable]  # multiple ins and outs possible
     call_name: T.Optional[str]
+    skip_shape_replay: bool = False
 
     def __hash__(self):
         # cache for speed-up
@@ -757,9 +759,20 @@ class TorchOp:
         data_nodes: ReactiveNamedItemDict,
         traced_module,
     ) -> "TorchOp":
-        op_ref = None
-        _rerouted_parsing(node, data_nodes, module)
+        if node.kind() == "prim::PythonOp":
+            # pylint: disable-next=import-outside-toplevel
+            from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 
+            block = MoEFFNExtractor.inline_trace_module(node)
+            extractor = MoEFFNExtractor.get_by_module(block)
+            return extractor.make_op(
+                block,
+                [_find_data_node(data_nodes, node.input().debugName())],
+                cls._parse_outputs(node, data_nodes),
+                scope,
+            )
+
+        _rerouted_parsing(node, data_nodes, module)
         if node.kind() in [ATEN_INT]:  # , NUMTOTENSOR_KIND
             raise T2NErrorNotImplemented(f"node: {node} should create an ops")
         (
@@ -971,6 +984,15 @@ class TorchOp:
     # pylint: disable-next=too-many-branches
     def realise_output_type_and_size(self, approx: bool = True) -> bool:
         """Trace output and try to find type shape and constant realisation."""
+        # Unresolved outputs (missing types, or integer values that
+        # downstream indexing needs) still fall back to the replay.
+        if self.skip_shape_replay and all(
+            output.tracable
+            for output in _expand_node_containers_if_exists(
+                self.outputs, filter_container=True
+            )
+        ):
+            return True
         if self.kind == CALL_KIND:
             return False
         # nn.LSTMCell carries an `(input, hx)` Python signature where `hx` is

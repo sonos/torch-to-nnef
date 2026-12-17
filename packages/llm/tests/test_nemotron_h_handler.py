@@ -137,13 +137,28 @@ def test_nemotron_h_streaming_matches_hf(tiny_model):
 
 
 @pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
-def test_nemotron_h_dynamic_nnef(tiny_model, tmp_path, inference_target):
+@pytest.mark.parametrize("offload", [False, True])
+def test_nemotron_h_dynamic_nnef(
+    tiny_model, tmp_path, inference_target, offload
+):
     required = max(
         MAMBA2_MIN_TRACT_VERSION, MOE_FFN_NEMOTRON_H_MIN_TRACT_VERSION
     )
     if inference_target.version < required:
         pytest.skip(f"NemotronH requires tract >= {required}")
     cli = inference_target.tract_cli
+    if offload:
+        from torch_to_nnef.tensor.offload import OffloadedTensor
+
+        mixer = tiny_model.model.layers[1].mixer
+        for prefix, module in mixer.named_modules():
+            for name, param in list(module.named_parameters(recurse=False)):
+                disk = OffloadedTensor.from_original_tensor(
+                    param.detach(), f"{prefix}.{name}", offload_dir=tmp_path
+                )
+                setattr(
+                    module, name, torch.nn.Parameter(disk, requires_grad=False)
+                )
     NemotronHArchitectureHandler().prepare_model_for_export(tiny_model)
     spec = _spec(tiny_model, past=2)
     wrapper = BaseCausal(
@@ -188,3 +203,72 @@ def test_nemotron_h_dynamic_nnef(tiny_model, tmp_path, inference_target):
                 out_path,
                 check_tolerance=target.check_io_tolerance,
             )
+
+
+@torch.no_grad()
+def test_eager_experts_read_stacked_weights_once_per_block(
+    tiny_model, tmp_path, monkeypatch
+):
+    from collections import Counter
+
+    from torch_to_nnef.tensor.offload import OffloadedTensor
+    from torch_to_nnef.tensor.residency import active_tensor_residency
+    from torch_to_nnef_llm.models.handlers.nemotron_h import _moe_forward
+
+    mixer = tiny_model.model.layers[1].mixer
+    tiny_model.config._experts_implementation = "eager"
+    x = torch.randn(1, 5, 32)
+    expected = mixer(x)
+    names = ("up_proj", "down_proj")
+    for name in names:
+        weight = getattr(mixer.experts, name)
+        disk = OffloadedTensor.from_original_tensor(
+            weight.detach(), name, offload_dir=tmp_path
+        )
+        setattr(
+            mixer.experts, name, torch.nn.Parameter(disk, requires_grad=False)
+        )
+
+    reads = Counter()
+    load = OffloadedTensor._reload_unmanaged
+
+    def counted(self, device=None):
+        reads[self._name] += 1
+        return load(self, device=device)
+
+    monkeypatch.setattr(OffloadedTensor, "_reload_unmanaged", counted)
+    for count in (1, 2):
+        torch.testing.assert_close(_moe_forward(mixer, x), expected)
+        assert reads == {name: count for name in names}
+        assert active_tensor_residency() is None
+
+
+@torch.no_grad()
+def test_standalone_jit_moe_forward_matches_eager(tiny_model, tmp_path):
+    from torch_to_nnef.tensor.offload import OffloadedTensor
+    from torch_to_nnef.tensor.opaque import (
+        materialized_opaque_trace,
+        set_opaque_tensor_in_params_as_ref,
+    )
+    from torch_to_nnef_llm.models.handlers.nemotron_h import _moe_forward
+
+    class Block(torch.nn.Module):
+        def __init__(self, mixer):
+            super().__init__()
+            self.mixer = mixer
+
+        def forward(self, x):
+            return _moe_forward(self.mixer, x)
+
+    block = Block(tiny_model.model.layers[1].mixer)
+    x = torch.randn(1, 5, 32)
+    expected = block(x)
+    gate = block.mixer.gate
+    disk = OffloadedTensor.from_original_tensor(
+        gate.weight.detach(), "gate.weight", offload_dir=tmp_path
+    )
+    gate.weight = torch.nn.Parameter(disk, requires_grad=False)
+    set_opaque_tensor_in_params_as_ref(block)
+    with materialized_opaque_trace():
+        traced = torch.jit.trace(block, (x,), check_trace=False)
+    torch.testing.assert_close(traced(x), expected)

@@ -1,5 +1,6 @@
 """Tests for MoE FFN export to tract_moe_ffn operator."""
 
+import functools
 import re
 import tarfile
 import tempfile
@@ -22,6 +23,7 @@ from torch_to_nnef.op.custom_extractors import MoEFFN
 from torch_to_nnef.op.custom_extractors.moe import (
     MOE_FFN_MIN_TRACT_VERSION,
     MOE_FFN_NEMOTRON_H_MIN_TRACT_VERSION,
+    MoEFFNExtractor,
     _convert_moe_to_nnef,
     _get_adapter,
     _GraniteMoEAdapter,
@@ -943,14 +945,31 @@ def test_nemotron_h_adapter_matches_block():
     torch.testing.assert_close(routed + shared_out, expected)
 
 
-def test_nemotron_h_moe_emission(export_only_target, tmp_path):
+def test_nemotron_h_moe_emission(export_only_target, tmp_path, monkeypatch):
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    # check_trace would add eager runs of the block.
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    block = _nemotron_h_block()
+    forward = type(block).forward
+
+    calls = []
+
+    # Keep the declared single-tensor interface the capture relies on.
+    def trace_only(self, x) -> torch.Tensor:
+        calls.append(torch.jit.is_tracing())
+        return forward(self, x)
+
+    monkeypatch.setattr(type(block), "forward", trace_only)
     path = tmp_path / "nemotron_h.nnef.tgz"
     export_model_to_nnef(
-        _BlockWrapper(_nemotron_h_block()),
+        _BlockWrapper(block),
         (torch.randn(1, 5, 32),),
         path,
         export_only_target(MOE_FFN_NEMOTRON_H_MIN_TRACT_VERSION),
     )
+    # Only the reference forward runs the real block.
+    assert calls == [False]
     graph = _graph_text(path)
     moe = re.search(r"tract_moe_ffn\(.*\);", graph)
     assert moe, graph
@@ -980,6 +999,425 @@ def test_moe_ffn_nemotron_h(inference_target):
     check_model_io_test(
         model=_BlockWrapper(_nemotron_h_block()),
         test_input=(torch.randn(1, 5, 32),),
+        input_names=["tokens"],
+        output_names=["output"],
+        inference_target=inference_target,
+    )
+
+
+def _traced_boundary(fn, *args):
+    graph = torch.jit.trace(fn, args, check_trace=False).graph
+    return SimpleNamespace(tracer=SimpleNamespace(torch_graph=graph))
+
+
+def test_moe_outputs_bind_routed_hidden_first():
+
+    x = torch.randn(1, 5, 16)
+    # The routed output is found by type, not by boundary position.
+    graph = _traced_boundary(lambda h: (h[0, :, :4] * 2, h + 1), x)
+    boundary, python = MoEFFNExtractor()._infer_outputs(graph, None, (x,))
+    assert [out.shape for out in boundary] == [[5, 4], [1, 5, 16]]
+    assert python == [boundary[1], boundary[0]]
+
+
+# Two outputs share the hidden type, one needs trace values, or the only
+# output kept by JIT is not the routed one.
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        lambda h: (h * 2, h + 1),
+        lambda h: (h + 1, h.argmax(-1)),
+        lambda h: h[:, :4] * 2,
+    ],
+    ids=["ambiguous", "integer", "router_only"],
+)
+def test_moe_outputs_fall_back_to_eager(monkeypatch, outputs):
+    from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+
+    sentinel = object()
+    monkeypatch.setattr(
+        ModuleInfoExtractor, "_infer_outputs", lambda *_: sentinel
+    )
+    x = torch.randn(5, 16)
+    graph = _traced_boundary(outputs, x)
+    assert MoEFFNExtractor()._infer_outputs(graph, None, (x,)) is sentinel
+
+
+def test_skipped_shape_replay_still_realises_untyped_outputs():
+    from torch_to_nnef.torch_graph import TensorVariable
+    from torch_to_nnef.torch_graph.ir_op import TorchOp
+
+    class Routed(nn.Module):
+        def forward(self, x):
+            return x + 1, x.argmax(-1)
+
+    x = torch.randn(5, 16)
+    hidden = TensorVariable(
+        name="hidden", shape=[5, 16], dtype=x.dtype, data=None
+    )
+    index = TensorVariable(
+        name="index", shape=[5], dtype=torch.int64, data=None
+    )
+    op = TorchOp(
+        kind="wired_custom::Routed",
+        inputs=[TensorVariable(name="x", shape=[5, 16], dtype=x.dtype, data=x)],
+        outputs=[hidden, index],
+        op_ref=Routed(),
+        call_name="Routed",
+        skip_shape_replay=True,
+        module_path="",
+        scope="",
+    )
+    # Integer indices need trace values, so the replay still runs.
+    assert not index.tracable
+    assert op.realise_output_type_and_size()
+    assert index.tracable
+
+
+def test_moe_substitution_only_during_nnef_trace(monkeypatch):
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    x = torch.randn(5, 8)
+    expected = model(x)
+    traced = torch.jit.trace(model, (x,), check_trace=False)
+    torch.testing.assert_close(traced(x), expected)
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", True)
+    with MoEFFNExtractor.capture_for_nnef(model):
+        traced = torch.jit.trace(model, (x,), check_trace=False)
+    torch.testing.assert_close(traced(x), expected)
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    with MoEFFNExtractor.capture_for_nnef(model):
+        torch.testing.assert_close(model(x), expected)
+        traced = torch.jit.trace(model, (x,), check_trace=False)
+    assert "prim::PythonOp" in [n.kind() for n in traced.moe.graph.nodes()]
+    assert "forward" not in vars(model.moe)
+
+
+class _SharedCalls(MoEFFNWrapper):
+    def forward(self, x):
+        # The second call is inlined by JIT, even on a registered child.
+        return self.moe(x) + self.moe.forward(x=x)
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_moe_inline_and_normal_call_match_module(inference_target, monkeypatch):
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    _skip_if_unsupported(inference_target)
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    check_model_io_test(
+        model=_SharedCalls(4, 8, 16).eval(),
+        test_input=(torch.randn(5, 8),),
+        input_names=["tokens"],
+        output_names=["output"],
+        inference_target=inference_target,
+    )
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_moe_transposed_input_allows_flat_view(inference_target):
+    _skip_if_unsupported(inference_target)
+
+    class Model(MoEFFNWrapper):
+        def forward(self, x):
+            return self.moe(x.t()).view(-1)
+
+    check_model_io_test(
+        model=Model(4, 8, 16).eval(),
+        test_input=(torch.randn(8, 5),),
+        inference_target=inference_target,
+    )
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+@pytest.mark.parametrize("inline", [False, True])
+def test_moe_instance_override(inference_target, inline):
+    _skip_if_unsupported(inference_target)
+
+    class Model(MoEFFNWrapper):
+        def forward(self, x):
+            return self.moe.forward(x) if inline else self.moe(x)
+
+    def custom_forward(x) -> torch.Tensor:
+        return x + 2.0
+
+    model = Model(4, 8, 16).eval()
+    model.moe.forward = custom_forward
+    check_model_io_test(
+        model=model,
+        test_input=(torch.randn(5, 8),),
+        inference_target=inference_target,
+    )
+    assert model.moe.forward is custom_forward
+
+
+class _CountingHook:
+    """Accelerate-style hook: pass-through, counting the calls it wraps."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def pre_forward(self, module, *args, **kwargs):
+        self.calls += 1
+        return args, kwargs
+
+    def post_forward(self, module, output):
+        return output
+
+
+def _add_accelerate_style_hook(module, hook):
+    """Mirror accelerate's `add_hook_to_module` instance wiring."""
+    old_forward = module.forward
+    module._old_forward = old_forward
+    module._hf_hook = hook
+
+    def new_forward(module, *args, **kwargs):
+        args, kwargs = module._hf_hook.pre_forward(module, *args, **kwargs)
+        output = module._old_forward(*args, **kwargs)
+        return module._hf_hook.post_forward(module, output)
+
+    module.forward = functools.update_wrapper(
+        partial(new_forward, module), old_forward
+    )
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_moe_behind_accelerate_hook_is_extracted(
+    export_only_target, tmp_path, inline
+):
+    class Model(MoEFFNWrapper):
+        def forward(self, x):
+            return self.moe.forward(x) if inline else self.moe(x)
+
+    model = Model(4, 8, 16).eval()
+    hook = _CountingHook()
+    _add_accelerate_style_hook(model.moe, hook)
+    hooked_forward = model.moe.forward
+    old_forward = model.moe._old_forward
+    path = tmp_path / "hooked.nnef.tgz"
+    export_model_to_nnef(
+        model, (torch.randn(5, 8),), path, export_only_target()
+    )
+    # The hook keeps the class math: extract it, still through the hook.
+    assert _graph_text(path).count("tract_moe_ffn(") == 1
+    assert hook.calls > 0
+    assert model.moe.forward is hooked_forward
+    assert model.moe._old_forward is old_forward
+
+
+def test_moe_after_hook_removal_is_extracted(export_only_target, tmp_path):
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    _add_accelerate_style_hook(model.moe, _CountingHook())
+    # Mirror accelerate's `remove_hook_from_module`: the bound class
+    # forward stays on the instance.
+    model.moe.forward = model.moe._old_forward
+    del model.moe._hf_hook
+    del model.moe._old_forward
+    path = tmp_path / "unhooked.nnef.tgz"
+    export_model_to_nnef(
+        model, (torch.randn(5, 8),), path, export_only_target()
+    )
+    assert _graph_text(path).count("tract_moe_ffn(") == 1
+    assert "forward" in vars(model.moe)
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_moe_behind_accelerate_hook_matches_eager(inference_target):
+    _skip_if_unsupported(inference_target)
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    _add_accelerate_style_hook(model.moe, _CountingHook())
+    check_model_io_test(
+        model=model,
+        test_input=(torch.randn(5, 8),),
+        inference_target=inference_target,
+    )
+
+
+def test_unrelated_python_op_is_rejected(export_only_target, tmp_path):
+    # Matching the JIT name alone would misidentify this unrelated op.
+    class _MoETrace(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x + 1
+
+    class Model(nn.Module):
+        def forward(self, x):
+            return _MoETrace.apply(x)
+
+    with pytest.raises(T2NErrorNotImplemented, match="Unsupported PythonOp"):
+        export_model_to_nnef(
+            Model().eval(),
+            (torch.randn(5, 8),),
+            tmp_path / "unknown.nnef.tgz",
+            export_only_target(),
+        )
+
+
+class _DeadCall(nn.Module):
+    def __init__(self, inner):
+        super().__init__()
+        self.inner = inner
+        self.proj = nn.Linear(8, 8)
+
+    def forward(self, x):
+        _ = self.inner(x)
+        return self.proj(x)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_dead_moe_call_is_dropped(export_only_target, tmp_path, nested):
+    inner = MoEFFNWrapper(4, 8, 16)
+    model = _DeadCall(_DeadCall(inner) if nested else inner).eval()
+    path = tmp_path / "dead.nnef.tgz"
+    export_model_to_nnef(
+        model, (torch.randn(5, 8),), path, export_only_target()
+    )
+    assert "tract_moe_ffn(" not in _graph_text(path)
+
+
+def test_live_call_of_module_under_dead_parent_is_extracted(
+    export_only_target, tmp_path
+):
+    class Root(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dead = MoEFFNWrapper(4, 8, 16)
+            self._alias = [self.dead.moe]
+
+        def forward(self, x):
+            _ = self.dead(x)
+            return self._alias[0](x)
+
+    path = tmp_path / "alias.nnef.tgz"
+    export_model_to_nnef(
+        Root().eval(), (torch.randn(5, 8),), path, export_only_target()
+    )
+    assert _graph_text(path).count("tract_moe_ffn(") == 1
+
+
+def test_moe_capture_restores_forward_on_failure(monkeypatch):
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    model = MoEFFNWrapper(4, 8, 16)
+    original = model.moe.forward
+    capture = MoEFFNExtractor.capture_for_nnef(model)
+    with pytest.raises(RuntimeError, match="trace failed"), capture:
+        assert "forward" in vars(model.moe)
+        raise RuntimeError("trace failed")
+    assert "forward" not in vars(model.moe)
+    assert model.moe.forward == original
+
+
+def test_other_thread_keeps_real_moe_forward(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    x = torch.randn(5, 8)
+    expected = model(x)
+    with ThreadPoolExecutor(1) as pool, MoEFFNExtractor.capture_for_nnef(model):
+        traced = pool.submit(
+            torch.jit.trace, model, (x,), check_trace=False
+        ).result()
+    torch.testing.assert_close(traced(x), expected)
+
+
+def test_concurrent_moe_captures_restore_forward(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    first_in, second_in, first_out = (threading.Event() for _ in range(3))
+
+    # Without the lock the second capture patches over the first, the first
+    # unwinds first, and the second then restores the first's wrapper. With
+    # it, the second capture only starts once the first has unwound, so the
+    # bounded waits just time out instead of deadlocking.
+    def first():
+        with MoEFFNExtractor.capture_for_nnef(model):
+            first_in.set()
+            second_in.wait(timeout=0.5)
+        first_out.set()
+
+    def second():
+        first_in.wait(timeout=10)
+        with MoEFFNExtractor.capture_for_nnef(model):
+            second_in.set()
+            first_out.wait(timeout=0.5)
+
+    with ThreadPoolExecutor(2) as pool:
+        for future in [pool.submit(first), pool.submit(second)]:
+            future.result()
+    assert "forward" not in vars(model.moe)
+    x = torch.randn(5, 8)
+    with MoEFFNExtractor.capture_for_nnef(model):
+        traced = torch.jit.trace(model, (x,), check_trace=False)
+    assert "prim::PythonOp" in [n.kind() for n in traced.moe.graph.nodes()]
+
+
+def test_moe_capture_skips_blocks_declaring_non_tensor(monkeypatch):
+    import typing as T
+
+    from torch_to_nnef.torch_graph import ir_module_tracer
+
+    monkeypatch.setattr(ir_module_tracer, "CHECK_TRACE", False)
+    forward = MoEFFN.forward
+
+    def untyped_forward(self, x):
+        return forward(self, x)
+
+    def tuple_forward(self, x) -> T.Tuple[torch.Tensor, torch.Tensor]:
+        return forward(self, x)
+
+    model = MoEFFNWrapper(4, 8, 16).eval()
+    with MoEFFNExtractor.capture_for_nnef(model):
+        assert "forward" in vars(model.moe)
+    # An unannotated forward is trusted, as `_HIDDEN_ONLY` is verified.
+    monkeypatch.setattr(MoEFFN, "forward", untyped_forward)
+    with MoEFFNExtractor.capture_for_nnef(model):
+        assert "forward" in vars(model.moe)
+    # A release returning (hidden, router_logits) keeps its real trace.
+    monkeypatch.setattr(MoEFFN, "forward", tuple_forward)
+    with MoEFFNExtractor.capture_for_nnef(model):
+        assert "forward" not in vars(model.moe)
+
+
+class _InlineMoE(nn.Module):
+    def __init__(self, moe):
+        super().__init__()
+        self.moe = moe
+
+    def forward(self, x):
+        return self.moe.forward(x) * 2
+
+
+class _SharedMoE(nn.Module):
+    """One MoE under two parents, called inline there and directly here."""
+
+    def __init__(self):
+        super().__init__()
+        moe = MoEFFN(num_experts=4, d_model=8, d_hidden=16)
+        self.a = _InlineMoE(moe)
+        self.b = _InlineMoE(moe)
+        self.c = moe
+
+    def forward(self, x):
+        return self.a(x) + self.b(x + 1) + self.c(x - 1)
+
+
+@pytest.mark.parametrize("inference_target", TRACT_INFERENCES_TO_TESTS_APPROX)
+def test_moe_shared_by_parents_and_called_inline(inference_target):
+    _skip_if_unsupported(inference_target)
+    check_model_io_test(
+        model=_SharedMoE().eval(),
+        test_input=(torch.randn(5, 8),),
         input_names=["tokens"],
         output_names=["output"],
         inference_target=inference_target,

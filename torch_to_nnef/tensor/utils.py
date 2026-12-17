@@ -72,6 +72,19 @@ def get_named_parameters(
     return mod.named_parameters(remove_duplicate=remove_duplicate)
 
 
+def get_named_modules(
+    mod: nn.Module, remove_duplicate: bool = True
+) -> T.Iterator[T.Tuple[str, nn.Module]]:
+    """Modules matching `get_named_parameters` names for each path.
+
+    Before torch 2.0 the legacy members helper dedups regardless of
+    `remove_duplicate`, so modules must dedup too for names to agree.
+    """
+    if torch_version() < "2.0.0":
+        return mod.named_modules()
+    return mod.named_modules(remove_duplicate=remove_duplicate)
+
+
 def get_named_buffers(
     mod: nn.Module, remove_duplicate: bool = True
 ) -> T.Iterator[

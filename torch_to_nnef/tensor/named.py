@@ -142,8 +142,14 @@ class NamedTensor(torch.Tensor):
                 # Fail before FakeTensor's real-to-fake view conversion enters
                 # JIT bookkeeping. Its internal assertion can corrupt later
                 # traces in the same process; catching it afterward is too late.
+                names = [
+                    getattr(value, "nnef_name", "<unnamed>")
+                    for value in (*args, *kwargs.values())
+                    if isinstance(value, cls)
+                ]
                 raise T2NErrorOpaqueTraceBoundary(
-                    "fake activation reached a real named operand"
+                    f"fake activation reached real named operands {names} "
+                    f"in {getattr(func, '__name__', type(func).__name__)}"
                 )
 
             def _prepare(value):

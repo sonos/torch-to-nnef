@@ -9,6 +9,7 @@ input embeddings, and a direct ``language_model`` call (the top-level model
 cannot be fed pre-spliced embeddings). Audio/video/MoE branches are separate.
 """
 
+import inspect
 import tempfile
 from pathlib import Path
 
@@ -44,7 +45,50 @@ SLUG = "google/gemma-4-e2b-it"
 VOCAB = 300
 
 
-def _dummy_config() -> Gemma4Config:
+def _vision_kwargs(model, image, frames, positions):
+    """HF reference kwargs for one `image` and one video of `frames`.
+
+    `image` is [1, patches, dim] and `frames` is [F, patches, dim], both on
+    the `positions` [1, patches, 2] grid. Newer transformers concatenate the
+    frames of all videos on one axis and split them back with
+    `num_frames_per_video`. transformers 5.20 requires it but its
+    `Gemma4Model.forward` does not pass it on, and refuses pixel inputs
+    next to precomputed ones, so run HF's own image and video features here
+    and hand both over as `mm_encoder_outputs`. Older releases take the
+    pixels, with a leading video axis.
+    """
+    frame_positions = positions.expand(len(frames), -1, -1)
+    params = inspect.signature(type(model).forward).parameters
+    if "num_frames_per_video" not in params:
+        return dict(
+            pixel_values=image,
+            image_position_ids=positions,
+            pixel_values_videos=frames.unsqueeze(0),
+            video_position_ids=frame_positions.unsqueeze(0),
+        )
+    vision = model.model
+    return dict(
+        mm_encoder_outputs={
+            "image": vision.get_image_features(
+                image, positions, return_dict=True
+            ),
+            "video": vision.get_video_features(
+                frames,
+                frame_positions,
+                num_frames_per_video=torch.tensor([len(frames)]),
+                return_dict=True,
+            ),
+        }
+    )
+
+
+def _dummy_config(**text_overrides) -> Gemma4Config:
+    """Build a tiny Gemma4 config.
+
+    Text overrides must be passed at construction: newer transformers
+    resolve per-layer-type fields such as `global_head_dim` into
+    `per_layer_config` there, so later assignments are ignored.
+    """
     return Gemma4Config(
         image_token_id=4,
         video_token_id=5,
@@ -53,19 +97,22 @@ def _dummy_config() -> Gemma4Config:
         eoi_token_id=8,
         boa_token_id=9,
         eoa_token_index=10,
-        text_config=dict(
-            vocab_size=VOCAB,
-            hidden_size=64,
-            intermediate_size=128,
-            num_hidden_layers=2,
-            num_attention_heads=2,
-            num_key_value_heads=1,
-            head_dim=32,
-            global_head_dim=32,
-            sliding_window=64,
-            vocab_size_per_layer_input=VOCAB,
-            hidden_size_per_layer_input=32,
-        ),
+        text_config={
+            **dict(
+                vocab_size=VOCAB,
+                hidden_size=64,
+                intermediate_size=128,
+                num_hidden_layers=2,
+                num_attention_heads=2,
+                num_key_value_heads=1,
+                head_dim=32,
+                global_head_dim=32,
+                sliding_window=64,
+                vocab_size_per_layer_input=VOCAB,
+                hidden_size_per_layer_input=32,
+            ),
+            **text_overrides,
+        },
         vision_config=dict(
             hidden_size=32,
             intermediate_size=64,
@@ -156,10 +203,7 @@ def _assert_chain_matches_reference(exporter):
         ]
         ref_logits = model(
             input_ids=input_ids,
-            pixel_values=pixel_values,
-            image_position_ids=pos_ids,
-            pixel_values_videos=pixel_values_videos.unsqueeze(0),
-            video_position_ids=pos_ids.unsqueeze(0),
+            **_vision_kwargs(model, pixel_values, pixel_values_videos, pos_ids),
             input_features=input_features,
             input_features_mask=feature_mask,
         ).logits

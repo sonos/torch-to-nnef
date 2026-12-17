@@ -228,7 +228,7 @@ def test_unrelated_trace_failure_is_not_retried(monkeypatch):
 @pytest.mark.skipif(
     not NEW_OPAQUE_TRACING_STRATEGY, reason="requires default opaque tracing"
 )
-def test_retry_after_inplace_input_transpose():
+def test_retry_after_inplace_input_transpose(caplog):
     from torch_to_nnef.tensor.named import apply_name_to_tensor_in_module
     from torch_to_nnef.tensor.opaque import set_opaque_tensor_in_params_as_ref
     from torch_to_nnef.torch_graph.opaque_trace import trace_with_opaque_retry
@@ -249,6 +249,8 @@ def test_retry_after_inplace_input_transpose():
             model, (x.clone(),), check_trace=False, strict=False
         )
         torch.testing.assert_close(traced(x.clone()), expected)
+    assert "conv.weight" in caplog.text
+    assert "conv1d" in caplog.text
 
 
 @pytest.mark.parametrize(

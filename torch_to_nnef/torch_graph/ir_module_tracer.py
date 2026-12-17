@@ -20,6 +20,9 @@ from torch_to_nnef.torch_graph.jit_mutation import (
 from torch_to_nnef.torch_graph.opaque_trace import trace_with_opaque_retry
 from torch_to_nnef.utils import cache, torch_version
 
+# jit check_trace became flaky on ViT models from torch 1.12.
+CHECK_TRACE = "1.8.0" <= torch_version() < "1.12.0"
+
 
 def _is_io_quantized_module(module):
     """Return ``True`` if *module* is a quantized module used in I/O.
@@ -127,8 +130,7 @@ class TorchModuleTracer:
                 self._traced_module = trace_with_opaque_retry(
                     self.mod,
                     self.args,
-                    check_trace=("1.8.0" <= torch_version() < "1.12.0"),
-                    # since 1.12 get flaky on ViT model trace
+                    check_trace=CHECK_TRACE,
                     strict=False,
                 )
             except RuntimeError as exp:

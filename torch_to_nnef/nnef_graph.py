@@ -23,6 +23,7 @@ from torch_to_nnef.op.custom_extractors import (
     CUSTOMOP_KIND,
     ModuleInfoExtractor,
 )
+from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 from torch_to_nnef.op.extras import t2n_extra_to_nnef_tensor_and_ops
 from torch_to_nnef.op.helper import (
     add_nnef_operation,
@@ -71,11 +72,13 @@ class TorchToNGraphExtractor:
         self.model = model
         LOGGER.info("start to translate PyTorch to internal IR")
         if ir_graph is None:
+            tracer = TorchModuleTracer(model, args=args)
+            # Finish tracing (including opaque retries) before extraction
+            # so any eager shape fallback sees the original modules.
+            with MoEFFNExtractor.capture_for_nnef(model):
+                _ = tracer.traced_module
             self._torch_ir_graph = module_tracer_into_ir_graph(
-                TorchModuleTracer(
-                    model,
-                    args=args,
-                ),
+                tracer,
                 forced_inputs_names=forced_inputs_names,
                 forced_outputs_names=forced_outputs_names,
                 nnef_variable_naming_scheme=nnef_variable_naming_scheme,

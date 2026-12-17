@@ -30,9 +30,13 @@ added on top of the routed output, not baked into the op.
 
 import gc
 import importlib
+import inspect
 import logging
 import os
+import threading
 import typing as T
+from contextlib import ExitStack, contextmanager
+from unittest.mock import patch
 
 import nnef
 import numpy as np
@@ -43,6 +47,7 @@ from torch import nn
 from torch_to_nnef import torch_graph as tg
 from torch_to_nnef.dtypes import TORCH_DTYPE_TO_TRACT_STR
 from torch_to_nnef.exceptions import (
+    T2NErrorNotFoundModuleExtractor,
     T2NErrorNotImplemented,
     T2NErrorStrictNNEFSpec,
 )
@@ -550,7 +555,7 @@ class Gemma4RoutedExperts(nn.Module):
         self.experts = experts
         self.expert_norm = expert_norm
 
-    def forward(self, normalized):
+    def forward(self, normalized) -> torch.Tensor:
         scores = self.router.proj(
             normalized * self.router.scale * self.router.scalar_root_size
         )
@@ -1392,10 +1397,247 @@ def _convert_moe_to_nnef(g, node, name_to_tensor, inference_target):
 # ---------------------------------------------------------------------------
 
 
+class _MoETrace(torch.autograd.Function):
+    """Keep a recognizable prim::PythonOp even for inline module.forward().
+
+    JIT records the original module as a non-tensor argument. The clone
+    must never be lowered on its own. Normal module calls go through the
+    registered extractor, inline calls use the same module and emitter.
+    """
+
+    @staticmethod
+    def forward(ctx, hidden, module):
+        # MoEFFN writes into a fresh contiguous buffer. Preserving a
+        # transposed input's strides would break downstream view calls.
+        if isinstance(module, MoEFFN):
+            return hidden.clone(memory_format=torch.contiguous_format)
+        return hidden.clone()
+
+
+_MOE_TRACE_LOCK = threading.RLock()
+
+
+def _returns_hidden_only(module_cls) -> bool:
+    """Whether *module_cls* does not declare a non-tensor forward result.
+
+    The trace substitute returns one tensor. A release that turns the
+    block into `(hidden, router_logits)` and says so in its annotation
+    would make callers unpack that tensor along dim 0, so such a block
+    keeps its real trace instead. An unannotated forward is trusted, as
+    `_HIDDEN_ONLY` lists only blocks verified to return one tensor.
+    """
+    annotation = inspect.signature(module_cls.forward).return_annotation
+    if annotation in (
+        inspect.Signature.empty,
+        torch.Tensor,
+        "torch.Tensor",
+        "Tensor",
+    ):
+        return True
+    LOGGER.debug(
+        "%s.forward is annotated %r, not a single tensor: tracing its real "
+        "forward",
+        module_cls.__name__,
+        annotation,
+    )
+    return False
+
+
+def _computation_attr(module) -> T.Optional[str]:
+    """Attribute holding *module*'s own computation, None when overridden.
+
+    An instance `forward` normally replaces the class math, and its real
+    graph must be traced. Two exceptions keep the class math: the class
+    forward itself bound on the instance, and accelerate hooks, which set
+    an instance `forward` that runs `pre_forward`, the original bound
+    `_old_forward`, then `post_forward`, so the math lives in
+    `_old_forward`.
+    """
+    own = vars(module)
+    if "forward" not in own or _is_class_forward(own["forward"], module):
+        # A bound class forward left on the instance, for example by
+        # accelerate's `remove_hook_from_module`, keeps the class math.
+        return "forward"
+    if "_hf_hook" in own and _is_class_forward(own.get("_old_forward"), module):
+        return "_old_forward"
+    return None
+
+
+def _is_class_forward(method, module) -> bool:
+    return (
+        getattr(method, "__self__", None) is module
+        and getattr(method, "__func__", None) is type(module).forward
+    )
+
+
+def _trace_forward(module, attr):
+    original = getattr(module, attr)
+    owner = threading.current_thread()
+
+    def forward(*args, **kwargs):
+        if threading.current_thread() is owner and torch.jit.is_tracing():
+            if len(args) == 1 and not kwargs:
+                return _MoETrace.apply(args[0], module)
+            if not args and len(kwargs) == 1:
+                return _MoETrace.apply(next(iter(kwargs.values())), module)
+        return original(*args, **kwargs)
+
+    return forward
+
+
 class MoEFFNExtractor(ModuleInfoExtractor):
     """Extractor for the reference MoEFFN wrapper."""
 
-    MODULE_CLASS = MoEFFN
+    MODULE_CLASS: T.Type[nn.Module] = MoEFFN
+    SKIP_SHAPE_REPLAY = True
+    # Only verified single-output blocks. Other families can return a
+    # tuple (sometimes depending on the transformers version) and keep
+    # their real trace so JIT sees the caller's actual Python interface.
+    # A block annotated with a non-tensor result is skipped too, see
+    # `_returns_hidden_only`.
+    _HIDDEN_ONLY = {
+        "MoEFFN",
+        "Gemma4RoutedExperts",
+        "NemotronHMoE",
+        "Mistral4MoE",
+    }
+
+    @classmethod
+    @contextmanager
+    def capture_for_nnef(cls, root):
+        """Substitute eligible MoEs for the duration of one NNEF JIT trace."""
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.torch_graph.ir_module_tracer import CHECK_TRACE
+
+        if CHECK_TRACE:
+            # check_trace compares the trace with the original forward.
+            yield
+            return
+        registry = cls.get_registry()
+        blocks = [
+            m
+            for m in root.modules()
+            if type(m).__name__ in cls._HIDDEN_ONLY
+            and issubclass(registry.get(type(m), object), cls)
+            and _returns_hidden_only(type(m))
+        ]
+        with ExitStack() as stack:
+            if blocks:
+                # Concurrent patches of a shared instance must unwind in
+                # order. Other threads still execute its original forward.
+                stack.enter_context(_MOE_TRACE_LOCK)
+            for block in blocks:
+                # Check under the lock, after any concurrent capture has
+                # restored the instance. Its own forward can change the math.
+                attr = _computation_attr(block)
+                if attr is None:
+                    continue
+                # Behind an accelerate hook, keep the hook's device and
+                # offload handling around the substitute.
+                stack.enter_context(
+                    patch.object(block, attr, _trace_forward(block, attr))
+                )
+            yield
+
+    @staticmethod
+    def inline_trace_module(node):
+        """Recover only our own marker when JIT inlined module.forward()."""
+        if node.pyobj() != _MoETrace.apply:
+            raise T2NErrorNotImplemented(
+                f"Unsupported PythonOp {node.pyname()}"
+            )
+        (module,) = node.scalar_args()
+        return module
+
+    def _generate_in_torch_graph(
+        self, torch_graph, provided_inputs, provided_outputs
+    ):
+        # A normal module call still reaches the class-based extractor
+        # after tracing. Parse an instance override's actual graph instead.
+        module = torch_graph.tracer.mod
+        if _computation_attr(module) is None:
+            raise T2NErrorNotFoundModuleExtractor(type(module))
+        super()._generate_in_torch_graph(
+            torch_graph, provided_inputs, provided_outputs
+        )
+
+    def _infer_outputs(self, torch_graph, provided_outputs, o_args):
+        bound = self._bind_traced_outputs(
+            torch_graph, provided_outputs, o_args[0]
+        )
+        if bound is not None:
+            return bound
+        LOGGER.debug(
+            "%s: traced outputs do not identify the routed hidden states, "
+            "falling back to an eager call for output shapes",
+            self._cname_slug,
+        )
+        return super()._infer_outputs(torch_graph, provided_outputs, o_args)
+
+    def _bind_traced_outputs(self, torch_graph, provided_outputs, hidden):
+        """Bind outputs from the traced call boundary, without running it.
+
+        Returns `(boundary_ordered, python_ordered)` like
+        `_extract_outputs`, or None when the routed hidden states (python
+        output 0, which `_convert_moe_to_nnef` writes) cannot be told apart
+        from the other outputs by their traced type alone, or when an
+        integer or boolean output needs the eager replay anyway. Beyond
+        output 0, python order keeps the boundary order.
+
+        The boundary follows JIT escape order, not python return order: a
+        router-logits output computed first also escapes first. JIT may
+        also prune unused router outputs. Read `tracer.torch_graph`, so
+        `forward1` etc. of shared blocks resolve to their own call.
+        """
+        values = list(torch_graph.tracer.torch_graph.outputs())
+        if len(values) == 1 and values[0].type().kind() == "TupleType":
+            values = list(values[0].node().inputs())
+        bound = provided_outputs or []
+        if len(bound) == 1 and isinstance(bound[0], tg.ir_data.TupleTensors):
+            bound = bound[0].data
+        traced = [tg.TensorVariable.parse(value) for value in values]
+        if any(t.dtype is not None and t.needs_trace_values for t in traced):
+            # The replay then realises them against the eager results in
+            # python return order, which only the eager path recovers.
+            return None
+        if len(traced) == 1:
+            # The only output is the routed one, which keeps the input type,
+            # unless JIT kept only a router output used by the caller.
+            if traced[0].shape is not None and list(traced[0].shape) != list(
+                hidden.shape
+            ):
+                return None
+            traced[0].shape = traced[0].shape or list(hidden.shape)
+            traced[0].dtype = traced[0].dtype or hidden.dtype
+            hidden_ix = 0
+        else:
+            if any(t.shape is None or t.dtype is None for t in traced):
+                return None
+            matches = [
+                idx
+                for idx, t in enumerate(traced)
+                if list(t.shape) == list(hidden.shape)
+                and t.dtype == hidden.dtype
+            ]
+            if len(matches) != 1:
+                return None
+            hidden_ix = matches[0]
+        outputs = []
+        for idx, spec in enumerate(traced):
+            if idx < len(bound):
+                output = bound[idx]
+                if output.shape is None:
+                    output.shape = spec.shape
+                if output.dtype is None:
+                    output.dtype = spec.dtype
+            else:
+                output = spec
+                output.name = f"{self._cname_slug}_output_{idx}"
+            outputs.append(output)
+        python_order = [outputs[hidden_ix]] + [
+            out for idx, out in enumerate(outputs) if idx != hidden_ix
+        ]
+        return outputs, python_order
 
     def convert_to_nnef(
         self,
@@ -1427,34 +1669,10 @@ def _try_register(import_path: str, class_name: str):
         mod = importlib.import_module(import_path)
         moe_cls = getattr(mod, class_name)
 
-        def _make_convert():
-            def convert_to_nnef(
-                self,
-                g,
-                node,
-                name_to_tensor,
-                null_ref,
-                torch_graph,
-                inference_target,
-                **kw,
-            ):
-                return _convert_moe_to_nnef(
-                    g,
-                    node,
-                    name_to_tensor,
-                    inference_target,
-                )
-
-            return convert_to_nnef
-
-        # dynamically create an extractor subclass
         extractor_cls = type(
             f"{class_name}Extractor",
-            (ModuleInfoExtractor,),
-            {
-                "MODULE_CLASS": moe_cls,
-                "convert_to_nnef": _make_convert(),
-            },
+            (MoEFFNExtractor,),
+            {"MODULE_CLASS": moe_cls},
         )
         # class creation triggers metaclass registration
         LOGGER.debug("Registered %s extractor", class_name)

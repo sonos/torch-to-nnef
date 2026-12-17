@@ -256,3 +256,71 @@ def test_nemotron_h_omni_multimodal_export(
             out_path,
             check_tolerance=target.check_io_tolerance,
         )
+
+
+# Offloading only the experts leaves a plain router gate.
+@pytest.mark.parametrize("offloaded", ["", "experts"])
+def test_offloaded_moe_export_skips_routing(
+    tiny_model, tmp_path, monkeypatch, caplog, offloaded
+):
+    import tarfile
+
+    from torch_to_nnef import TractNNEF, export_model_to_nnef
+    from torch_to_nnef.inference_target.tract import TractCli
+    from torch_to_nnef.nnef_io.tensor import DatBinHeader
+    from torch_to_nnef.op.custom_extractors.moe import mark_moe_experts_for_q40
+
+    handler = NemotronHOmniArchitectureHandler()
+    handler.prepare_model_for_export(tiny_model)
+    wrapper = BaseCausal(tiny_model, handler=handler, num_logits_to_keep=0)
+    block = tiny_model.language_model.model.layers[1].mixer
+    for prefix, module in block.get_submodule(offloaded).named_modules():
+        for name, param in list(module.named_parameters(recurse=False)):
+            weight = OffloadedTensor.from_original_tensor(
+                param.detach(), f"{prefix}.{name}", offload_dir=tmp_path
+            )
+            setattr(module, name, nn.Parameter(weight, requires_grad=False))
+
+    calls = []
+    block.gate.register_forward_pre_hook(
+        lambda *_: calls.append(torch.jit.is_tracing())
+    )
+    monkeypatch.setenv("T2N_OFFLOAD_QUANTIZED_EXPERTS", "1")
+    monkeypatch.setattr(
+        TractCli,
+        "download",
+        lambda version: SimpleNamespace(
+            version=version, tract_path=tmp_path / "unused"
+        ),
+    )
+    mark_moe_experts_for_q40(wrapper, layout="linear")
+    path = tmp_path / "decoder.nnef.tgz"
+    with torch.no_grad():
+        export_model_to_nnef(
+            wrapper,
+            tuple(_decoder_spec(tiny_model).inputs),
+            path,
+            TractNNEF("0.23.11", check_io=False),
+        )
+    assert calls == [False]  # only the reference forward
+    assert "forward" not in vars(block)
+    assert "FakeTensor/JIT boundary failure" not in caplog.text
+    with tarfile.open(path) as archive:
+        graph = next(m for m in archive if m.name.endswith("graph.nnef"))
+        text = archive.extractfile(graph).read().decode()
+        experts = [
+            m
+            for m in archive.getmembers()
+            if m.name.endswith(("_w1.dat", "_w2.dat"))
+        ]
+        assert len(experts) == 2, archive.getnames()
+        for member in experts:
+            weight = tmp_path / "expert.dat"
+            weight.write_bytes(archive.extractfile(member).read())
+            assert (
+                DatBinHeader.from_dat(weight).torch_dtype_or_custom
+                == DatBinHeader.TractCustomTypes.Q40
+            )
+    assert "tract_moe_ffn(" in text
+    assert "wg_bias = " in text
+    assert "expert_layout = 'linear'" in text

@@ -258,12 +258,20 @@ def _bake_blocked_audio_mask(audio_tower, input_features, feature_mask):
         captured["mask"] = result.detach().clone()
         return result
 
+    # The blocked conversion pads with `finfo(mask.dtype).min`, so it needs
+    # the eager additive mask. Half exports switch every config to SDPA,
+    # whose boolean mask (transformers >= 5.20) the conversion rejects; the
+    # conformer's chunked attention never dispatches on it anyway.
+    config = audio_tower.config
+    attn_implementation = config._attn_implementation
+    config._attn_implementation = "eager"
     audio_tower._convert_4d_mask_to_blocked_5d = spy
     try:
         with torch.no_grad():
             audio_tower(input_features, feature_mask)
     finally:
         audio_tower._convert_4d_mask_to_blocked_5d = original
+        config._attn_implementation = attn_implementation
     return captured["mask"]
 
 
