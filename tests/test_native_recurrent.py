@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from tests.utils import check_native_op
+from tests.utils import check_native_tract_op
 
 
 @pytest.mark.parametrize("kind", ["gru", "lstm"])
@@ -25,7 +25,7 @@ def test_native_sequence(kind, bidi):
                 return y, state
             return y, state[0], state[1]
 
-    check_native_op(
+    check_native_tract_op(
         Sequence(), (torch.randn(2, 7, 3),), f"tract_core_{kind}_seq"
     )
 
@@ -45,7 +45,7 @@ def test_native_cell(kind, bias):
                 return self.cell(x, h)
             return self.cell(x, (h, h + 1))
 
-    check_native_op(
+    check_native_tract_op(
         Step(),
         (torch.randn(2, 3), torch.randn(2, 5)),
         f"tract_core_{kind}_epilogue",
@@ -53,7 +53,7 @@ def test_native_cell(kind, bias):
 
 
 def test_gru_implicit_state():
-    check_native_op(
+    check_native_tract_op(
         torch.nn.Sequential(torch.nn.GRUCell(3, 5)),
         (torch.randn(2, 3),),
         "tract_core_gru_epilogue",
@@ -61,7 +61,7 @@ def test_gru_implicit_state():
 
 
 def test_unbatched_gru_cell():
-    check_native_op(
+    check_native_tract_op(
         torch.nn.Sequential(torch.nn.GRUCell(3, 5)),
         (torch.randn(3),),
         "tract_core_gru_epilogue",
@@ -77,7 +77,7 @@ def test_unbatched_gru_cell():
     ],
 )
 def test_gru_cell_version_gate(version, op):
-    check_native_op(
+    check_native_tract_op(
         torch.nn.Sequential(torch.nn.GRUCell(3, 5)),
         (torch.randn(2, 3),),
         op,
