@@ -567,13 +567,8 @@ def infer_outputs_via_forward(
     model: torch.nn.Module,
     args: T.Tuple[T.Any, ...],
     skip_eager_forward: bool,
-    on_meta_forward: T.Optional[T.Callable[[], None]] = None,
 ):
-    """Infer the output structure with eager or metadata-only inputs.
-
-    on_meta_forward is called before a meta forward replaces the eager one,
-    so the caller knows the real model has not run in full.
-    """
+    """Infer the output structure with eager or metadata-only inputs."""
     args = ensure_tuple_io(args)
 
     # Forward can create persistent buffers and lazy weights. They must
@@ -592,8 +587,6 @@ def infer_outputs_via_forward(
         return a
 
     def _meta_forward():
-        if on_meta_forward is not None:
-            on_meta_forward()
         try:
             view = isolated_module_view(model)
         except ModuleViewEscapeError:

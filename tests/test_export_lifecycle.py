@@ -1476,10 +1476,20 @@ def test_check_failed_name_keeps_nnef_ending(tmp_path, name, kept):
     )
 
 
-class _WeightNormConv(nn.Module):
+class _Double(nn.Module):
+    def forward(self, weight):
+        return weight * 2
+
+
+class _ParametrizedConv(nn.Module):
     def __init__(self):
         super().__init__()
-        self.conv = nn.utils.parametrizations.weight_norm(nn.Conv1d(2, 2, 3))
+        # Any parametrization refuses copy(), as weight_norm does. This one
+        # also exists on torch 1.13, which lacks parametrizations.weight_norm.
+        self.conv = nn.Conv1d(2, 2, 3)
+        nn.utils.parametrize.register_parametrization(
+            self.conv, "weight", _Double()
+        )
 
     def forward(self, x):
         return self.conv(x)
@@ -1499,7 +1509,7 @@ class _WeightNormConv(nn.Module):
 )
 def test_parametrized_module_exports_without_eager_forward(tmp_path, frontend):
     # Parametrized modules refuse copy(): views must not depend on it.
-    model = _WeightNormConv().eval()
+    model = _ParametrizedConv().eval()
     x = torch.randn(1, 2, 8)
     expected = model(x)
     target = TractNNEF.latest()
@@ -1715,6 +1725,12 @@ class _CounterWithLargeState(nn.Module):
         return x + self.table[0]
 
 
+_requires_write_tracking = pytest.mark.skipif(
+    not model_state._write_tracking_supported(),
+    reason="on_write falls back to copying every buffer",
+)
+
+
 def _spy_records(monkeypatch):
     records = []
     snapshot = model_state._snapshot_buffer_values
@@ -1737,7 +1753,9 @@ def _copied(records):
 @pytest.mark.parametrize(
     ("restore", "copied", "counter"),
     [
-        (BufferRestore.ON_WRITE, [()], 0),
+        pytest.param(
+            BufferRestore.ON_WRITE, [()], 0, marks=_requires_write_tracking
+        ),
         ("copy", [(), (256, 4)], 0),
         ("off", [], None),
     ],
@@ -1767,6 +1785,7 @@ def test_restore_buffers_copies_only_what_it_needs(
         assert original.item() == counter
 
 
+@_requires_write_tracking
 def test_on_write_sees_writes_through_data_and_views(tmp_path, monkeypatch):
     class Aliased(nn.Module):
         def __init__(self):
@@ -1801,7 +1820,8 @@ class _CounterWithUnusedState(nn.Module):
         return x + 1
 
 
-def test_on_write_without_eager_forward_copies_up_front(tmp_path, monkeypatch):
+@_requires_write_tracking
+def test_on_write_watches_the_meta_forward(tmp_path, monkeypatch):
     records = _spy_records(monkeypatch)
     model = _CounterWithUnusedState()
     target = TractNNEF.latest()
@@ -1814,9 +1834,47 @@ def test_on_write_without_eager_forward_copies_up_front(tmp_path, monkeypatch):
         frontend=Frontend.JIT,
         skip_eager_forward=True,
     )
-    # The trace was the first real forward: nothing else could watch it.
-    assert _copied(records) == [(), (256, 4)]
+    # The meta forward still updates the real counter, and is watched; the
+    # trace writes to NamedTensor clones only. The table is never copied.
+    assert _copied(records) == [()]
     assert model.counter.item() == 0
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+@_requires_write_tracking
+def test_fake_weight_probe_with_check_copies_nothing(tmp_path, monkeypatch):
+    # The Khronos check runs the model for its reference outputs, on
+    # NamedTensors: the large buffer never needs a copy.
+    records = _spy_records(monkeypatch)
+    model = nn.Linear(4, 3).eval()
+    model.register_buffer("table", torch.randn(256, 4))
+    export_model_to_nnef(
+        model,
+        torch.ones(2, 4),
+        tmp_path / "linear.nnef",
+        KhronosNNEF.latest(),
+        frontend=Frontend.TORCH_EXPORT,
+        skip_eager_forward=True,
+    )
+    assert records
+    assert _copied(records) == []
+
+
+def test_off_updates_buffers_of_an_inference_model(tmp_path):
+    with torch.inference_mode():
+        model = _CounterWithUnusedState()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        torch.ones(2, 4),
+        tmp_path / "counter.nnef",
+        target,
+        frontend=Frontend.JIT,
+        restore_buffers="off",
+    )
+    assert model.counter.is_inference()
+    assert model.counter.item() == 1
 
 
 class _WritesOnSecondCall(nn.Module):
@@ -1844,6 +1902,7 @@ def test_later_passes_never_write_real_buffers(tmp_path, caplog):
     assert "restore_buffers='copy'" not in caplog.text
 
 
+@_requires_write_tracking
 def test_on_write_reports_an_unseen_write(caplog):
     model = nn.Module()
     model.register_buffer("state", torch.zeros(2))

@@ -515,25 +515,17 @@ def _probe_outputs(
     probe ran on fake weights through one, and the probe outputs.
     """
     if not fake_weights:
-        # The eager probe is the first full forward on real tensors: copy
-        # buffers on their first write there. A meta forward writes nothing
-        # real, so the later trace would be the first writer and every
-        # buffer still unsaved must be copied before it runs.
+        # The eager probe is the only forward on plain buffers: copy them
+        # on their first write there. Later passes run on NamedTensors,
+        # whose per-op clones keep their writes off the real buffers.
         with model_state.watch_writes():
-            outs = infer_outputs_via_forward(
-                model,
-                args,
-                skip_eager_forward,
-                on_meta_forward=model_state.copy_unsaved,
-            )
+            outs = infer_outputs_via_forward(model, args, skip_eager_forward)
         # Eager execution may have registered trainable children.
         model_state.track_new_state()
         return model, outs
 
-    # Fake weights write nothing real, so the output check (or capture on
-    # the model itself) would be the first real writer.
-    model_state.copy_unsaved()
-
+    # Fake weights write nothing real, and the capture and the output
+    # check run on NamedTensors: no buffer needs a copy here.
     # pylint: disable-next=import-outside-toplevel
     from torch_to_nnef.torch_graph.export_weights import fake_model_weights
 

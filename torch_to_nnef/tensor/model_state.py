@@ -8,6 +8,7 @@ import torch
 
 from torch_to_nnef.tensor.named import NamedTensor
 from torch_to_nnef.tensor.opaque import OpaqueTensor, OpaqueTensorRef
+from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)
 
@@ -27,25 +28,28 @@ class BufferRestore(str, Enum):
     ON_WRITE = "on_write"
     """Copy a buffer only when the eager probe is about to write to it.
 
-    The eager probe is the only pass that runs on the model's real
-    buffers: right after it the exporter wraps every tensor as a
-    NamedTensor holding its own copy, and the JIT trace and the output
-    check run on those, while torch.export traces on fake tensors. So
-    memory grows only with the buffers the forward writes, usually a few
-    small ones or none, and large read-only buffers such as GPTQ or AWQ
-    quantized weights are never copied.
+    The eager probe is the only pass that runs on the model's plain
+    buffers. Right after it, the exporter wraps every tensor as a
+    NamedTensor. A NamedTensor shares its buffer's storage, but its
+    `__torch_function__` hands each operation a clone, so in-place writes
+    in the JIT trace and the output check land on that clone.
+    torch.export traces on fake tensors. So memory grows only with the
+    buffers the probe writes, usually a few small ones or none, and large
+    read-only buffers such as GPTQ or AWQ quantized weights are never
+    copied. Without an eager probe (`skip_eager_forward`, or a meta
+    forward after a failed probe), nothing is copied.
 
     Writes are seen through PyTorch's dispatcher, at about 2 µs per
-    operation of the probe only. Not seen: writes through `tensor.numpy()`,
-    raw pointers in a C extension, or a custom op that does not declare the
-    inputs it mutates. A write to an unsaved buffer that does update its
-    version counter is reported in a warning, without restoring. Use COPY
-    for any of these.
+    operation of the probe only. Not seen, in the probe: writes through
+    `tensor.numpy()`, raw pointers in a C extension, or a custom op that
+    does not declare the inputs it mutates. Not caught, in later passes:
+    writes that skip `__torch_function__`, such as a C extension or code
+    under `torch._C.DisableTorchFunction`, which reach the real buffer. A
+    missed write that updates the buffer's version counter is reported in
+    a warning, without restoring. Use COPY for any of these.
 
-    It copies every remaining buffer up front, as COPY does, when no
-    complete eager forward runs first: with `skip_eager_forward`, when the
-    eager probe fails and falls back to a meta forward, or on a PyTorch
-    without the needed dispatch API.
+    On PyTorch before 2.6, it copies every buffer up front, as COPY does:
+    there, lazy modules cannot create their buffers under a dispatch mode.
     """
 
     COPY = "copy"
@@ -130,6 +134,10 @@ def _storage_key(tensor):
 
 
 def _write_tracking_supported() -> bool:
+    # Before 2.6, a tensor made under a Python dispatch mode cannot become
+    # a subclass: lazy modules then fail to create their UninitializedBuffer.
+    if torch_version() < "2.6.0":
+        return False
     try:
         # pylint: disable-next=import-outside-toplevel,unused-import
         from torch.utils._python_dispatch import TorchDispatchMode  # noqa
@@ -246,7 +254,7 @@ def _restore_buffer_values(snapshots) -> None:
                     # No write was seen. Report one the probe missed.
                     if version is not None and _version(original) != version:
                         LOGGER.warning(
-                            "a %s buffer of shape %s was updated after the"
+                            "a %s buffer of shape %s was updated outside the"
                             " eager probe and cannot be restored; pass"
                             " restore_buffers='copy' to restore it",
                             value.dtype,
@@ -284,16 +292,21 @@ def _restore_slots(slots, recurrent_caches):
         setattr(module, name, cache)
 
 
-def _enable_buffer_updates(modules, snapshots):
+def _enable_buffer_updates(modules):
     # A normal eager forward cannot update an inference tensor in place.
     # Give it a writable alias with the same storage, offset and strides.
+    # Every restore mode needs it, OFF included: the probe runs outside
+    # inference mode even when the model was built inside it.
     with torch.inference_mode(False), torch.no_grad():
         views = {
             id(value): torch.empty(
                 0, dtype=value.dtype, device=value.device
             ).set_(value)
-            for value, *_ in snapshots
-            if getattr(value, "is_inference", lambda: False)()
+            for module in modules
+            for value in module._buffers.values()
+            if isinstance(value, torch.Tensor)
+            and _has_data(value)
+            and getattr(value, "is_inference", lambda: False)()
             and not value.is_quantized
         }
     if views:
@@ -307,9 +320,8 @@ class ModelState:
     """Track what an export may change on a model, to restore it on exit.
 
     Created by `preserve_model_state`. The exporter calls
-    `track_new_state` after a forward that may register new children,
-    `watch_writes` around the eager probe, and `copy_unsaved` when no
-    complete eager forward runs before the model is executed for real.
+    `track_new_state` after a forward that may register new children, and
+    `watch_writes` around the eager probe.
     """
 
     def __init__(self, model, buffer_restore, restore):
@@ -363,23 +375,6 @@ class ModelState:
             return
         with self._tracker:
             yield
-
-    def copy_unsaved(self):
-        """Copy buffers no write was seen to, before an unwatched forward.
-
-        Needed when no complete eager forward ran: the JIT trace or an
-        output check would be the first to write those buffers, outside
-        the tracker.
-        """
-        if self._buffer_restore != BufferRestore.ON_WRITE:
-            return
-        with torch.no_grad():
-            for record in self._records:
-                if record[2] is None:
-                    record[2] = record[1].clone()
-        # Buffers registered later are copied when tracked.
-        self._buffer_restore = BufferRestore.COPY
-        self._tracker = None
 
 
 @contextlib.contextmanager
@@ -444,7 +439,7 @@ def _preserve_modules(modules, trainable, snapshots):
         restore.callback(guarded, restore_grads)
         restore.callback(guarded, _restore_slots, slots, recurrent_caches)
         restore.callback(guarded, _restore_buffer_values, snapshots)
-        _enable_buffer_updates(modules, snapshots)
+        _enable_buffer_updates(modules)
         for param in trainable:
             param.requires_grad = False
         yield
