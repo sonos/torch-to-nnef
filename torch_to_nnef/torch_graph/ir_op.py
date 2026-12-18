@@ -870,6 +870,12 @@ class TorchOp:
         ).
 
         """
+        if self.kind == "aten::multinomial":
+            # Shape replay uses zero-filled weights, an invalid distribution.
+            weights, count = self.args[:2]
+            return weights.new_zeros(
+                (*weights.shape[:-1], count), dtype=torch.long
+            )
         if self.op_ref is not None:
             if self.kind in MAP_TO_TENSOR_FN:
                 args = self.args
