@@ -13,6 +13,11 @@ import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.op.namespaces import (
+    QUANTIZED_STARTID,
+    T2N_EXPORT_FX_PREFIX,
+    T2N_EXPORT_STARTID,
+)
 from torch_to_nnef.torch_graph.ir_data import TensorVariable
 from torch_to_nnef.torch_graph.ir_op import TorchOp
 
@@ -20,7 +25,7 @@ from torch_to_nnef.torch_graph.ir_op import TorchOp
 def _capture_op(name):
     if hasattr(torch.library, "custom_op"):
         return torch.library.custom_op(
-            "torch_to_nnef_export::" + name, mutates_args=()
+            T2N_EXPORT_STARTID + name, mutates_args=()
         )
     # Legacy JIT-only installs may import this module during doctest collection.
     return lambda fn: fn
@@ -623,7 +628,7 @@ def normalize_call(builder, node):
     """Restore native semantics at the FX/IR boundary."""
     name = (
         str(node.target)
-        .removeprefix("torch_to_nnef_export.")
+        .removeprefix(T2N_EXPORT_FX_PREFIX)
         .removesuffix(".default")
     )
     if name not in {
@@ -669,7 +674,7 @@ def normalize_call(builder, node):
         inputs = [resolve(x), constant(packed), constant(scale), constant(zero)]
     elif name == "native_binary":
         x, y, _, _, _, _, scale, zero, op = args
-        kind = "quantized::" + op
+        kind = QUANTIZED_STARTID + op
         inputs = [resolve(x), resolve(y), constant(scale), constant(zero)]
     elif name == "native_max_pool":
         x, scale, zero, kernel, stride, padding, dilation, ceil_mode = args

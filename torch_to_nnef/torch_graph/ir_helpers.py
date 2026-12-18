@@ -13,6 +13,15 @@ from torch_to_nnef.exceptions import (
     T2NErrorTorchNotFoundDataNode,
     T2NErrorTorchOpTranslatedDifferently,
 )
+from torch_to_nnef.op.namespaces import (
+    ATEN_STARTID,
+    PRIM_STARTID,
+    QUANTIZED_STARTID,
+    T2N_EXTRA_NAMESPACE,
+    T2N_EXTRA_STARTID,
+    T2N_STARTID,
+    TORCHVISION_STARTID,
+)
 from torch_to_nnef.tensor.opaque import IR_OPAQUE_NAME, find_opaque_ref_by_py_id
 from torch_to_nnef.torch_graph.ir_data import (
     BlobTorchScriptObject,
@@ -37,7 +46,6 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_ONES,
     ATEN_RELU,
     ATEN_SILU,
-    ATEN_STARTID,
     ATEN_SUM,
     CALL_KIND,
     CONSTANT_KIND,
@@ -51,9 +59,8 @@ from torch_to_nnef.torch_graph.torch_const import (
     MODULE_PATH_ATEN,
     MODULE_PATH_QUANTIZED,
     MODULE_PATH_T2N_EXTRA,
+    MODULE_PATH_TORCHVISION,
     NUMTOTENSOR_KIND,
-    PRIM_STARTID,
-    T2N_EXTRA_STARTID,
     TENSORTYPE_KIND,
     TUPLECONSTRUCT_KIND,
     TUPLEUNPACK_KIND,
@@ -81,12 +88,12 @@ def aten_name_to_torch_fn(
     aten_name: str,
 ):
     """Get aten cpp torch operator raw python binding."""
-    name = aten_name.replace(ATEN_STARTID, "")
+    name = aten_name.removeprefix(ATEN_STARTID)
     return getattr(torch.ops.aten, name)
 
 
 def quantized_name_to_torch_fn(aten_name):
-    name = aten_name.replace("quantized::", "")
+    name = aten_name.removeprefix(QUANTIZED_STARTID)
     return getattr(torch.ops.quantized, name)
 
 
@@ -94,11 +101,11 @@ def t2n_extra_name_to_torch_fn(kind: str):
     """Resolve a `t2n_extra::<name>` op kind to its `torch.ops` entry."""
     # Guard against legacy torch where `torch.ops.t2n_extra` cannot exist
     # because `torch.library` is unavailable.
-    if torch_version() < "2.0.0" or not hasattr(torch.ops, "t2n_extra"):
+    if torch_version() < "2.0.0" or not hasattr(torch.ops, T2N_EXTRA_NAMESPACE):
         raise T2NErrorNotImplemented(
             "t2n_extra custom ops require torch >= 2.0.0 (torch.library)."
         )
-    name = kind.replace("t2n_extra::", "")
+    name = kind.removeprefix(T2N_EXTRA_STARTID)
     return getattr(torch.ops.t2n_extra, name)
 
 
@@ -515,7 +522,7 @@ def _rerouted_parsing(
 
     """
     kind: str = node.kind()
-    if kind.startswith("t2n::"):
+    if kind.startswith(T2N_STARTID):
         if kind == IR_OPAQUE_NAME:
             py_id = int(node.input().toIValue())
             opaque_tensor = find_opaque_ref_by_py_id(module, py_id)
@@ -679,7 +686,7 @@ def _extract_op_infos(
             _extract_op_infos_call_kind(module, traced_module, node, inputs)
         )
 
-    elif kind.startswith("quantized::"):
+    elif kind.startswith(QUANTIZED_STARTID):
         module_getter_ref = MODULE_PATH_QUANTIZED
         op_ref = quantized_name_to_torch_fn(kind)
         for inp in inputs:
@@ -688,6 +695,12 @@ def _extract_op_infos(
                 _find_data_node(data_nodes, in_name)
             except T2NErrorTorchNotFoundDataNode:
                 _parse_getattr_script_obj(inp.node(), module, data_nodes)
+    elif kind.startswith(TORCHVISION_STARTID):
+        module_getter_ref = MODULE_PATH_TORCHVISION
+        op_ref = getattr(
+            torch.ops.torchvision, kind.removeprefix(TORCHVISION_STARTID)
+        )
+        inputs = _prepare_arguments(kind, inputs, data_nodes)
     elif kind.startswith(T2N_EXTRA_STARTID):
         # User-registered custom ops (see `torch_to_nnef.op.extras`).
         # We resolve a `torch.ops.t2n_extra.<name>` callable for the IR

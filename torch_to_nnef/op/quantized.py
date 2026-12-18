@@ -23,6 +23,7 @@ from torch_to_nnef.op.helper import (
     add_nnef_operation,
     add_single_output_op,
 )
+from torch_to_nnef.op.namespaces import split_op_kind
 from torch_to_nnef.utils import torch_version
 
 OP_REGISTRY = QuantizedOpRegistry()
@@ -705,8 +706,8 @@ def quantized_node_to_nnef_tensor_and_ops(
     torch_graph,
     inference_target: InferenceTarget,
 ):
-    ops_family, op_name = node.kind.split("::")
-    assert ops_family == "quantized"
+    ops_family, op_name = split_op_kind(node.kind)
+    assert ops_family == OP_REGISTRY.torch_mod_id
     return OP_REGISTRY.get(op_name)(
         g=g,
         node=node,
