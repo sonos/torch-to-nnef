@@ -7,8 +7,11 @@ ie: Cases where inputs or outputs of a model contains:
 
 import logging as log
 import typing as T
+from collections import OrderedDict
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
+from types import MethodType
 
 import numpy as np
 import torch
@@ -385,6 +388,61 @@ def unfold_model_io(model, args, outs, input_names, output_names):
     )
 
 
+def isolated_module_view(model):
+    """Isolate metadata-only execution without copying weights."""
+    # pylint: disable-next=import-outside-toplevel
+    from torch_to_nnef.torch_graph.jit_utils import is_script_module
+
+    # ScriptModule's native copy owns its attribute slots. Reassigning its
+    # Python wrappers would reconnect those slots to the original module.
+    modules = list(model.modules())
+    memo = {
+        id(module): copy(
+            getattr(module, "_actual_script_module", module)
+            if is_script_module(module)
+            else module
+        )
+        for module in modules
+    }
+
+    def private(value):
+        if id(value) in memo:
+            return memo[id(value)]
+        # Only rebuild built-in containers. Subclasses such as named tuples
+        # can have custom constructors and must retain their type.
+        kind = type(value)
+        if kind is MethodType and id(value.__self__) in memo:
+            # Hooks and cached methods can be bound to a different module
+            # in this tree. Leave external callback owners untouched.
+            memo[id(value)] = MethodType(
+                value.__func__, memo[id(value.__self__)]
+            )
+        elif kind in (dict, OrderedDict):
+            result = kind()
+            memo[id(value)] = result
+            result.update((key, private(item)) for key, item in value.items())
+        elif kind is list:
+            result = []
+            memo[id(value)] = result
+            result.extend(private(item) for item in value)
+        elif kind is set:
+            memo[id(value)] = value.copy()
+        elif kind is tuple:
+            memo[id(value)] = tuple(private(item) for item in value)
+        else:
+            # Tensor payloads (including offloaded weights) stay shared.
+            return value
+        return memo[id(value)]
+
+    for module in modules:
+        if is_script_module(module):
+            continue
+        view = memo[id(module)]
+        for name, value in vars(module).items():
+            vars(view)[name] = private(value)
+    return memo[id(model)]
+
+
 def infer_outputs_via_forward(
     model: torch.nn.Module,
     args: T.Tuple[T.Any, ...],
@@ -408,9 +466,14 @@ def infer_outputs_via_forward(
             return torch.empty_like(a, device="meta")
         return a
 
+    def _meta_forward():
+        return _try_forward(
+            isolated_module_view(model), tuple(_to_meta(a) for a in args)
+        )
+
     if skip_eager_forward:
         try:
-            return _try_forward(model, tuple(_to_meta(a) for a in args))
+            return _meta_forward()
         except (
             RuntimeError,
             ValueError,
@@ -434,7 +497,7 @@ def infer_outputs_via_forward(
         NotImplementedError,
     ) as eager_err:
         try:
-            outs = _try_forward(model, tuple(_to_meta(a) for a in args))
+            outs = _meta_forward()
             LOGGER.info(
                 "Eager forward failed; fell back to meta forward: %s", eager_err
             )

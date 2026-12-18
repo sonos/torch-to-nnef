@@ -1125,3 +1125,170 @@ def test_fake_probe_uses_private_shared_caches(tmp_path):
             skip_eager_forward=True,
         )
     assert layer.cache == {"values": []}
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_meta_probe_keeps_caller_cache_empty(tmp_path, monkeypatch, skip):
+    class Cache(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("scale", None)
+            self.calls = []
+
+        def forward(self, x):
+            self.calls.append(x.device.type)
+            if not x.is_meta:
+                raise RuntimeError("force meta fallback")
+            self.scale = torch.ones_like(x)
+            return x * self.scale
+
+    model = Cache()
+    target = TractNNEF.latest()
+    monkeypatch.setattr(target, "pre_trace", _fail)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        export_model_to_nnef(
+            model,
+            torch.ones(2, 4),
+            tmp_path / "cache.nnef",
+            target,
+            frontend=Frontend.JIT,
+            skip_eager_forward=skip,
+        )
+    assert model.scale is None
+    assert model.calls == ([] if skip else ["cpu"])
+
+
+@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
+@pytest.mark.parametrize("fail", [False, True])
+def test_late_child_keeps_trainable_parameters(
+    tmp_path, monkeypatch, frontend, fail
+):
+    if frontend == Frontend.TORCH_EXPORT and torch_version() < "2.6.0":
+        pytest.skip("requires torch.export")
+
+    class LateChild(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = None
+
+        def forward(self, x):
+            if self.layer is None:
+                self.layer = nn.Linear(4, 3)
+                self.layer.bias.requires_grad_(False)
+            return self.layer(x)
+
+    model = LateChild()
+    target = TractNNEF.latest()
+
+    def export():
+        export_model_to_nnef(
+            model,
+            torch.ones(2, 4),
+            tmp_path / "late.nnef",
+            target,
+            frontend=frontend,
+        )
+
+    if fail:
+        monkeypatch.setattr(target, "post_export", _fail)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            export()
+    else:
+        export()
+    weight = model.layer.weight
+    assert type(weight) is nn.Parameter and weight.requires_grad
+    assert not model.layer.bias.requires_grad
+    model(torch.ones(2, 4)).sum().backward()
+    assert torch.equal(weight.grad, torch.full_like(weight, 2.0))
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+@pytest.mark.parametrize("fail", [False, True])
+def test_bound_hook_uses_private_owner(tmp_path, fail):
+    class Hooked(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.seen = []
+            self.child = nn.ReLU()
+            self.child.register_forward_pre_hook(self.remember)
+
+        def remember(self, module, inputs):
+            self.seen.append(inputs[0])
+
+        def forward(self, x):
+            out = self.child(x)
+            if fail:
+                _fail()
+            return out
+
+    model = Hooked()
+    target = TractNNEF.latest()
+    target.check_io = False
+
+    def export():
+        export_model_to_nnef(
+            model,
+            torch.ones(2, 4),
+            tmp_path / "hook.nnef",
+            target,
+            frontend=Frontend.TORCH_EXPORT,
+            skip_eager_forward=True,
+        )
+
+    if fail:
+        with pytest.raises(RuntimeError, match="injected failure"):
+            export()
+    else:
+        export()
+    assert model.seen == []
+    x = torch.ones(2, 4)
+    model.child(x)
+    assert model.seen[0] is x
+
+
+class ScriptedProbe(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def forward(self, x):
+        self.calls += 1
+        return x + 1
+
+
+def test_scripted_meta_probe_has_private_state():
+    from torch_to_nnef.model_wrapper import infer_outputs_via_forward
+    from torch_to_nnef.torch_graph.jit_utils import jit_script
+
+    model = jit_script(ScriptedProbe())
+    result = infer_outputs_via_forward(model, (torch.ones(2),), True)
+    assert result.is_meta
+    assert model.calls == 0
+
+
+def test_jit_meta_probe_does_not_poison_real_trace(tmp_path):
+    class Scale(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("scale", None)
+
+        def forward(self, x):
+            if self.scale is None:
+                self.scale = torch.ones_like(x)
+            return x * self.scale
+
+    model = Scale()
+    target = TractNNEF.latest()
+    target.check_io = False
+    path = export_model_to_nnef(
+        model,
+        torch.ones(2, 4),
+        tmp_path / "scale.nnef",
+        target,
+        frontend=Frontend.JIT,
+        skip_eager_forward=True,
+    )
+    assert path.exists()
+    x = torch.ones(2, 4, requires_grad=True)
+    model(x).sum().backward()
+    assert torch.equal(x.grad, torch.ones_like(x))

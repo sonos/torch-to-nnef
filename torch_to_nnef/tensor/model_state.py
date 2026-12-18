@@ -140,11 +140,29 @@ def _enable_buffer_updates(modules, snapshots):
 @contextlib.contextmanager
 def preserve_model_state(model, snapshot_buffers: bool = True):
     """Keep original bindings, including aliases, without copying weights."""
+    seen = set()
+    with contextlib.ExitStack() as restore:
+
+        def track_new_state():
+            # Capture only additions. The first snapshot must still restore
+            # existing buffers to their values before the eager forward.
+            modules = [m for m in model.modules() if id(m) not in seen]
+            seen.update(id(m) for m in modules)
+            # Previously tracked parameters already have gradients disabled.
+            trainable = [p for p in model.parameters() if p.requires_grad]
+            if modules or trainable:
+                restore.enter_context(
+                    _preserve_modules(modules, trainable, snapshot_buffers)
+                )
+
+        track_new_state()
+        yield track_new_state
+
+
+@contextlib.contextmanager
+def _preserve_modules(modules, trainable, snapshot_buffers):
     # Frozen ScriptModules can have no training attribute.
-    modes = [
-        (module, getattr(module, "training", None))
-        for module in model.modules()
-    ]
+    modes = [(module, getattr(module, "training", None)) for module in modules]
     mappings = [
         mapping
         for module, _ in modes
@@ -160,13 +178,7 @@ def preserve_model_state(model, snapshot_buffers: bool = True):
         for name in ("_flat_weights", "_flat_weight_refs")
         if hasattr(module, name)
     ]
-    trainable = [p for p in model.parameters() if p.requires_grad]
-    # The eager forward can update buffers even when capture later fails.
-    snapshots = (
-        _snapshot_buffer_values(module for module, _ in modes)
-        if snapshot_buffers
-        else []
-    )
+    snapshots = _snapshot_buffer_values(modules) if snapshot_buffers else []
 
     def restore_grads():
         # Inference parameters allow enabling gradients only in inference
@@ -196,7 +208,7 @@ def preserve_model_state(model, snapshot_buffers: bool = True):
         restore.callback(guarded, restore_grads)
         restore.callback(guarded, _restore_slots, slots, recurrent_caches)
         restore.callback(guarded, _restore_buffer_values, snapshots)
-        _enable_buffer_updates((module for module, _ in modes), snapshots)
+        _enable_buffer_updates(modules, snapshots)
         for param in trainable:
             param.requires_grad = False
         yield

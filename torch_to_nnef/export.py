@@ -22,6 +22,7 @@ from torch_to_nnef.log import set_lib_log_level
 from torch_to_nnef.model_wrapper import (
     check_io_names,
     infer_outputs_via_forward,
+    isolated_module_view,
     unfold_model_io,
 )
 from torch_to_nnef.nnef_graph import TorchToNGraphExtractor
@@ -359,7 +360,9 @@ def export_model_to_nnef(
     # A failure while leaving eval mode must discard the staged artifact.
     with (
         contextlib.ExitStack() as publication,
-        preserve_model_state(model, snapshot_buffers=snapshot_buffers),
+        preserve_model_state(
+            model, snapshot_buffers=snapshot_buffers
+        ) as track_new_state,
     ):
         # Auto-apply the JIT-only export hardening chain when the input is
         # a `torch.jit.ScriptModule`. The chain is a no-op on already-clean
@@ -385,7 +388,6 @@ def export_model_to_nnef(
             # pylint: disable-next=import-outside-toplevel
             from torch_to_nnef.torch_graph.export_weights import (
                 fake_model_weights,
-                isolated_module_view,
             )
 
             # Neither the probe nor capture may retain fake registrations
@@ -397,7 +399,8 @@ def export_model_to_nnef(
             model = isolated_module_view(model)
         else:
             outs = infer_outputs_via_forward(model, args, skip_eager_forward)
-        # Normalize and validate IO names and shapes
+            # Eager execution may have registered trainable children.
+            track_new_state()
         apply_name_to_tensor_in_module(model)
         outs = ensure_tuple_io(outs)
 
