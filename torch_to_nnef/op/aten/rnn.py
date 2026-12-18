@@ -159,7 +159,7 @@ def emit_lstm_cell_via_fragment(
     """
     native = (
         isinstance(inference_target, TractNNEF)
-        and inference_target.version >= "0.23.6"
+        and inference_target.version >= "0.23.2"
         and w_ih.dtype in (torch.float32, torch.float16)
     )
     fragment = "lstm_cell"
@@ -1016,7 +1016,9 @@ def emit_rnn_via_fragment(
         and module.weight_ih_l0.dtype == torch.float32
         and not inference_target.has_dynamic_axes
     )
+    extra_attrs = {}
     if native:
+        extra_attrs["hidden"] = int(module.hidden_size)
         states = ["h_0"] if nnef_fragment_name == "gru" else ["h_0", "c_0"]
         argument_names_order = [*states, "w", "r", "b"]
         tensor_params_fn = _native_sequence_params
@@ -1085,8 +1087,7 @@ def emit_rnn_via_fragment(
             ]
 
             attrs = {"scan_pace": -1 if is_backward else 1}
-            if native:
-                attrs["hidden"] = int(module.hidden_size)
+            attrs.update(extra_attrs)
             NOperation(
                 graph=g,
                 type=nnef_fragment_name,

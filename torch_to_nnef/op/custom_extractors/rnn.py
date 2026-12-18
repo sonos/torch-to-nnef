@@ -566,10 +566,19 @@ class GRUCellExtractor(ModuleInfoExtractor):
     MODULE_CLASS = nn.GRUCell
 
     def convert_to_nnef(
-        self, g, node, name_to_tensor, inference_target, null_ref, **kwargs
+        self,
+        g,
+        node,
+        name_to_tensor,
+        null_ref,
+        torch_graph,
+        inference_target,
+        **kwargs,
     ):
         # pylint: disable-next=import-outside-toplevel
         from torch_to_nnef.op import helper
+
+        # pylint: disable-next=import-outside-toplevel
         from torch_to_nnef.op.aten.rnn import emit_gru_cell_via_fragment
 
         cell = node.op_ref
