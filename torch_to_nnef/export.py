@@ -180,11 +180,12 @@ def _has_data(tensor) -> bool:
 
 
 def _snapshot_buffer_values(modules):
-    """Copy each buffer's base tensor once, before a forward may mutate it.
+    """Copy each registered buffer once, before a forward may mutate it.
 
     The registered tensors stay in place, so attributes, views and parameters
-    sharing them keep seeing one tensor. Restoring the base also restores its
-    views, and an unchanged version counter skips the write.
+    sharing them keep seeing one tensor. Only the buffer itself is copied,
+    never the larger tensor it may be a view of. This holds one extra copy of
+    the buffers for the duration of the export.
     """
     snapshots = {}
     with torch.no_grad():
@@ -192,19 +193,23 @@ def _snapshot_buffer_values(modules):
             for value in module._buffers.values():
                 if value is None or not _has_data(value):
                     continue
-                base = value
-                while base._base is not None:
-                    base = base._base
-                if id(base) not in snapshots:
-                    snapshots[id(base)] = (base, base._version, base.clone())
+                if id(value) not in snapshots:
+                    snapshots[id(value)] = (value, value.clone())
     return list(snapshots.values())
 
 
 def _restore_buffer_values(snapshots) -> None:
-    with torch.no_grad():
-        for base, version, value in snapshots:
-            if base._version != version:
-                base.copy_(value)
+    # Compare values rather than version counters: an update through
+    # `.data` bypasses the counter, and inference tensors have none.
+    for value, saved in snapshots:
+        mode = (
+            torch.inference_mode()
+            if getattr(value, "is_inference", lambda: False)()
+            else torch.no_grad()
+        )
+        with mode:
+            if not torch.equal(value, saved):
+                value.copy_(saved)
 
 
 @contextlib.contextmanager

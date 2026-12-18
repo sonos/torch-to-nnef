@@ -454,3 +454,50 @@ def test_fake_weight_export_does_not_copy_buffers(tmp_path, monkeypatch):
         frontend=Frontend.TORCH_EXPORT,
         skip_eager_forward=True,
     )
+
+
+class DataCounter(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("counter", torch.zeros(4))
+
+    def forward(self, x):
+        self.counter.data.add_(1)
+        return x + 1
+
+
+@pytest.mark.parametrize("inference", [False, True])
+def test_buffer_restore_without_version_counter(tmp_path, inference):
+    """`.data` updates and inference tensors bypass the version counter."""
+    if inference:
+        with torch.inference_mode():
+            model = Counter()
+    else:
+        model = DataCounter()
+    export_model_to_nnef(
+        model,
+        torch.ones(2) if inference else torch.ones(4),
+        tmp_path / "counter.nnef",
+        TractNNEF.latest(),
+        frontend=Frontend.JIT,
+    )
+    assert not model.counter.any()
+
+
+def test_view_buffer_snapshot_copies_only_the_view(monkeypatch):
+    big = torch.zeros(1000)
+    module = nn.Module()
+    module.register_buffer("head", big[:2])
+    clones = []
+    clone = torch.Tensor.clone
+
+    def counting_clone(tensor, *args, **kwargs):
+        clones.append(tensor.numel())
+        return clone(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "clone", counting_clone)
+    snapshots = export_module._snapshot_buffer_values([module])
+    assert clones == [2]
+    big[:2] = 5
+    export_module._restore_buffer_values(snapshots)
+    assert not big.any()

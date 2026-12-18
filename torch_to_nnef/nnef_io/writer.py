@@ -618,6 +618,11 @@ class Writer:
                 _publish_directory(staged, destination)
             else:
                 os.replace(staged, destination)
+        LOGGER.info(
+            "published NNEF %s: %s",
+            "directory" if kind is None else kind,
+            destination,
+        )
 
     def _emit_graph_files(self, graph, folder: str) -> None:
         self._write_tensors_from_operators(graph, folder)
