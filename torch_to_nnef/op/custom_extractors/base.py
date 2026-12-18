@@ -7,7 +7,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotFoundModuleExtractor,
     T2NErrorNotImplemented,
 )
-from torch_to_nnef.op.namespaces import CUSTOMOP_KIND as CUSTOMOP_KIND
+from torch_to_nnef.op.namespaces import CUSTOMOP_KIND
 
 
 class _ModuleInfoRegistery(type):
