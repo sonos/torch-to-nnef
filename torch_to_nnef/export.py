@@ -696,7 +696,7 @@ def _log_extensions_and_success(
 ) -> None:
     if "tract_registry tract_onnx" in active_custom_extensions:
         LOGGER.warning(
-            "This export uses nonzero-based selection and requires the "
+            "This export requires the "
             "tract_onnx registry. Enable --nnef-tract-onnx in the Tract CLI "
             "or register tract-onnx-opl in your custom runtime."
         )
