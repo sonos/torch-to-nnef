@@ -9,6 +9,7 @@ import torch
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.frontend import CAPTURE_FRONTENDS
+from torch_to_nnef.op.namespaces import QUANTIZED_STARTID, T2N_EXPORT_NAMESPACE
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -101,7 +102,7 @@ def test_native_quantized_dynamic_replay(
     )
     with tarfile.open(path) as archive:
         graph = archive.extractfile("graph.nnef").read().decode()
-        assert "torch_to_nnef_export" not in graph
+        assert T2N_EXPORT_NAMESPACE not in graph
         assert "native_linear(" not in graph
         weights = [
             member
@@ -173,7 +174,9 @@ def test_per_channel_capture_preserves_integer_weights(kind):
     model, weight = model_and_weight(True, kind)
     x = torch.randn(3, 4) if kind == "linear" else torch.randn(2, 2, 7)
     graph = capture_export_ir(model, (x,), ["x"], ["out"], TractNNEF.latest())
-    op = next(op for op in graph.op_nodes if op.kind.startswith("quantized::"))
+    op = next(
+        op for op in graph.op_nodes if op.kind.startswith(QUANTIZED_STARTID)
+    )
     packed_weight = op.inputs[1].data.weight()
     assert packed_weight.dtype == torch.qint8
     assert packed_weight.qscheme() == torch.per_channel_affine

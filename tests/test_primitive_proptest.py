@@ -122,6 +122,7 @@ def test_op_property(spec: OpSpec, frontend: Frontend) -> None:
             inputs=sample.inputs,
             inference_target=target,
             tolerance=spec.tolerance,
+            nondeterministic=spec.nondeterministic,
             frontend=frontend,
         )
 
@@ -211,6 +212,7 @@ def test_op_property_dynamic(spec: OpSpec, frontend: Frontend) -> None:
             inputs=sample.inputs,
             inference_target=target,
             tolerance=spec.tolerance,
+            nondeterministic=spec.nondeterministic,
             frontend=frontend,
             export_dynamic_shapes=shapes,
         )

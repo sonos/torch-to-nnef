@@ -1,0 +1,13 @@
+extension tract_registry tract_core;
+extension tract_registry tract_onnx;
+
+fragment torchvision_nms(boxes: tensor<scalar>, scores: tensor<scalar>, threshold: scalar)
+-> (indices: tensor<integer>)
+{
+    batched = unsqueeze(boxes, axes=[0]);
+    classified = unsqueeze(scores, axes=[0,1]);
+    limit = tract_core_cast(0, to='i64');
+    selected = tract_onnx_non_max_suppression(batched, classified, max_output_boxes_per_class=limit, iou_threshold=threshold);
+    column = slice(selected, axes=[1], begin=[2], end=[3]);
+    indices = squeeze(column, axes=[1]);
+}
