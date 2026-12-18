@@ -20,7 +20,6 @@ from ..shapes import (
     shape_st,
 )
 from ._common import (
-    NnefGapStage,
     OpSample,
     OpSpec,
     _unary_sample_st,
@@ -796,9 +795,7 @@ def _fractional_pool_specs() -> T.Tuple[OpSpec, ...]:
                 rank=2,
                 side=5,
             ),
-            "picks its pooling regions at random, so it carries the RNG "
-            "problem into a layer; it also fails before the emitter lookup",
-            stage=NnefGapStage.EXPORT_ERROR,
+            "no emitter for pooling over randomly selected regions",
             nondeterministic=True,
         ),
         gap_spec(
@@ -809,8 +806,7 @@ def _fractional_pool_specs() -> T.Tuple[OpSpec, ...]:
                 rank=3,
                 side=5,
             ),
-            "the 3-D form of `fractional_max_pool2d`, same RNG problem",
-            stage=NnefGapStage.EXPORT_ERROR,
+            "no emitter for 3-D pooling over randomly selected regions",
             nondeterministic=True,
         ),
     )
