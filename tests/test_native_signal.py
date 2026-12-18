@@ -5,6 +5,7 @@ import torch
 
 from tests.utils import check_model_io_test
 from torch_to_nnef.inference_target import TractNNEF
+from torch_to_nnef.utils import torch_version
 
 
 def _check(model, inputs, op, version="0.23.12"):
@@ -20,6 +21,8 @@ def _check(model, inputs, op, version="0.23.12"):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.int32, torch.float16])
 def test_native_cumsum(dtype):
+    if dtype == torch.float16 and torch_version() < "2.2.0":
+        pytest.skip("No float16 CPU cumsum kernel before PyTorch 2.2")
     _check(
         lambda x: x.cumsum(-2),
         (torch.arange(24).reshape(2, 3, 4).to(dtype),),
