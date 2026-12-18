@@ -24,10 +24,16 @@ import gc
 import json
 import logging
 import os
+import shutil
 import tarfile
 import tempfile
 import typing as T
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows: stale staging folders are left for the user
+    fcntl = None  # type: ignore[assignment]
 
 import ml_dtypes
 import nnef
@@ -408,9 +414,14 @@ def export_destination(
 
 
 _STAGING_PREFIX = ".nnef-"
-# Filesystems such as exFAT, SMB or some FUSE mounts refuse hard links.
+_STAGING_LOCK = ".lock"
+# Filesystems such as exFAT, FAT, SMB or some FUSE and overlay mounts refuse
+# hard links with one of these.
 _NO_LINK_ERRNOS = {
     errno.EPERM,
+    errno.EACCES,
+    errno.EINVAL,
+    errno.EXDEV,
     errno.ENOTSUP,
     errno.EOPNOTSUPP,
     errno.ENOSYS,
@@ -419,16 +430,54 @@ _NO_LINK_ERRNOS = {
 
 
 def _user_entries(directory: Path) -> T.List[Path]:
-    """Entries of directory, ignoring staging folders of other exports.
-
-    A killed export leaves its staging folder behind; it may also belong to
-    an export still running, so it is skipped, never removed.
-    """
+    """Entries of directory, ignoring the exporter's own staging entries."""
     return [
-        p
-        for p in directory.iterdir()
-        if not (p.name.startswith(_STAGING_PREFIX) and p.is_dir())
+        p for p in directory.iterdir() if not p.name.startswith(_STAGING_PREFIX)
     ]
+
+
+def _try_lock(path: Path):
+    """Return an open, exclusively locked file, or None if held elsewhere."""
+    file = open(path, "a", encoding="utf8")  # noqa: SIM115
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        file.close()
+        return None
+    return file
+
+
+def _remove_stale_staging(directory: Path) -> None:
+    """Remove staging folders whose export was killed.
+
+    A running export holds the lock in its staging folder, so only folders
+    with a lock nobody holds are removed, and never anything else.
+    """
+    if fcntl is None:
+        return
+    for entry in directory.glob(_STAGING_PREFIX + "*"):
+        lock = entry / _STAGING_LOCK
+        if entry.is_symlink() or not lock.is_file():
+            continue
+        held = _try_lock(lock)
+        if held is None:
+            continue
+        with held:
+            LOGGER.info("removing stale export staging folder: %s", entry)
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _staging_directory(parent: Path):
+    """A locked staging folder in parent, removed on exit."""
+    with tempfile.TemporaryDirectory(dir=parent, prefix=_STAGING_PREFIX) as tmp:
+        if fcntl is None:
+            yield Path(tmp)
+            return
+        lock = _try_lock(Path(tmp) / _STAGING_LOCK)
+        assert lock is not None, "a new staging folder cannot be locked"
+        with lock:
+            yield Path(tmp)
 
 
 def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
@@ -467,10 +516,48 @@ def _place_file(source: Path, target: Path) -> None:
     # placeholder: still no overwrite, without needing hard links.
     os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     try:
-        os.replace(source, target)
+        try:
+            os.replace(source, target)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            # A bind mount can share the device yet refuse to rename across
+            # it: copy next to the target, then rename within the target.
+            fd, partial = tempfile.mkstemp(
+                dir=target.parent, prefix=_STAGING_PREFIX, suffix=".partial"
+            )
+            os.close(fd)
+            try:
+                shutil.copyfile(source, partial)
+                os.replace(partial, target)
+            except BaseException:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(partial)
+                raise
     except BaseException:
-        target.unlink()
+        with contextlib.suppress(FileNotFoundError):
+            target.unlink()
         raise
+
+
+def _publish_new_directory(staged: Path, destination: Path) -> None:
+    """Publish staged as destination in one rename, never replacing one."""
+    try:
+        # Claim the name: a plain rename would silently replace an empty
+        # directory another process created meanwhile.
+        destination.mkdir()
+    except FileExistsError:
+        check_export_destination(destination, None)
+        _publish_directory(staged, destination)
+        return
+    try:
+        os.replace(staged, destination)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            destination.rmdir()
+        raise T2NErrorInvalidArgument(
+            f"Export directory changed during export: {destination}"
+        ) from exc
 
 
 def _publish_directory(staged: Path, destination: Path) -> None:
@@ -595,14 +682,16 @@ class Writer:
         destination.parent.mkdir(parents=True, exist_ok=True)
         check_export_destination(destination, kind)
         # An existing directory may be a mount point or a symlink: renaming
-        # over it would fail or replace the link, so stage inside it and move
-        # the entries in. Otherwise a sibling keeps the rename on one device.
+        # over it would fail or replace the link, so its entries are moved
+        # in. Staging stays next to it, out of the artifact, unless it lives
+        # on another device: then only staging inside keeps moves cheap.
         in_place = kind is None and destination.is_dir()
-        with tempfile.TemporaryDirectory(
-            dir=destination if in_place else destination.parent.absolute(),
-            prefix=_STAGING_PREFIX,
-        ) as tmp:
-            staged = Path(tmp) / destination.name
+        parent = destination.parent.absolute()
+        if in_place and destination.stat().st_dev != parent.stat().st_dev:
+            parent = destination
+        _remove_stale_staging(parent)
+        with _staging_directory(parent) as tmp:
+            staged = tmp / destination.name
             if kind is None:
                 staged.mkdir()
                 self._emit_graph_files(graph, str(staged))
@@ -616,6 +705,8 @@ class Writer:
             yield staged, destination
             if in_place:
                 _publish_directory(staged, destination)
+            elif kind is None:
+                _publish_new_directory(staged, destination)
             else:
                 os.replace(staged, destination)
         LOGGER.info(

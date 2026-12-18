@@ -501,3 +501,97 @@ def test_view_buffer_snapshot_copies_only_the_view(monkeypatch):
     big[:2] = 5
     export_module._restore_buffer_values(snapshots)
     assert not big.any()
+
+
+class GrowingCache(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("cache", torch.zeros(4))
+        self.linear = nn.Linear(4, 4)
+
+    def forward(self, x):
+        self.cache.data = torch.cat([self.cache, x])
+        return self.linear(x)
+
+
+def test_buffer_shape_change_is_restored(tmp_path):
+    model = GrowingCache().train()
+    cache = model.cache
+    # Tracing rejects the rebinding; the eager forward already grew the cache.
+    with pytest.raises(Exception, match="TensorRef.data"):
+        export_model_to_nnef(
+            model,
+            torch.ones(4),
+            tmp_path / "cache.nnef",
+            TractNNEF.latest(),
+            frontend=Frontend.JIT,
+        )
+    assert model.cache is cache
+    assert cache.shape == (4,) and not cache.any()
+    assert model.training and model.linear.weight.requires_grad
+
+
+def test_killed_export_staging_is_removed(tmp_path):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+    stale = tmp_path / ".nnef-killed"
+    (stale / "model.nnef").mkdir(parents=True)
+    (stale / "model.nnef" / "weight.dat").write_bytes(b"partial")
+    (stale / ".lock").touch()
+    assert _export_linear(path) == path
+    if writer.fcntl is not None:
+        assert not stale.exists()
+    assert not [p for p in path.iterdir() if p.name.startswith(".nnef-")]
+
+
+def test_running_export_staging_is_kept(tmp_path):
+    if writer.fcntl is None:
+        pytest.skip("staging locks need fcntl")
+    other = tmp_path / ".nnef-running"
+    other.mkdir()
+    with writer._try_lock(other / ".lock"):
+        _export_linear(tmp_path / "model.nnef")
+        assert other.is_dir()
+
+
+def test_new_directory_never_replaces_concurrent_one(tmp_path, monkeypatch):
+    path = tmp_path / "model.nnef"
+    target = TractNNEF.latest()
+
+    def concurrent_mkdir(*args, **kwargs):
+        path.mkdir()
+        (path / "notes.txt").write_text("other writer")
+
+    monkeypatch.setattr(target, "post_export", concurrent_mkdir)
+    with pytest.raises(T2NErrorInvalidArgument, match="must be empty"):
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.randn(2, 4),
+            path,
+            target,
+            compression_level=None,
+        )
+    assert [p.name for p in path.iterdir()] == ["notes.txt"]
+
+
+def test_cross_mount_rename_falls_back_to_copy(tmp_path, monkeypatch):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+    replace = writer.os.replace
+
+    def no_link(source, dest):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    def cross_device(source, dest):
+        if ".nnef-" in str(source) and ".partial" not in str(source):
+            raise OSError(errno.EXDEV, "Cross-device link")
+        replace(source, dest)
+
+    monkeypatch.setattr(writer.os, "link", no_link)
+    monkeypatch.setattr(writer.os, "replace", cross_device)
+    assert _export_linear(path) == path
+    assert {p.name for p in path.iterdir()} == {
+        "bias.dat",
+        "graph.nnef",
+        "weight.dat",
+    }

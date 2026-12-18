@@ -208,7 +208,14 @@ def _restore_buffer_values(snapshots) -> None:
             else torch.no_grad()
         )
         with mode:
-            if not torch.equal(value, saved):
+            if (
+                value.shape != saved.shape
+                or value.dtype != saved.dtype
+                or value.device != saved.device
+            ):
+                # The forward rebound the storage, e.g. through `.data`.
+                value.data = saved
+            elif not torch.equal(value, saved):
                 value.copy_(saved)
 
 
@@ -242,25 +249,35 @@ def _preserve_model_state(model, snapshot_buffers: bool = True):
         if snapshot_buffers
         else []
     )
-    try:
-        for param in trainable:
-            param.requires_grad = False
-        yield
-    finally:
-        _restore_buffer_values(snapshots)
+
+    def restore_slots():
         for mapping, name, tensor in slots:
             mapping[name] = tensor
         for module, name, cache in recurrent_caches:
             setattr(module, name, cache)
+
+    def restore_grads():
         for param in trainable:
             # A lazy parameter materializes in the eager forward, under
             # inference mode, and an inference tensor cannot require grad.
             if not getattr(param, "is_inference", lambda: False)():
                 param.requires_grad = True
+
+    def restore_modes():
         # train() recurses and would overwrite mixed train/eval modes.
         for module, training in modes:
             if training is not None:
                 module.training = training
+
+    # ExitStack runs every step even when one raises, last registered first.
+    with contextlib.ExitStack() as restore:
+        restore.callback(restore_modes)
+        restore.callback(restore_grads)
+        restore.callback(restore_slots)
+        restore.callback(_restore_buffer_values, snapshots)
+        for param in trainable:
+            param.requires_grad = False
+        yield
 
 
 def export_model_to_nnef(
