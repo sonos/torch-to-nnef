@@ -647,15 +647,17 @@ def conv_tbc(
 
 
 def _check_matmul_weight_support(weight_data, inference_target):
-    """Reject tract formats whose matmul kernels the target predates."""
-    if not isinstance(inference_target, TractNNEF):
-        return
+    """Require a compatible tract target before lowering packed weights."""
     if isinstance(weight_data, OpaqueTensorRef):
         weight_data = weight_data.opaque_tensor
     weight_type = type(weight_data)
     if isinstance(weight_data, OffloadedTensor):
         weight_type = weight_data.offloaded_tensor_type
     if issubclass(weight_type, QTensorTractDat):
+        if not isinstance(inference_target, TractNNEF):
+            raise T2NErrorNotImplemented(
+                f"{weight_type.FORMAT_NAME} matmul weights require TractNNEF"
+            )
         weight_type.check_matmul_weight_support(inference_target)
 
 
