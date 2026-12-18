@@ -8,7 +8,7 @@ from tests.utils import ModelWrapper
 from torch_to_nnef import TractNNEF, export_model_to_nnef
 
 
-def _sample(tmp_path, model, x, version):
+def _sample(tmp_path, model, x, version, *, repeat=False):
     target = TractNNEF(version, check_io=False)
     path = export_model_to_nnef(
         model=ModelWrapper(model).eval(),
@@ -20,11 +20,19 @@ def _sample(tmp_path, model, x, version):
     )
     src, dst = tmp_path / "input.npz", tmp_path / "out.npz"
     np.savez(src, x=x.numpy())
-    subprocess.run(
-        target.tract_cli.run_save_outputs_cmd_str(path, src, dst), check=True
-    )
-    with np.load(dst) as data:
-        return data[data.files[0]]
+
+    def run():
+        subprocess.run(
+            target.tract_cli.run_save_outputs_cmd_str(path, src, dst),
+            check=True,
+        )
+        with np.load(dst) as data:
+            return data[data.files[0]]
+
+    result = run()
+    if repeat:
+        assert not np.array_equal(result, run()), "Export froze a random draw"
+    return result
 
 
 @pytest.mark.parametrize("version", ["0.22.1", "0.23.11"])
@@ -33,7 +41,7 @@ def test_random(tmp_path, version, kind):
     def model(x):
         return x + getattr(torch, kind)(x if kind.endswith("like") else (4096,))
 
-    y = _sample(tmp_path, model, torch.zeros(4096), version)
+    y = _sample(tmp_path, model, torch.zeros(4096), version, repeat=True)
     assert y.shape == (4096,)
     if kind.startswith("randn"):
         assert abs(y.mean()) < 0.1 and abs(y.std() - 1) < 0.1

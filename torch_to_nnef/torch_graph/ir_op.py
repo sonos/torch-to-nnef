@@ -189,6 +189,10 @@ class InputsAlignBetweenAtenAndTorch:
             ATEN_WHERE: cls.aten_where,
             ATEN_NEW_ZEROS: cls.aten_new_zero,
             ATEN_ZEROS: cls.aten_zero,
+            "aten::rand": cls.aten_zero,
+            "aten::randn": cls.aten_zero,
+            "aten::rand_like": cls.aten_zero,
+            "aten::randn_like": cls.aten_zero,
             ATEN_ZERO_LIKE: cls.aten_zero,
             WIRED_CUSTOM_LSTM: cls.wired_custom_lstm,
         }

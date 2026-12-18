@@ -1,22 +1,7 @@
-"""Specs for the random-number operators.
+"""Random draws use independent PyTorch and tract generators.
 
-All untranslated today, so every spec carries `nnef_gap`; implementing
-one means deleting that field, not moving the spec.
-
-One reason covers nearly all of them: NNEF has no random primitive and
-tract has no RNG state, so there is nothing to lower these onto. That
-makes the family unusual: unlike the linalg gaps, closing these is a
-format question rather than a kernel question.
-
-Every spec here sets `nondeterministic=True`. Export and runtime stay
-measured; only the numerics axis is skipped, because comparing two
-independent draws would report the definition of the operator rather
-than anything about the exporter.
-
-The `fn(x.shape)` factories additionally fail *before* the emitter
-lookup: their inputs are all constant, so the constant-folding pass runs
-them first and dies. Folding an RNG op would bake a single draw into the
-graph, so that path has to keep rejecting them whatever else changes.
+Static property tests compare shape and dtype. Distribution and category
+invariants are covered in tests/test_sampling.py.
 """
 
 import typing as T
@@ -29,7 +14,7 @@ from ..shapes import shape_st
 from ._common import NnefGapStage, OpSample, OpSpec
 from ._gap_common import DEFAULT_DOMAIN, GapModule, bounded, gap_spec
 
-_NO_RNG = "NNEF has no random primitive and tract has no RNG state"
+_NO_RNG = "No matching sampling emitter for this distribution"
 _FOLDED = f"{_NO_RNG}; constant-folded before the emitter lookup"
 
 
@@ -68,19 +53,17 @@ def _inplace(op: str, *args):
 
 
 SPECS: T.Tuple[OpSpec, ...] = (
-    # -- sized from a shape: folded before the lookup --
-    gap_spec(
-        "rand",
-        _from_shape_st(lambda x: torch.rand(x.shape), "rand"),
-        _FOLDED,
-        stage=NnefGapStage.EXPORT_ERROR,
+    # -- sized from a shape --
+    OpSpec(
+        name="rand",
+        aten_ops=("rand",),
+        sample_st=_from_shape_st(lambda x: torch.rand(x.shape), "rand"),
         nondeterministic=True,
     ),
-    gap_spec(
-        "randn",
-        _from_shape_st(lambda x: torch.randn(x.shape), "randn"),
-        _FOLDED,
-        stage=NnefGapStage.EXPORT_ERROR,
+    OpSpec(
+        name="randn",
+        aten_ops=("randn",),
+        sample_st=_from_shape_st(lambda x: torch.randn(x.shape), "randn"),
         nondeterministic=True,
     ),
     gap_spec(
@@ -100,16 +83,16 @@ SPECS: T.Tuple[OpSpec, ...] = (
         nondeterministic=True,
     ),
     # -- shaped from a tensor --
-    gap_spec(
-        "rand_like",
-        _like_st(torch.rand_like, "rand_like"),
-        _NO_RNG,
+    OpSpec(
+        name="rand_like",
+        aten_ops=("rand_like",),
+        sample_st=_like_st(torch.rand_like, "rand_like"),
         nondeterministic=True,
     ),
-    gap_spec(
-        "randn_like",
-        _like_st(torch.randn_like, "randn_like"),
-        _NO_RNG,
+    OpSpec(
+        name="randn_like",
+        aten_ops=("randn_like",),
+        sample_st=_like_st(torch.randn_like, "randn_like"),
         nondeterministic=True,
     ),
     gap_spec(
@@ -189,18 +172,14 @@ SPECS: T.Tuple[OpSpec, ...] = (
         _NO_RNG,
         nondeterministic=True,
     ),
-    gap_spec(
-        "multinomial",
-        # Strictly positive weights: an all-zero row is a torch error,
-        # not an export question.
-        _like_st(
+    OpSpec(
+        name="multinomial",
+        aten_ops=("multinomial",),
+        sample_st=_like_st(
             lambda x: torch.multinomial(x.reshape(1, -1), 1),
             "multinomial",
             domain=Interval(0.1, 5.0),
         ),
-        f"{_NO_RNG}; evaluated during translation, where torch rejects "
-        "the zero-filled placeholder weights",
-        stage=NnefGapStage.EXPORT_ERROR,
         nondeterministic=True,
     ),
     # -- randomized activations --
