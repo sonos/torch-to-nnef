@@ -17,20 +17,18 @@ from torch_to_nnef.exceptions import (
     T2NErrorTorchNotFoundOp,
 )
 from torch_to_nnef.inference_target import InferenceTarget, TractNNEF
-from torch_to_nnef.op.aten import aten_ops_registry, aten_to_nnef_tensor_and_ops
+from torch_to_nnef.op.aten import aten_ops_registry
 from torch_to_nnef.op.aten.matmul import finalize_block_weight_uses
 from torch_to_nnef.op.custom_extractors import (
     CUSTOMOP_KIND,
     ModuleInfoExtractor,
 )
 from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
-from torch_to_nnef.op.extras import t2n_extra_to_nnef_tensor_and_ops
+from torch_to_nnef.op.dispatch import OP_DISPATCHERS
 from torch_to_nnef.op.helper import (
     add_nnef_operation,
     get_or_add_tensor_variable_in_nnef,
 )
-from torch_to_nnef.op.nms import emit_nms
-from torch_to_nnef.op.quantized import quantized_node_to_nnef_tensor_and_ops
 from torch_to_nnef.torch_graph import (
     MAP_TO_NOP,
     Data,
@@ -96,21 +94,10 @@ class TorchToNGraphExtractor:
         self.activated_custom_fragment_keys: T.Set[str] = set()
 
     def _op_nodes_to_nnef_operation(self, node, name_to_tensor, null_ref):
-        if node.kind == "torchvision::nms":
-            return emit_nms(
-                self.g, node, name_to_tensor, self._inference_target
-            )
-        if node.kind.startswith("aten::"):
-            return aten_to_nnef_tensor_and_ops(
-                self.g,
-                node,
-                name_to_tensor,
-                null_ref,
-                torch_graph=self._torch_ir_graph,
-                inference_target=self._inference_target,
-            )
-        if node.kind.startswith("t2n_extra::"):
-            return t2n_extra_to_nnef_tensor_and_ops(
+        namespace = node.kind.partition("::")[0]
+        dispatch = OP_DISPATCHERS.get(namespace)
+        if dispatch is not None:
+            return dispatch(
                 self.g,
                 node,
                 name_to_tensor,
@@ -123,15 +110,6 @@ class TorchToNGraphExtractor:
             self._torch_ir_graph.remap_node(node.outputs[0], node.inputs[0])
             return []
 
-        if node.kind.startswith("quantized::"):
-            return quantized_node_to_nnef_tensor_and_ops(
-                self.g,
-                node,
-                name_to_tensor,
-                null_ref,
-                torch_graph=self._torch_ir_graph,
-                inference_target=self._inference_target,
-            )
         if node.kind.startswith(CUSTOMOP_KIND):
             return ModuleInfoExtractor.get_by_kind(node.kind).convert_to_nnef(
                 self.g,

@@ -3,6 +3,9 @@ import torch
 
 from tests.utils import check_model_io_test
 from torch_to_nnef import TractNNEF
+from torch_to_nnef.exceptions import T2NErrorMissingOpEmitter
+from torch_to_nnef.op import torchvision as vision_ops
+from torch_to_nnef.op.helper import OpRegistry
 
 vision = pytest.importorskip("torchvision")
 
@@ -24,3 +27,13 @@ def test_nms(version, count):
         (boxes[:count], scores[:count]),
         TractNNEF(version),
     )
+
+
+def test_nms_requires_torchvision_registration(monkeypatch):
+    monkeypatch.setattr(vision_ops, "OP_REGISTRY", OpRegistry("torchvision"))
+    with pytest.raises(T2NErrorMissingOpEmitter, match="nms"):
+        check_model_io_test(
+            lambda x, s: vision.ops.nms(x, s, 0.5),
+            (torch.tensor([[0.0, 0.0, 4.0, 4.0]]), torch.ones(1)),
+            TractNNEF.latest(),
+        )
