@@ -13,14 +13,17 @@ from torch import nn
 from torch_to_nnef import (
     BufferRestore,
     Frontend,
+    KhronosNNEF,
     OnCheckFailure,
     TractNNEF,
     export_model_to_nnef,
 )
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
+    T2NErrorKhronosNNEFModuleLoad,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.inference_target import khronos
 from torch_to_nnef.model_wrapper import (
     ModuleViewEscapeError,
     isolated_module_view,
@@ -363,6 +366,37 @@ def _export_linear(path, compression=None, model=None):
         TractNNEF.latest(),
         compression_level=compression,
     )
+
+
+@pytest.mark.parametrize("compression", [None, 0])
+def test_khronos_check_reads_staged_export(tmp_path, compression):
+    path = tmp_path / "model.nnef"
+    export_model_to_nnef(
+        nn.Linear(4, 3).eval(),
+        torch.randn(2, 4),
+        path,
+        KhronosNNEF.latest(),
+        compression_level=compression,
+    )
+    published = path if compression is None else tmp_path / "model.nnef.tar"
+    assert [p.name for p in tmp_path.iterdir()] == [published.name]
+    assert published.is_dir() == (compression is None)
+
+
+def test_khronos_debug_bundle_from_directory_export(tmp_path, monkeypatch):
+    monkeypatch.setattr(khronos, "NNEFModule", _fail)
+    bundle = tmp_path / "bundle"
+    with pytest.raises(T2NErrorKhronosNNEFModuleLoad):
+        export_model_to_nnef(
+            nn.Linear(4, 3).eval(),
+            torch.randn(2, 4),
+            tmp_path / "model.nnef",
+            KhronosNNEF.latest(),
+            compression_level=None,
+            debug_bundle_path=bundle,
+            on_check_failure=OnCheckFailure.DISCARD,
+        )
+    assert (bundle / "nnef" / "graph.nnef").is_file()
 
 
 @pytest.mark.parametrize("compression", [None, 0, 1])

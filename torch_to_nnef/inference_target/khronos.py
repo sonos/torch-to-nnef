@@ -69,15 +69,21 @@ class KhronosNNEF(InferenceTarget):
     ):
         """Check io via the Torch interpreter of NNEF-Tools."""
         if self.check_io:
-            with tempfile.TemporaryDirectory() as td:
-                # reader decompression ill written in nnef-tools
-                # so uncompress here to avoid issue
-                with cd(td):
-                    # Handle both plain .tar and .tgz archives.
-                    path_str = str(exported_filepath)
-                    gz = path_str.endswith((".tgz", ".tar.gz"))
-                    cmd = ["tar", "-xzf" if gz else "-xf", path_str]
-                    subprocess.check_output(cmd)
+            with tempfile.TemporaryDirectory() as tmp:
+                if exported_filepath.is_dir():
+                    # A directory export (compression_level=None) is read
+                    # as is: tar cannot extract it.
+                    td = str(exported_filepath)
+                else:
+                    td = tmp
+                    # reader decompression ill written in nnef-tools
+                    # so uncompress here to avoid issue
+                    with cd(td):
+                        # Handle both plain .tar and .tgz archives.
+                        path_str = str(exported_filepath)
+                        gz = path_str.endswith((".tgz", ".tar.gz"))
+                        cmd = ["tar", "-xzf" if gz else "-xf", path_str]
+                        subprocess.check_output(cmd)
                 try:
                     nnef_mod = NNEFModule(td)
                 except (RuntimeError, ValueError, OSError, TypeError) as exp:
@@ -124,4 +130,6 @@ class KhronosNNEF(InferenceTarget):
                     fh,
                 )
             shutil.copytree(td, debug_bundle_path / "nnef")
-            shutil.copy(exported_filepath, debug_bundle_path / "nnef")
+            if not exported_filepath.is_dir():
+                # The directory export is already copied whole above.
+                shutil.copy(exported_filepath, debug_bundle_path / "nnef")
