@@ -1,10 +1,14 @@
 """Exports preserve the caller's model and the last usable artifact."""
 
+import errno
+from pathlib import Path
+
 import pytest
 import torch
 from torch import nn
 
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
+from torch_to_nnef import export as export_module
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
@@ -333,3 +337,120 @@ def test_rejected_buffer_mutation_preserves_value(tmp_path):
         )
     assert model.counter is original
     assert original.item() == 0
+
+
+def _export_linear(path, compression=None, model=None):
+    return export_model_to_nnef(
+        model if model is not None else nn.Linear(4, 3).eval(),
+        torch.randn(2, 4),
+        path,
+        TractNNEF.latest(),
+        compression_level=compression,
+    )
+
+
+@pytest.mark.parametrize("compression", [None, 0, 1])
+def test_wrong_destination_kind_rejected_before_forward(tmp_path, compression):
+    path = tmp_path / "model.nnef"
+    if compression is None:
+        path.write_bytes(b"user file")
+    else:
+        (tmp_path / f"model.nnef.{'tgz' if compression else 'tar'}").mkdir()
+    model = nn.Linear(4, 3)
+    model.register_forward_pre_hook(_fail)
+    with pytest.raises(T2NErrorInvalidArgument, match="directory"):
+        _export_linear(path, compression, model)
+
+
+def test_stale_staging_folder_does_not_block_export(tmp_path):
+    path = tmp_path / "model.nnef"
+    stale = path / ".nnef-killed"
+    stale.mkdir(parents=True)
+    assert _export_linear(path) == path
+    assert (path / "graph.nnef").is_file()
+    assert stale.is_dir()
+    (path / "graph.nnef").unlink()
+    with pytest.raises(T2NErrorInvalidArgument, match=r"contains .*\.dat"):
+        _export_linear(path)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_directory_publication_without_hard_links(tmp_path, monkeypatch, fail):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+    replace = writer.os.replace
+
+    def no_link(source, dest):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    def failing_replace(source, dest):
+        if Path(dest).name == "graph.nnef":
+            raise OSError("disk full")
+        replace(source, dest)
+
+    monkeypatch.setattr(writer.os, "link", no_link)
+    if fail:
+        monkeypatch.setattr(writer.os, "replace", failing_replace)
+        with pytest.raises(OSError, match="disk full"):
+            _export_linear(path)
+        assert not list(path.iterdir())
+    else:
+        assert _export_linear(path) == path
+        assert {p.name for p in path.iterdir()} == {
+            "bias.dat",
+            "graph.nnef",
+            "weight.dat",
+        }
+        assert (path / "graph.nnef").stat().st_size
+
+
+class Window(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.zeros(4))
+        self.register_buffer("head", self.state[:2])
+        self.alias = self.state
+
+    def forward(self, x):
+        self.state.add_(x)
+        return x + self.head.sum()
+
+
+def test_buffer_restore_keeps_views_and_aliases(tmp_path):
+    model = Window()
+    state, head = model.state, model.head
+    export_model_to_nnef(
+        model,
+        torch.ones(4),
+        tmp_path / "window.nnef",
+        TractNNEF.latest(),
+        frontend=Frontend.JIT,
+    )
+    assert model.state is state and model.head is head and model.alias is state
+    assert head.data_ptr() == state.data_ptr()
+    assert not state.any()
+    state.add_(1)
+    assert head.sum().item() == 2
+
+
+def test_lazy_module_exports(tmp_path):
+    model = nn.Sequential(nn.Linear(4, 4), nn.LazyBatchNorm1d()).eval()
+    export_model_to_nnef(
+        model, torch.randn(3, 4), tmp_path / "lazy.nnef", TractNNEF.latest()
+    )
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+def test_fake_weight_export_does_not_copy_buffers(tmp_path, monkeypatch):
+    monkeypatch.setattr(export_module, "_snapshot_buffer_values", _fail)
+    model = nn.BatchNorm1d(4).eval()
+    target = TractNNEF.latest()
+    target.check_io = False  # no eager reference outputs to compare
+    export_model_to_nnef(
+        model,
+        torch.randn(3, 4),
+        tmp_path / "bn.nnef",
+        target,
+        frontend=Frontend.TORCH_EXPORT,
+        skip_eager_forward=True,
+    )

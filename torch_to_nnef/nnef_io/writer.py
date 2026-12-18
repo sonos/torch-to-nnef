@@ -19,6 +19,7 @@ Also some minimal adaptation like code style have been done be pythonic.
 """
 
 import contextlib
+import errno
 import gc
 import json
 import logging
@@ -406,28 +407,85 @@ def export_destination(
     return Path(f"{base}.{kind}"), kind
 
 
+_STAGING_PREFIX = ".nnef-"
+# Filesystems such as exFAT, SMB or some FUSE mounts refuse hard links.
+_NO_LINK_ERRNOS = {
+    errno.EPERM,
+    errno.ENOTSUP,
+    errno.EOPNOTSUPP,
+    errno.ENOSYS,
+    errno.EMLINK,
+}
+
+
+def _user_entries(directory: Path) -> T.List[Path]:
+    """Entries of directory, ignoring staging folders of other exports.
+
+    A killed export leaves its staging folder behind; it may also belong to
+    an export still running, so it is skipped, never removed.
+    """
+    return [
+        p
+        for p in directory.iterdir()
+        if not (p.name.startswith(_STAGING_PREFIX) and p.is_dir())
+    ]
+
+
 def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
-    """Reject a destination that publishing would have to merge into."""
-    if kind is None and destination.is_dir() and any(destination.iterdir()):
-        # A directory can contain user files. Never merge or delete them.
+    """Reject a destination that publishing would fail on or merge into."""
+    if kind is None:
+        if destination.exists() and not destination.is_dir():
+            raise T2NErrorInvalidArgument(
+                f"Export directory path is not a directory: {destination}"
+            )
+        if destination.is_dir():
+            # A directory can contain user files. Never merge or delete them.
+            entries = _user_entries(destination)
+            if entries:
+                names = ", ".join(sorted(p.name for p in entries)[:5])
+                raise T2NErrorInvalidArgument(
+                    f"Export directory must be empty: {destination}"
+                    f" (contains {names})"
+                )
+    elif destination.is_dir():
         raise T2NErrorInvalidArgument(
-            f"Export directory must be empty: {destination}"
+            f"Export archive path is a directory: {destination}"
         )
+
+
+def _place_file(source: Path, target: Path) -> None:
+    """Publish source at target without replacing an existing file."""
+    try:
+        # The staging tree is on the same filesystem. link() creates a
+        # complete file exclusively, even if a writer races the check.
+        os.link(source, target)
+        return
+    except OSError as exc:
+        if exc.errno not in _NO_LINK_ERRNOS:
+            raise
+    # Claim the name exclusively, then rename the complete file over the
+    # placeholder: still no overwrite, without needing hard links.
+    os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    try:
+        os.replace(source, target)
+    except BaseException:
+        target.unlink()
+        raise
 
 
 def _publish_directory(staged: Path, destination: Path) -> None:
     """Publish the graph last without replacing late arrivals."""
-    # The staging directory itself is the only expected entry. A second
-    # export or an unrelated file may have appeared during verification.
-    if any(p.name != staged.parent.name for p in destination.iterdir()):
+    # A second export or an unrelated file may have appeared during
+    # verification. Staging folders, ours included, are not user entries.
+    if _user_entries(destination):
         raise T2NErrorInvalidArgument(
             f"Export directory changed during export: {destination}"
         )
 
-    def undo_link(source, target):
-        # A concurrent writer may already have replaced our link.
+    def undo_file(published, target):
+        # A concurrent writer may already have replaced our file.
         with contextlib.suppress(FileNotFoundError):
-            if os.path.samestat(source.stat(), target.lstat()):
+            if os.path.samestat(published, target.lstat()):
                 target.unlink()
 
     def undo_directory(target):
@@ -443,10 +501,8 @@ def _publish_directory(staged: Path, destination: Path) -> None:
                 target.mkdir()
                 rollback.callback(undo_directory, target)
             else:
-                # The staging tree is on the same filesystem. link() creates
-                # a complete file exclusively, even if a writer races the check.
-                os.link(source, target)
-                rollback.callback(undo_link, source, target)
+                _place_file(source, target)
+                rollback.callback(undo_file, target.lstat(), target)
         rollback.pop_all()
 
 
@@ -544,7 +600,7 @@ class Writer:
         in_place = kind is None and destination.is_dir()
         with tempfile.TemporaryDirectory(
             dir=destination if in_place else destination.parent.absolute(),
-            prefix=".nnef-",
+            prefix=_STAGING_PREFIX,
         ) as tmp:
             staged = Path(tmp) / destination.name
             if kind is None:

@@ -57,8 +57,11 @@ for each directory export.
 
 A new directory appears in a single rename. An existing empty directory
 keeps its identity, including when accessed through a symlink or mount point.
-This case requires hard-link support. Files become visible individually, with
-`graph.nnef` last. If publication fails, the exporter rolls back its entries.
+Files become visible individually, with `graph.nnef` last, and never replace
+a file that appeared meanwhile. On filesystems without hard links, such as
+exFAT or some network mounts, each name is first claimed by an empty file.
+If publication fails, the exporter rolls back its entries. Hidden `.nnef-*`
+folders left by an interrupted export are ignored and can be deleted.
 Use a new path or an archive when readers need the entire artifact to appear
 atomically.
 

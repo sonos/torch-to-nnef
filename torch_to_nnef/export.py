@@ -163,8 +163,52 @@ def _infer_outputs_via_forward(
             raise eager_err from meta_err
 
 
+def _has_data(tensor) -> bool:
+    if isinstance(tensor, (OpaqueTensor, OpaqueTensorRef)):
+        return False
+    uninitialized = getattr(torch.nn.parameter, "UninitializedTensorMixin", ())
+    if uninitialized and isinstance(tensor, uninitialized):
+        return False
+    if tensor.device.type == "meta" or tensor.numel() == 0:
+        return False
+    try:
+        # pylint: disable-next=import-outside-toplevel
+        from torch._subclasses.fake_tensor import FakeTensor
+    except ImportError:
+        return True
+    return not isinstance(tensor, FakeTensor)
+
+
+def _snapshot_buffer_values(modules):
+    """Copy each buffer's base tensor once, before a forward may mutate it.
+
+    The registered tensors stay in place, so attributes, views and parameters
+    sharing them keep seeing one tensor. Restoring the base also restores its
+    views, and an unchanged version counter skips the write.
+    """
+    snapshots = {}
+    with torch.no_grad():
+        for module in modules:
+            for value in module._buffers.values():
+                if value is None or not _has_data(value):
+                    continue
+                base = value
+                while base._base is not None:
+                    base = base._base
+                if id(base) not in snapshots:
+                    snapshots[id(base)] = (base, base._version, base.clone())
+    return list(snapshots.values())
+
+
+def _restore_buffer_values(snapshots) -> None:
+    with torch.no_grad():
+        for base, version, value in snapshots:
+            if base._version != version:
+                base.copy_(value)
+
+
 @contextlib.contextmanager
-def _preserve_model_state(model):
+def _preserve_model_state(model, snapshot_buffers: bool = True):
     """Keep original bindings, including aliases, without copying weights."""
     # Frozen ScriptModules can have no training attribute.
     modes = [
@@ -187,30 +231,27 @@ def _preserve_model_state(model):
         if hasattr(module, name)
     ]
     trainable = [p for p in model.parameters() if p.requires_grad]
+    # The eager forward can update buffers even when capture later fails.
+    snapshots = (
+        _snapshot_buffer_values(module for module, _ in modes)
+        if snapshot_buffers
+        else []
+    )
     try:
         for param in trainable:
             param.requires_grad = False
-        # The eager forward can update buffers even when capture later fails.
-        # Share one working copy per buffer across all its registrations.
-        copies = {}
-        with torch.no_grad():
-            for module, _ in modes:
-                for name, value in list(module._buffers.items()):
-                    if value is None or isinstance(
-                        value, (OpaqueTensor, OpaqueTensorRef)
-                    ):
-                        continue
-                    if id(value) not in copies:
-                        copies[id(value)] = value.clone()
-                    module._buffers[name] = copies[id(value)]
         yield
     finally:
+        _restore_buffer_values(snapshots)
         for mapping, name, tensor in slots:
             mapping[name] = tensor
         for module, name, cache in recurrent_caches:
             setattr(module, name, cache)
         for param in trainable:
-            param.requires_grad = True
+            # A lazy parameter materializes in the eager forward, under
+            # inference mode, and an inference tensor cannot require grad.
+            if not getattr(param, "is_inference", lambda: False)():
+                param.requires_grad = True
         # train() recurses and would overwrite mixed train/eval modes.
         for module, training in modes:
             if training is not None:
@@ -537,7 +578,14 @@ def export_model_to_nnef(
     )
     _import_extra_modules(mods_to_import, strict_extra_imports)
 
-    with _preserve_model_state(model):
+    # torch.export traces on fake tensors, so with no eager forward nothing
+    # touches the real buffers and copying them would only cost memory.
+    with _preserve_model_state(
+        model,
+        snapshot_buffers=not (
+            frontend == Frontend.TORCH_EXPORT and skip_eager_forward
+        ),
+    ):
         # Auto-apply the JIT-only export hardening chain when the input is
         # a `torch.jit.ScriptModule`. The chain is a no-op on already-clean
         # graphs, so the only cost on a well-behaved JIT artifact is the
