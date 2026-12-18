@@ -639,19 +639,22 @@ class LateBuffer(nn.Module):
     def __init__(self):
         super().__init__()
         self.linear = nn.Linear(4, 4)
+        self.built = False
 
     def forward(self, x):
-        if "table" not in self._buffers:
+        if not self.built:
             self.register_buffer("table", torch.ones(4))
+            self.built = True
         return self.linear(x) + self.table
 
 
-def test_registrations_added_by_forward_are_dropped(tmp_path):
+def test_registrations_added_by_forward_are_kept_unwrapped(tmp_path):
     model = LateBuffer()
     export_model_to_nnef(
         model, torch.randn(2, 4), tmp_path / "late.nnef", TractNNEF.latest()
     )
-    assert "table" not in model._buffers
+    assert type(model.table) is torch.Tensor
+    model(torch.randn(2, 4))
 
 
 def test_lazy_module_stays_trainable(tmp_path):
@@ -709,7 +712,7 @@ def test_failed_verification_names_destination(tmp_path, monkeypatch, caplog):
 
 def test_restore_failure_does_not_fail_export(tmp_path, monkeypatch, caplog):
     def broken_copy(self, *args, **kwargs):
-        raise RuntimeError("copy not supported")
+        raise TypeError("copy not supported")
 
     model = Counter()
     original = model.counter

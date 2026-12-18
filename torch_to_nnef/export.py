@@ -35,6 +35,7 @@ from torch_to_nnef.nnef_io.writer import (
 from torch_to_nnef.op.fragment import FRAGMENTS, Fragment
 from torch_to_nnef.op.quantized import torch_qtensor_to_ntensor
 from torch_to_nnef.tensor import (
+    NamedTensor,
     OpaqueTensorRef,
     QTensor,
     apply_name_to_tensor_in_module,
@@ -239,7 +240,7 @@ def _restore_buffer_values(snapshots) -> None:
                     changed = True
                 if changed:
                     value.copy_(saved)
-        except (RuntimeError, NotImplementedError) as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             LOGGER.warning(
                 "could not restore a %s buffer of shape %s after export: %s",
                 value.dtype,
@@ -281,9 +282,11 @@ def _preserve_model_state(model, snapshot_buffers: bool = True):
 
     def restore_slots():
         for mapping, original in slots:
-            # Drop what the forward registered, e.g. a lazily built cache.
-            for name in [n for n, _ in mapping.items() if n not in original]:
-                del mapping[name]
+            # The forward may register a cache once and remember it did, so
+            # keep new entries; only take off the exporter's name wrapper.
+            for name, tensor in list(mapping.items()):
+                if name not in original and isinstance(tensor, NamedTensor):
+                    mapping[name] = tensor._fp_tensor
             for name, tensor in original.items():
                 mapping[name] = tensor
         for module, name, cache in recurrent_caches:
@@ -303,11 +306,21 @@ def _preserve_model_state(model, snapshot_buffers: bool = True):
                 module.training = training
 
     # ExitStack runs every step even when one raises, last registered first.
+    def guarded(step, *args):
+        # The artifact may already be published: report a step that fails
+        # instead of turning a good export into an error.
+        try:
+            step(*args)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            LOGGER.warning(
+                "could not restore model state after export: %s", exc
+            )
+
     with contextlib.ExitStack() as restore:
-        restore.callback(restore_modes)
-        restore.callback(restore_grads)
-        restore.callback(restore_slots)
-        restore.callback(_restore_buffer_values, snapshots)
+        restore.callback(guarded, restore_modes)
+        restore.callback(guarded, restore_grads)
+        restore.callback(guarded, restore_slots)
+        restore.callback(guarded, _restore_buffer_values, snapshots)
         for param in trainable:
             param.requires_grad = False
         yield
