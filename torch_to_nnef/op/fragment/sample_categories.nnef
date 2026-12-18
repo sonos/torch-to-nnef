@@ -1,0 +1,10 @@
+extension tract_registry tract_onnx;
+
+fragment sample_categories(weights: tensor<scalar>, shape: integer[], count: integer, result: integer[])
+-> (indices: tensor<integer>)
+{
+    matrix = reshape(weights, shape=shape);
+    scaled = div(matrix, max_reduce(matrix, axes=[1]));
+    draws = tract_onnx_multinomial(log(scaled), dtype=7, sample_size=count);
+    indices = reshape(draws, shape=result);
+}

@@ -29,6 +29,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorTorchOpTranslatedDifferently,
     T2NErrorTorchUnableToTraceData,
 )
+from torch_to_nnef.op.namespaces import ATEN_STARTID
 from torch_to_nnef.tensor import OpaqueTensorRef
 from torch_to_nnef.torch_graph.ir_data import (
     Data,
@@ -76,10 +77,14 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_GATHER,
     ATEN_GELU,
     ATEN_GROUPED_MM,
+    ATEN_INDEX_ADD,
+    ATEN_INDEX_COPY,
+    ATEN_INDEX_FILL,
     ATEN_INDEX_REDUCE,
     ATEN_INDEX_REDUCE_,
     ATEN_INT,
     ATEN_ISIN,
+    ATEN_LINALG_MATRIX_NORM,
     ATEN_LINALG_NORM,
     ATEN_LINALG_VECTOR_NORM,
     ATEN_LINEAR,
@@ -87,12 +92,18 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_MASKED_FILL,
     ATEN_MASKED_FILL_,
     ATEN_MATMUL,
+    ATEN_MULTINOMIAL,
     ATEN_NEW_EMPTY,
     ATEN_NEW_ONES,
     ATEN_NEW_ZEROS,
+    ATEN_NORM,
     ATEN_ONES_LIKE,
     ATEN_PROD,
     ATEN_QUANTILE,
+    ATEN_RAND,
+    ATEN_RAND_LIKE,
+    ATEN_RANDN,
+    ATEN_RANDN_LIKE,
     ATEN_REPEAT_INTERLEAVE,
     ATEN_SCALAR_TENSOR,
     ATEN_SCALED_DOT_PRODUCT_ATTENTION,
@@ -101,7 +112,6 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_SEARCHSORTED,
     ATEN_SELECT,
     ATEN_SIZE_KIND,
-    ATEN_STARTID,
     ATEN_SUB,
     ATEN_SUB_,
     ATEN_TO,
@@ -118,6 +128,7 @@ from torch_to_nnef.torch_graph.torch_const import (
     MAP_TO_TENSOR_FN,
     NONETYPE_KIND,
     NUMTOTENSOR_KIND,
+    PYTHONOP_KIND,
     TUPLETYPE_KIND,
     WIRED_CUSTOM_LSTM,
     WIRED_CUSTOM_LSTM_CELL,
@@ -165,8 +176,8 @@ class InputsAlignBetweenAtenAndTorch:
             ATEN_INDEX_REDUCE: cls.aten_scatter_reduce,
             ATEN_INDEX_REDUCE_: cls.aten_scatter_reduce,
             ATEN_ISIN: cls.aten_isin,
-            "aten::norm": cls.aten_norm,
-            "aten::linalg_matrix_norm": cls.aten_linalg_norm,
+            ATEN_NORM: cls.aten_norm,
+            ATEN_LINALG_MATRIX_NORM: cls.aten_linalg_norm,
             ATEN_LINALG_NORM: cls.aten_linalg_norm,
             ATEN_LINALG_VECTOR_NORM: cls.aten_linalg_norm,
             ATEN_LOGSPACE: cls.aten_logspace,
@@ -189,6 +200,10 @@ class InputsAlignBetweenAtenAndTorch:
             ATEN_WHERE: cls.aten_where,
             ATEN_NEW_ZEROS: cls.aten_new_zero,
             ATEN_ZEROS: cls.aten_zero,
+            ATEN_RAND: cls.aten_zero,
+            ATEN_RANDN: cls.aten_zero,
+            ATEN_RAND_LIKE: cls.aten_zero,
+            ATEN_RANDN_LIKE: cls.aten_zero,
             ATEN_ZERO_LIKE: cls.aten_zero,
             WIRED_CUSTOM_LSTM: cls.wired_custom_lstm,
         }
@@ -667,9 +682,9 @@ INFER_RULES = {
     # tracer hands us an int it can't otherwise disambiguate, raising
     # a cast error. The output shape always equals the input shape so
     # we short-circuit shape inference instead of calling op_ref.
-    "aten::index_add": InferRule(None, 1, identity=True),
-    "aten::index_copy": InferRule(None, 1, identity=True),
-    "aten::index_fill": InferRule(None, 1, identity=True),
+    ATEN_INDEX_ADD: InferRule(None, 1, identity=True),
+    ATEN_INDEX_COPY: InferRule(None, 1, identity=True),
+    ATEN_INDEX_FILL: InferRule(None, 1, identity=True),
     # `aten::bucketize` / `aten::searchsorted`: torch's overload
     # resolver fails on the shape-inference re-execution when the
     # tracer hands all-zero placeholder tensors (the dispatcher
@@ -759,7 +774,7 @@ class TorchOp:
         data_nodes: ReactiveNamedItemDict,
         traced_module,
     ) -> "TorchOp":
-        if node.kind() == "prim::PythonOp":
+        if node.kind() == PYTHONOP_KIND:
             # pylint: disable-next=import-outside-toplevel
             from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 
@@ -870,6 +885,12 @@ class TorchOp:
         ).
 
         """
+        if self.kind == ATEN_MULTINOMIAL:
+            # Shape replay uses zero-filled weights, an invalid distribution.
+            weights, count = self.args[:2]
+            return weights.new_zeros(
+                (*weights.shape[:-1], count), dtype=torch.long
+            )
         if self.op_ref is not None:
             if self.kind in MAP_TO_TENSOR_FN:
                 args = self.args
@@ -883,7 +904,7 @@ class TorchOp:
                     )
                     self.inputs[1].data.set_data(subargs[0])
                     subargs = tuple(subargs)
-                return getattr(tensor, self.kind.replace(ATEN_STARTID, ""))(
+                return getattr(tensor, self.kind.removeprefix(ATEN_STARTID))(
                     *subargs
                 )
 

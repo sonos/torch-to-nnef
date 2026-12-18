@@ -1,22 +1,7 @@
-import tarfile
-
 import pytest
 import torch
 
-from tests.utils import check_model_io_test
-from torch_to_nnef.inference_target import TractNNEF
-
-
-def _check(model, inputs, op, version=None):
-    def inspect_graph(_, path):
-        with tarfile.open(path) as archive:
-            graph = archive.extractfile("graph.nnef").read().decode()
-        assert f" = {op}(" in graph
-
-    target = TractNNEF.latest() if version is None else TractNNEF(version)
-    check_model_io_test(
-        model, inputs, target, callback_post_export=inspect_graph
-    )
+from tests.utils import check_native_op
 
 
 @pytest.mark.parametrize(
@@ -29,7 +14,7 @@ def _check(model, inputs, op, version=None):
     ],
 )
 def test_pointwise(model, op):
-    _check(model, (torch.randn(3, 8),), "tract_core_" + op)
+    check_native_op(model, (torch.randn(3, 8),), "tract_core_" + op)
 
 
 @pytest.mark.skipif(
@@ -54,7 +39,7 @@ def test_clamped_swiglu(version, dtype, expected):
             (up.float().clamp(-limit, limit) + 1) * g * torch.sigmoid(alpha * g)
         )
 
-    _check(
+    check_native_op(
         lambda g, u: activation(g, u, 1.702, 7.0),
         (
             torch.tensor(
@@ -78,8 +63,8 @@ def test_clamped_swiglu(version, dtype, expected):
     ],
 )
 def test_exact_gelu_version_gate(version, op):
-    _check(torch.nn.GELU(), (torch.randn(2, 3),), op, version)
+    check_native_op(torch.nn.GELU(), (torch.randn(2, 3),), op, version)
 
 
 def test_tensor_exponent():
-    _check(torch.pow, (torch.rand(2, 3), torch.rand(2, 3)), "pow")
+    check_native_op(torch.pow, (torch.rand(2, 3), torch.rand(2, 3)), "pow")

@@ -18,6 +18,7 @@ from torch_to_nnef.op.helper import (
     get_or_add_tensor_variable_in_nnef,
     pick_axis,
 )
+from torch_to_nnef.op.namespaces import ATEN_STARTID
 from torch_to_nnef.torch_graph import PythonConstant
 
 LOGGER = logging.getLogger(__name__)
@@ -832,7 +833,7 @@ def _freq_handler(op_name, torch_fn, g, node, name_to_tensor):
         isinstance(n_node, PythonConstant) and isinstance(n_node.data, int)
     ):
         raise T2NErrorNotImplemented(
-            f"aten::{op_name}: dynamic n not supported"
+            f"{ATEN_STARTID}{op_name}: dynamic n not supported"
         )
     d_val = 1.0
     if (
@@ -1344,7 +1345,9 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
     """Map PyTorch: 'aten:istft' to NNEF.
 
     Implements `torch.istft` for the common case (onesided=True,
-    normalized=False, return_complex=False, length=None). Decomposition:
+    normalized=False, return_complex=False, length=None). Tract 0.23.12
+    supports native synthesis for static even-sized frames with a constant
+    window. The fallback uses the following decomposition:
 
       1. Build the Hermitian-symmetric full spectrum on the freq axis.
       2. Inverse FFT on the freq axis, divide by n_fft.
@@ -1371,6 +1374,80 @@ def istft(g, node, name_to_tensor, inference_target, **kwargs):
     inp = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
     out_name = node.outputs[0].export_name
     _emit = _make_shape_overriding_emit(g, node, name_to_tensor)
+
+    # Tract's one-sided mirror excludes the Nyquist bin. Odd frames
+    # have no Nyquist bin. Keep the pulsifiable decomposition for streams.
+    if (
+        inference_target.version >= "0.23.12"
+        and n_fft % 2 == 0
+        and not inference_target.has_dynamic_axes
+        and (
+            window_node.data is not None
+            or isinstance(window_node, PythonConstant)
+        )
+    ):
+        window = (
+            window_node.data
+            if window_node.data is not None
+            else torch.ones(win_len)
+        )
+        win_ref = get_or_add_tensor_variable_in_nnef(
+            g,
+            PythonConstant(
+                name=f"{out_name}_istft_window",
+                data=_istft_pad_window(window, n_fft),
+            ),
+            name_to_tensor,
+        )
+        axes = list(range(input_node.rank))
+        axes[-3], axes[-2] = axes[-2], axes[-3]
+        frames = _emit(
+            "transpose",
+            inputs=inp,
+            attrs={"axes": axes},
+            suffix="_istft_frames",
+            new_shape=leading + (frames_size, n_fft // 2 + 1, 2),
+        )
+        length = (frames_size - 1) * hop + n_fft
+        audio = _emit(
+            "tract_core_istft",
+            inputs=frames,
+            attrs={
+                "axis": freq_axis,
+                "frame": n_fft,
+                "stride": hop,
+                "window": "custom",
+                "custom_window": nnef.Identifier(win_ref.name),
+                "onesided": True,
+                "norm": "window-product",
+            },
+            suffix="_istft_complex",
+            new_shape=leading + (length, 2),
+        )
+        crop = n_fft // 2 if center else 0
+        # Keep the crop off the frame axis. In 0.23.12 PushSliceUp
+        # can otherwise apply sample offsets to the input frame count.
+        interleaved = _emit(
+            "reshape",
+            inputs=audio,
+            attrs={"axis_start": freq_axis, "axis_count": 2, "shape": [-1]},
+            suffix="_istft_interleaved",
+            new_shape=leading + (2 * length,),
+        )
+        add_single_output_op(
+            g,
+            node,
+            name_to_tensor,
+            "slice",
+            inputs=interleaved,
+            attrs={
+                "axes": [freq_axis],
+                "begin": [2 * crop],
+                "end": [2 * (length - crop)],
+                "stride": [2],
+            },
+        )
+        return ["tract_core"]
 
     # 1. Hermitian-symmetric full spectrum on the freq axis.
     full_spec = _istft_hermitian_full_spec(
