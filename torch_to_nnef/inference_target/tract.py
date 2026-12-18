@@ -4,6 +4,7 @@ NOTE: interaction are done with *Nix tty system in mind, no support for Windows
 
 """
 
+import contextlib
 import enum
 import logging
 import os
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import typing as T
 import urllib.request
+import uuid
 from copy import deepcopy
 from datetime import datetime
 from functools import cached_property
@@ -1138,9 +1140,22 @@ def _write_debug_bundle(
         tract_cli=tract_cli,
     )
     if debug_bundle_path.name.endswith((".tgz", ".tar.gz")):
-        # Never overwrite an existing artifact on the verification error path.
-        with tarfile.open(debug_bundle_path, "x:gz") as archive:
-            archive.add(bundle_dir, arcname=bundle_dir.name)
+        # A rerun while debugging must replace the bundle of the previous run,
+        # or the user replays a stale artifact. Write beside it and rename,
+        # so a failure never leaves a truncated bundle; the unpacked folder is
+        # then kept, as the only copy of this run's diagnostics.
+        # Not mkstemp: its 0600 mode would carry over to the bundle.
+        tmp_name = debug_bundle_path.with_name(
+            f".{debug_bundle_path.name}.{uuid.uuid4().hex}.tmp"
+        )
+        try:
+            with tarfile.open(tmp_name, "x:gz") as archive:
+                archive.add(bundle_dir, arcname=bundle_dir.name)
+            os.replace(tmp_name, debug_bundle_path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
         shutil.rmtree(bundle_dir)
         LOGGER.info("debug bundle built at %s", debug_bundle_path)
     else:

@@ -1572,3 +1572,36 @@ def test_closure_forward_probe_keeps_buffer_snapshots(tmp_path, monkeypatch):
     assert path.is_file()
     assert torch.equal(layer.offset, torch.ones(1))
     assert torch.equal(model(x), x + 1)
+
+
+def test_rerun_replaces_packed_debug_bundle(tmp_path, monkeypatch):
+    from torch_to_nnef.inference_target import tract
+
+    target = TractNNEF.latest()
+    monkeypatch.setattr(tract, "dump_environment_versions", lambda *args: None)
+    monkeypatch.setattr(
+        tract,
+        "debug_dumper_pytorch_to_onnx_to_nnef",
+        lambda *args, **kwargs: False,
+    )
+    debug = tmp_path / "debug.tgz"
+    for message in ("first run", "second run"):
+
+        def mismatch(*args, message=message, **kwargs):
+            raise tract.T2NErrorTract(message)
+
+        monkeypatch.setattr(type(target.tract_cli), "assert_io", mismatch)
+        with pytest.raises(tract.T2NErrorTract, match=message):
+            export_model_to_nnef(
+                nn.Linear(4, 3),
+                torch.ones(2, 4),
+                tmp_path / "model.nnef",
+                target,
+                debug_bundle_path=debug,
+                on_check_failure=OnCheckFailure.DISCARD,
+            )
+    # A stale bundle would make the user replay the first run's artifact.
+    with tarfile.open(debug, "r:gz") as saved:
+        log = saved.extractfile("debug/torch_to_nnef/io_iso_error.log")
+        assert log.read().decode() == "second run"
+    assert list(tmp_path.iterdir()) == [debug]
