@@ -1,6 +1,7 @@
 """Exports preserve the caller's model and the last usable artifact."""
 
 import errno
+import functools
 import os
 import tarfile
 from pathlib import Path
@@ -9,10 +10,20 @@ import pytest
 import torch
 from torch import nn
 
-from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
+from torch_to_nnef import (
+    Frontend,
+    OnCheckFailure,
+    TractNNEF,
+    export_model_to_nnef,
+)
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
+)
+from torch_to_nnef.model_wrapper import (
+    ModuleViewEscapeError,
+    isolated_module_view,
+    module_view_isolates,
 )
 from torch_to_nnef.nnef_io import publication, writer
 from torch_to_nnef.tensor import model_state
@@ -32,12 +43,14 @@ def test_failed_export_never_publishes(
     path = tmp_path / "model.nnef"
 
     def export():
+        # Keeping applies to verification only; serialization never keeps.
         return export_model_to_nnef(
             nn.Linear(4, 3).eval(),
             torch.randn(2, 4),
             path,
             target,
             compression_level=compression,
+            on_check_failure=OnCheckFailure.DISCARD,
         )
 
     if compression is not None:
@@ -730,8 +743,10 @@ def test_failed_verification_names_destination(tmp_path, monkeypatch, caplog):
             path,
             target,
             compression_level=None,
+            on_check_failure="discard",
         )
     assert f"nothing was published to {path}" in caplog.text
+    assert "on_check_failure='keep'" in caplog.text
     assert "debug_bundle_path" in caplog.text
 
 
@@ -1053,6 +1068,7 @@ def test_tract_debug_bundle_preserves_artifact(
             target,
             compression_level=compression,
             debug_bundle_path=debug,
+            on_check_failure=OnCheckFailure.DISCARD,
         )
     assert caught.value is error
     bundle = debug / "torch_to_nnef"
@@ -1292,3 +1308,267 @@ def test_jit_meta_probe_does_not_poison_real_trace(tmp_path):
     x = torch.ones(2, 4, requires_grad=True)
     model(x).sum().backward()
     assert torch.equal(x.grad, torch.ones_like(x))
+
+
+def _failed_check_export(path, compression, policy=OnCheckFailure.KEEP):
+    target = TractNNEF.latest()
+    target.post_export = _fail
+    return export_model_to_nnef(
+        nn.Linear(4, 3).eval(),
+        torch.randn(2, 4),
+        path,
+        target,
+        compression_level=compression,
+        on_check_failure=policy,
+    )
+
+
+@pytest.mark.parametrize(
+    ("compression", "kept_name"),
+    [
+        (None, "model.check-failed.nnef"),
+        (0, "model.check-failed.nnef.tar"),
+        (1, "model.check-failed.nnef.tgz"),
+    ],
+)
+def test_failed_check_keeps_artifact_beside_destination(
+    tmp_path, compression, kept_name
+):
+    path = tmp_path / "model.nnef"
+    if compression is not None:
+        previous = _export_linear(path, compression)
+        original = previous.read_bytes()
+    with pytest.raises(RuntimeError, match="injected failure") as caught:
+        _failed_check_export(path, compression)
+    kept = tmp_path / kept_name
+    if compression is None:
+        assert sorted(p.name for p in tmp_path.iterdir()) == [kept_name]
+        assert (kept / "graph.nnef").is_file()
+    else:
+        assert sorted(tmp_path.iterdir()) == sorted([kept, previous])
+        assert previous.read_bytes() == original
+        with tarfile.open(kept) as archive:
+            assert "graph.nnef" in archive.getnames()
+    notes = getattr(caught.value, "__notes__", None)
+    if notes is not None:
+        assert any(str(kept) in note for note in notes)
+
+
+@pytest.mark.parametrize("compression", [0, 1])
+def test_failed_check_replaces_earlier_failed_archive(tmp_path, compression):
+    path = tmp_path / "model.nnef"
+    suffix = ".tgz" if compression else ".tar"
+    kept = tmp_path / f"model.check-failed.nnef{suffix}"
+    kept.write_bytes(b"stale")
+    with pytest.raises(RuntimeError, match="injected failure"):
+        _failed_check_export(path, compression)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [kept.name]
+    assert tarfile.is_tarfile(kept)
+
+
+def test_failed_check_never_merges_into_earlier_failed_directory(tmp_path):
+    path = tmp_path / "model.nnef"
+    earlier = tmp_path / "model.check-failed.nnef"
+    earlier.mkdir()
+    (earlier / "user.txt").write_text("keep me")
+    with pytest.raises(RuntimeError, match="injected failure"):
+        _failed_check_export(path, None)
+    assert sorted(p.name for p in earlier.iterdir()) == ["user.txt"]
+    assert (earlier / "user.txt").read_text() == "keep me"
+    assert (tmp_path / "model.check-failed_1.nnef" / "graph.nnef").is_file()
+    assert not path.exists()
+
+
+def test_failed_check_fills_an_empty_failed_directory(tmp_path):
+    path = tmp_path / "model.nnef"
+    (tmp_path / "model.check-failed.nnef").mkdir()
+    with pytest.raises(RuntimeError, match="injected failure"):
+        _failed_check_export(path, None)
+    assert (tmp_path / "model.check-failed.nnef" / "graph.nnef").is_file()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "model.check-failed.nnef"
+    ]
+
+
+@pytest.mark.parametrize("compression", [None, 0])
+def test_failed_check_discard_leaves_nothing(tmp_path, compression):
+    with pytest.raises(RuntimeError, match="injected failure"):
+        _failed_check_export(tmp_path / "model.nnef", compression, "discard")
+    assert not list(tmp_path.iterdir())
+
+
+def test_failed_keep_still_raises_check_error(tmp_path, monkeypatch, caplog):
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    monkeypatch.setattr(publication.os, "replace", refuse)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        _failed_check_export(tmp_path / "model.nnef", 0)
+    assert not list(tmp_path.iterdir())
+    assert "could not keep the artifact" in caplog.text
+    assert "staged artifact" in caplog.text
+
+
+def test_unknown_check_failure_policy_rejected_before_forward(tmp_path):
+    model = nn.Linear(4, 3)
+    model.register_forward_pre_hook(_fail)
+    with pytest.raises(T2NErrorInvalidArgument, match="on_check_failure"):
+        export_model_to_nnef(
+            model,
+            torch.randn(2, 4),
+            tmp_path / "model.nnef",
+            TractNNEF.latest(),
+            on_check_failure="publish",
+        )
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        ("model.nnef", "model.check-failed.nnef"),
+        ("model.nnef.tgz", "model.check-failed.nnef.tgz"),
+        ("model.v2.nnef.tar", "model.v2.check-failed.nnef.tar"),
+    ],
+)
+def test_check_failed_name_keeps_nnef_ending(tmp_path, name, kept):
+    kind = None if name.endswith(".nnef") else name.rsplit(".", 1)[1]
+    assert publication.check_failed_destination(tmp_path / name, kind) == (
+        tmp_path / kept
+    )
+
+
+class _WeightNormConv(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.utils.parametrizations.weight_norm(nn.Conv1d(2, 2, 3))
+
+    def forward(self, x):
+        return self.conv(x)
+
+
+@pytest.mark.parametrize(
+    "frontend",
+    [
+        Frontend.JIT,
+        pytest.param(
+            Frontend.TORCH_EXPORT,
+            marks=pytest.mark.skipif(
+                torch_version() < "2.6.0", reason="requires torch.export"
+            ),
+        ),
+    ],
+)
+def test_parametrized_module_exports_without_eager_forward(tmp_path, frontend):
+    # Parametrized modules refuse copy(): views must not depend on it.
+    model = _WeightNormConv().eval()
+    x = torch.randn(1, 2, 8)
+    expected = model(x)
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        x,
+        tmp_path / "model.nnef",
+        target,
+        frontend=frontend,
+        skip_eager_forward=True,
+    )
+    assert nn.utils.parametrize.is_parametrized(model.conv, "weight")
+    assert torch.equal(model(x), expected)
+
+
+def _hook_forward(record):
+    # Mirrors accelerate's add_hook_to_module: forward becomes
+    # partial(new_forward, module), calling the module's `_old_forward`.
+    def new_forward(module, *args, **kwargs):
+        record.append(module)
+        return module._old_forward(*args, **kwargs)
+
+    return new_forward
+
+
+def test_view_rebinds_partial_forward():
+    record = []
+    layer = nn.Linear(2, 2)
+    layer._old_forward = layer.forward
+    layer.forward = functools.partial(_hook_forward(record), layer)
+    view = isolated_module_view(layer)
+    view._parameters["weight"] = nn.Parameter(torch.zeros(2, 2))
+    view._parameters["bias"] = nn.Parameter(torch.zeros(2))
+    assert torch.equal(view(torch.ones(1, 2)), torch.zeros(1, 2))
+    assert record == [view]
+    assert layer.weight.abs().sum() > 0
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+def test_fake_probe_never_runs_hooked_caller_module(tmp_path):
+    record = []
+    layer = nn.Linear(4, 3)
+    layer._old_forward = layer.forward
+    layer.forward = functools.partial(_hook_forward(record), layer)
+    model = nn.Sequential(layer).eval()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        torch.randn(2, 4),
+        tmp_path / "model.nnef",
+        target,
+        frontend=Frontend.TORCH_EXPORT,
+        skip_eager_forward=True,
+    )
+    assert record
+    assert all(module is not layer for module in record)
+
+
+class _ClosureForward(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("offset", torch.ones(1))
+        owner = self
+
+        def forward(x):
+            # Reaches the module through a closure, not through `self`.
+            return x + owner.offset
+
+        self.forward = forward
+
+
+def test_closure_over_module_is_not_isolated():
+    model = nn.Sequential(_ClosureForward())
+    with pytest.raises(ModuleViewEscapeError, match="closes over a module"):
+        isolated_module_view(model)
+    assert not module_view_isolates(model)
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+def test_closure_forward_probe_keeps_buffer_snapshots(tmp_path, monkeypatch):
+    from torch_to_nnef import export as export_module
+
+    snapshots = []
+    preserve = export_module.preserve_model_state
+
+    def spy(model, snapshot_buffers=True):
+        snapshots.append(snapshot_buffers)
+        return preserve(model, snapshot_buffers=snapshot_buffers)
+
+    monkeypatch.setattr(export_module, "preserve_model_state", spy)
+    layer = _ClosureForward()
+    model = nn.Sequential(layer).eval()
+    target = TractNNEF.latest()
+    target.check_io = False
+    x = torch.randn(2, 4)
+    path = export_model_to_nnef(
+        model,
+        x,
+        tmp_path / "model.nnef",
+        target,
+        frontend=Frontend.TORCH_EXPORT,
+        skip_eager_forward=True,
+    )
+    # The probe ran on the model itself, so its buffers must be restorable.
+    assert snapshots == [True]
+    assert path.is_file()
+    assert torch.equal(layer.offset, torch.ones(1))
+    assert torch.equal(model(x), x + 1)

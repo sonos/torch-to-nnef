@@ -5,6 +5,7 @@ import logging as log
 import typing as T
 from collections.abc import KeysView, ValuesView
 from copy import copy
+from enum import Enum
 from pathlib import Path
 
 import torch
@@ -23,10 +24,15 @@ from torch_to_nnef.model_wrapper import (
     check_io_names,
     infer_outputs_via_forward,
     isolated_module_view,
+    module_view_isolates,
     unfold_model_io,
 )
 from torch_to_nnef.nnef_graph import TorchToNGraphExtractor
-from torch_to_nnef.nnef_io.publication import check_export_destination
+from torch_to_nnef.nnef_io.publication import (
+    OnCheckFailure,
+    check_export_destination,
+    keep_failed_export,
+)
 from torch_to_nnef.nnef_io.tensor_export import (
     export_tensors_from_disk_to_nnef,
     export_tensors_to_nnef,
@@ -86,6 +92,7 @@ def export_model_to_nnef(
     skip_eager_forward: bool = False,
     frontend: T.Union[Frontend, str] = Frontend.AUTO,
     export_dynamic_shapes=None,
+    on_check_failure: T.Union[OnCheckFailure, str] = OnCheckFailure.KEEP,
 ) -> Path:
     """Main entrypoint of this library.
 
@@ -255,6 +262,19 @@ def export_model_to_nnef(
             an eager forward and falls back to a meta forward if the eager run
             fails (e.g., a `t2n_extra` op lacks a CPU kernel).
 
+        on_check_failure: OnCheckFailure or str (default: OnCheckFailure.KEEP)
+            What happens to the artifact when the inference target's output
+            check (such as `check_io`) fails. The export raises either way
+            and never publishes to `file_path_export`.
+            OnCheckFailure.KEEP publishes it beside the destination with a
+            `.check-failed` marker before `.nnef`, for example
+            `model.check-failed.nnef.tgz`, replacing an earlier failed
+            archive; a nonempty failed directory moves to the next name,
+            such as `model.check-failed_1.nnef`. If it cannot be kept (a
+            read-only parent, or staging on another device), it is removed
+            with a warning. OnCheckFailure.DISCARD always removes it.
+            Serialization failures always remove the incomplete artifact.
+
     Returns:
         Path: the path to the exported artifact.
             - If `compression_level is None`: returns the
@@ -295,12 +315,7 @@ def export_model_to_nnef(
         True
 
     """
-    try:
-        frontend = Frontend(frontend)
-    except (ValueError, TypeError) as exc:
-        raise T2NErrorInvalidArgument(
-            f"Unknown frontend: {frontend!r}"
-        ) from exc
+    frontend = _parse_enum(Frontend, frontend, "frontend")
     # an empty spec asks for no dynamic shapes, as resolve_frontend reads it
     if not export_dynamic_shapes:
         export_dynamic_shapes = None
@@ -309,6 +324,9 @@ def export_model_to_nnef(
         raise T2NErrorInvalidArgument(
             "export_dynamic_shapes requires frontend='torch_export'"
         )
+    on_check_failure = _parse_enum(
+        OnCheckFailure, on_check_failure, "on_check_failure"
+    )
     if isinstance(file_path_export, str):
         file_path_export = Path(file_path_export)
     set_lib_log_level(log_level)
@@ -350,11 +368,15 @@ def export_model_to_nnef(
 
     # torch.export traces on fake tensors, so with no eager forward nothing
     # touches the real buffers and copying them would only cost memory. An
-    # output check may still run the real model to get reference outputs.
-    snapshot_buffers = not (
+    # output check may still run the real model to get reference outputs,
+    # and a model the view cannot isolate runs its probe on itself.
+    isolate = (
         frontend == Frontend.TORCH_EXPORT
         and skip_eager_forward
-        and not getattr(inference_target, "check_io", False)
+        and module_view_isolates(model)
+    )
+    snapshot_buffers = not (
+        isolate and not getattr(inference_target, "check_io", False)
     )
     # Enter the writer only once the graph is ready, but exit it last.
     # A failure while leaving eval mode must discard the staged artifact.
@@ -383,24 +405,15 @@ def export_model_to_nnef(
             )
             model = harden_jit_for_export(model, args)
 
-        # Run forward once to capture outputs under safe modes
-        if frontend == Frontend.TORCH_EXPORT and skip_eager_forward:
-            # pylint: disable-next=import-outside-toplevel
-            from torch_to_nnef.torch_graph.export_weights import (
-                fake_model_weights,
-            )
-
-            # Neither the probe nor capture may retain fake registrations
-            # or initialization flags on the caller or on the other pass.
-            probe = isolated_module_view(model)
-            with fake_model_weights(probe, args) as (fake_args, _):
-                outs = infer_outputs_via_forward(probe, fake_args, False)
-            del probe
-            model = isolated_module_view(model)
-        else:
-            outs = infer_outputs_via_forward(model, args, skip_eager_forward)
-            # Eager execution may have registered trainable children.
-            track_new_state()
+        model, outs = _probe_outputs(
+            model,
+            args,
+            fake_weights=frontend == Frontend.TORCH_EXPORT
+            and skip_eager_forward,
+            isolate=isolate,
+            skip_eager_forward=skip_eager_forward,
+            track_new_state=track_new_state,
+        )
         apply_name_to_tensor_in_module(model)
         outs = ensure_tuple_io(outs)
 
@@ -453,22 +466,60 @@ def export_model_to_nnef(
                         staged,
                         debug_bundle_path=debug_bundle_path,
                     )
-                except Exception:
-                    # Errors name the staged copy, which is deleted on exit.
-                    LOGGER.error(
-                        "export verification failed: nothing was published to"
-                        " %s and the staged artifact %s is removed%s",
-                        exported_filepath,
+                except Exception as exc:
+                    _handle_check_failure(
+                        exc,
+                        on_check_failure,
                         staged,
-                        ""
-                        if debug_bundle_path
-                        else "; pass debug_bundle_path to keep a copy",
+                        exported_filepath,
+                        debug_bundle_path,
                     )
                     raise
     _log_extensions_and_success(
         active_custom_extensions, inference_target, exported_filepath
     )
     return exported_filepath
+
+
+def _probe_outputs(
+    model,
+    args,
+    fake_weights: bool,
+    isolate: bool,
+    skip_eager_forward: bool,
+    track_new_state,
+):
+    """Run forward once to capture outputs under safe modes.
+
+    Returns the module to capture, which is an isolated view when the
+    probe ran on fake weights through one, and the probe outputs.
+    """
+    if not fake_weights:
+        outs = infer_outputs_via_forward(model, args, skip_eager_forward)
+        # Eager execution may have registered trainable children.
+        track_new_state()
+        return model, outs
+
+    # pylint: disable-next=import-outside-toplevel
+    from torch_to_nnef.torch_graph.export_weights import fake_model_weights
+
+    if not isolate:
+        # A forward closing over the caller's module would bypass a view's
+        # fake weights and run real ones. Probe the model itself instead:
+        # fake_model_weights restores the weights it swaps, and the caller
+        # keeps buffer snapshots on for this case.
+        with fake_model_weights(model, args) as (fake_args, _):
+            outs = infer_outputs_via_forward(model, fake_args, False)
+        track_new_state()
+        return model, outs
+
+    # Neither the probe nor capture may retain fake registrations or
+    # initialization flags on the caller or on the other pass.
+    probe = isolated_module_view(model)
+    with fake_model_weights(probe, args) as (fake_args, _):
+        outs = infer_outputs_via_forward(probe, fake_args, False)
+    del probe
+    return isolated_module_view(model), outs
 
 
 def _build_nnef_graph_and_fragments(
@@ -545,6 +596,52 @@ def _build_nnef_graph_and_fragments(
     active_custom_fragments.update(definitions)
     del graph_extractor
     return nnef_graph, active_custom_extensions, active_custom_fragments
+
+
+_E = T.TypeVar("_E", bound=Enum)
+
+
+def _parse_enum(kind: T.Type[_E], value, name: str) -> _E:
+    """Accept an enum member or its string value, naming valid choices."""
+    try:
+        return kind(value)
+    except (ValueError, TypeError) as exc:
+        raise T2NErrorInvalidArgument(
+            f"Unknown {name}: {value!r}, expected one of"
+            f" {[member.value for member in kind]}"
+        ) from exc
+
+
+def _handle_check_failure(
+    exc: BaseException,
+    on_check_failure: OnCheckFailure,
+    staged: Path,
+    exported_filepath: Path,
+    debug_bundle_path: T.Optional[Path],
+) -> None:
+    """Keep or discard an artifact that failed verification, and say so."""
+    kept = None
+    if on_check_failure == OnCheckFailure.KEEP:
+        kept = keep_failed_export(staged, exported_filepath)
+    if kept is not None:
+        message = (
+            f"export verification failed: nothing was published to"
+            f" {exported_filepath}; the unverified artifact is kept at {kept}"
+        )
+    else:
+        # Errors name the staged copy, which is deleted on exit.
+        message = (
+            f"export verification failed: nothing was published to"
+            f" {exported_filepath} and the staged artifact {staged} is removed"
+        )
+        if on_check_failure == OnCheckFailure.DISCARD:
+            message += "; pass on_check_failure='keep' to keep it"
+        if not debug_bundle_path:
+            message += "; pass debug_bundle_path to keep a replayable copy"
+    LOGGER.error(message)
+    # Logs can be muted by log_level: the error itself names the outcome.
+    if hasattr(exc, "add_note"):
+        exc.add_note(message)
 
 
 def _log_extensions_and_success(

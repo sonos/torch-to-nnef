@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Added
+
+- **`on_check_failure`** (core): `export_model_to_nnef` takes an `OnCheckFailure` string enum (`"keep"` or `"discard"`, exported as `torch_to_nnef.OnCheckFailure`) that decides what happens to an artifact whose output check (`check_io`) fails. The export raises in both cases and never publishes to `file_path_export`. `"keep"`, the default, publishes the artifact beside it with a `.check-failed` marker before `.nnef`, such as `model.check-failed.nnef.tgz`, and names that path in the error; `"discard"` removes it.
+
 ## [0.27.0] - 2026-12-17
 
 ### Added

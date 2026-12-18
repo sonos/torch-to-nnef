@@ -7,13 +7,73 @@ import os
 import shutil
 import tempfile
 import typing as T
+from enum import Enum
 from pathlib import Path
 
 from torch_to_nnef.exceptions import T2NErrorInvalidArgument
 
 LOGGER = logging.getLogger(__name__)
 
+
+class OnCheckFailure(str, Enum):
+    """Choose what happens to an artifact that fails output verification.
+
+    Passed as `on_check_failure` to `export_model_to_nnef`, as a member or
+    its string value. It applies when the inference target's output check
+    fails, such as Tract's `check_io` comparison with PyTorch. Either way
+    the export raises the check error and `file_path_export` is left as it
+    was: a previous archive there stays in place, and no directory is
+    created.
+
+    The artifact was fully serialized, so it is usually worth keeping: a
+    small tolerance drift on a long export should not cost the whole run.
+    An artifact whose serialization failed is incomplete and is always
+    removed, whatever this setting.
+
+    Kept artifact naming inserts `.check-failed` before `.nnef`, so the
+    `.nnef`, `.nnef.tar` or `.nnef.tgz` ending tract reads is unchanged:
+
+    | Destination         | Kept artifact                    |
+    |---------------------|----------------------------------|
+    | `model.nnef/`       | `model.check-failed.nnef/`       |
+    | `model.nnef.tar`    | `model.check-failed.nnef.tar`    |
+    | `model.nnef.tgz`    | `model.check-failed.nnef.tgz`    |
+
+    A later failure replaces an earlier failed archive. A failed directory
+    that is not empty is never merged into or deleted: the next one is
+    named `model.check-failed_1.nnef`, then `_2`, and so on. The error log
+    and the exception notes (Python 3.11+) name the kept path.
+
+    Examples:
+        Keep the unverified archive to inspect or run it anyway:
+
+        >>> from torch_to_nnef import OnCheckFailure
+        >>> OnCheckFailure("keep") is OnCheckFailure.KEEP
+        True
+
+        Leave nothing on disk, for example in CI:
+
+        >>> OnCheckFailure("discard") is OnCheckFailure.DISCARD
+        True
+    """
+
+    KEEP = "keep"
+    """Publish it beside the destination under a `.check-failed` name.
+
+    If that is impossible, the artifact is removed with a warning and the
+    check error is still raised. This happens when the parent directory is
+    read-only, or the staging folder sits inside a destination on another
+    device.
+    """
+
+    DISCARD = "discard"
+    """Remove it, leaving nothing new on disk."""
+
+
 _STAGING_PREFIX = ".nnef-"
+_CHECK_FAILED_MARKER = ".check-failed"
+# Bounds the search for a free name when earlier failed directories remain.
+_MAX_CHECK_FAILED_NAMES = 100
 # Filesystems such as exFAT, FAT, SMB or some FUSE and overlay mounts refuse
 # hard links with one of these.
 _NO_LINK_ERRNOS = {
@@ -143,6 +203,62 @@ def _publish_directory(staged: Path, destination: Path) -> None:
             else:
                 _place_file(source, target, rollback)
         rollback.pop_all()
+
+
+def _check_failed_name(name: str, index: int) -> str:
+    # Keep the `.nnef`, `.nnef.tar` or `.nnef.tgz` ending readers rely on.
+    marker = _CHECK_FAILED_MARKER + (f"_{index}" if index else "")
+    pos = name.rfind(".nnef")
+    if pos < 0:
+        return name + marker
+    return name[:pos] + marker + name[pos:]
+
+
+def check_failed_destination(destination: Path, kind: T.Optional[str]) -> Path:
+    """Return where an artifact that failed verification can be kept.
+
+    An earlier failed archive is replaced, as a published one would be. A
+    directory is never merged into, so a nonempty one moves to the next
+    indexed name.
+    """
+    for index in range(_MAX_CHECK_FAILED_NAMES):
+        candidate = destination.with_name(
+            _check_failed_name(destination.name, index)
+        )
+        try:
+            check_export_destination(candidate, kind)
+        except T2NErrorInvalidArgument:
+            continue
+        return candidate
+    raise T2NErrorInvalidArgument(
+        f"No free name to keep the artifact that failed verification beside"
+        f" {destination}: remove old {_CHECK_FAILED_MARKER} artifacts"
+    )
+
+
+def keep_failed_export(staged: Path, destination: Path) -> T.Optional[Path]:
+    """Publish a staged artifact that failed verification beside destination.
+
+    Returns the kept path, or None when it could not be kept. The
+    verification error must still reach the caller, so this never raises.
+    """
+    # Destination checks only tell a directory from an archive.
+    kind = None if staged.is_dir() else "archive"
+    try:
+        target = check_failed_destination(destination, kind)
+        if kind is None:
+            _publish_new_directory(staged, target)
+        else:
+            os.replace(staged, target)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        # Staging inside a destination on another device cannot be renamed
+        # beside it; copying a large artifact on an error path is not worth
+        # the time and disk.
+        LOGGER.warning(
+            "could not keep the artifact that failed verification: %s", exc
+        )
+        return None
+    return target
 
 
 @contextlib.contextmanager

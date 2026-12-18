@@ -5,13 +5,15 @@ ie: Cases where inputs or outputs of a model contains:
 
 """
 
+import contextlib
+import functools
 import logging as log
 import typing as T
 from collections import OrderedDict
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
-from types import MethodType
+from types import FunctionType, MethodType
 
 import numpy as np
 import torch
@@ -388,20 +390,64 @@ def unfold_model_io(model, args, outs, input_names, output_names):
     )
 
 
+class ModuleViewEscapeError(RuntimeError):
+    """A module holds a callable the isolated view cannot rebind."""
+
+
+def _blank_module(module):
+    """Create an instance of module's class without running any constructor.
+
+    `copy()` goes through `__reduce_ex__`, which parametrized modules (such
+    as `nn.utils.parametrizations.weight_norm`) refuse on purpose so that
+    pickling them must use `state_dict()`. The view only needs an empty
+    instance of the same class: the caller fills its `__dict__` with private
+    containers, and that dictionary is all `copy()` would have restored for
+    a regular module. Slots live outside `__dict__`, so they are copied here.
+    """
+    view = object.__new__(type(module))
+    for cls in type(module).__mro__:
+        slots = cls.__dict__.get("__slots__", ())
+        for slot in (slots,) if isinstance(slots, str) else slots:
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            with contextlib.suppress(AttributeError):
+                object.__setattr__(
+                    view, slot, object.__getattribute__(module, slot)
+                )
+    return view
+
+
+def _closure_refs(func: FunctionType):
+    """Yield what a function captured through closure cells and defaults."""
+    for cell in func.__closure__ or ():
+        try:
+            yield cell.cell_contents
+        except ValueError:  # an empty cell, not yet assigned
+            continue
+    yield from func.__defaults__ or ()
+    yield from (func.__kwdefaults__ or {}).values()
+
+
 def isolated_module_view(model):
-    """Isolate metadata-only execution without copying weights."""
+    """Isolate metadata-only execution without copying weights.
+
+    Raises:
+        ModuleViewEscapeError: if a module stores a function that closes
+            over a module of the tree. Running it would reach the caller's
+            module instead of the view, so the caller must not rely on the
+            view for isolation (see `module_view_isolates`).
+    """
     # pylint: disable-next=import-outside-toplevel
     from torch_to_nnef.torch_graph.jit_utils import is_script_module
 
     # ScriptModule's native copy owns its attribute slots. Reassigning its
     # Python wrappers would reconnect those slots to the original module.
     modules = list(model.modules())
+    module_ids = {id(module) for module in modules}
     memo = {
-        id(module): copy(
-            getattr(module, "_actual_script_module", module)
-            if is_script_module(module)
-            else module
-        )
+        id(module): copy(getattr(module, "_actual_script_module", module))
+        if is_script_module(module)
+        else _blank_module(module)
         for module in modules
     }
 
@@ -416,6 +462,24 @@ def isolated_module_view(model):
             # in this tree. Leave external callback owners untouched.
             memo[id(value)] = MethodType(
                 value.__func__, memo[id(value.__self__)]
+            )
+        elif kind is functools.partial:
+            # accelerate's add_hook_to_module replaces `forward` with
+            # `partial(new_forward, module)`: without rebinding, the view
+            # would run the caller's module with its real weights.
+            memo[id(value)] = functools.partial(
+                private(value.func),
+                *private(value.args),
+                **private(value.keywords),
+            )
+        elif kind is FunctionType and any(
+            id(ref) in module_ids for ref in _closure_refs(value)
+        ):
+            # A closure cannot be rebound to the view without rewriting
+            # its cells, which other references to the function share.
+            raise ModuleViewEscapeError(
+                f"{value.__qualname__} closes over a module of the exported"
+                " model"
             )
         elif kind in (dict, OrderedDict):
             result = kind()
@@ -443,6 +507,22 @@ def isolated_module_view(model):
     return memo[id(model)]
 
 
+def module_view_isolates(model) -> bool:
+    """Tell whether `isolated_module_view` can isolate this model.
+
+    When it cannot, metadata-only passes run on the model itself, as they
+    did before views existed, and buffer snapshots must stay on so that the
+    model state is restored afterwards. Building the view costs one shallow
+    copy per module and no tensor data.
+    """
+    try:
+        isolated_module_view(model)
+    except ModuleViewEscapeError as exc:
+        LOGGER.info("metadata-only forward runs on the model itself: %s", exc)
+        return False
+    return True
+
+
 def infer_outputs_via_forward(
     model: torch.nn.Module,
     args: T.Tuple[T.Any, ...],
@@ -467,9 +547,13 @@ def infer_outputs_via_forward(
         return a
 
     def _meta_forward():
-        return _try_forward(
-            isolated_module_view(model), tuple(_to_meta(a) for a in args)
-        )
+        try:
+            view = isolated_module_view(model)
+        except ModuleViewEscapeError:
+            # Same as before views existed: meta inputs cannot update real
+            # tensors in place, and the exporter restores registrations.
+            view = model
+        return _try_forward(view, tuple(_to_meta(a) for a in args))
 
     if skip_eager_forward:
         try:
