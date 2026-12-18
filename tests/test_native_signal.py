@@ -8,14 +8,15 @@ from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.utils import torch_version
 
 
-def _check(model, inputs, op, version="0.23.12"):
+def _check(model, inputs, op, version=None):
     def inspect_graph(_, path):
         with tarfile.open(path) as archive:
             graph = archive.extractfile("graph.nnef").read().decode()
-        assert op + "(" in graph
+        assert f" = {op}(" in graph
 
+    target = TractNNEF.latest() if version is None else TractNNEF(version)
     check_model_io_test(
-        model, inputs, TractNNEF(version), callback_post_export=inspect_graph
+        model, inputs, target, callback_post_export=inspect_graph
     )
 
 
@@ -27,7 +28,6 @@ def test_native_cumsum(dtype):
         lambda x: x.cumsum(-2),
         (torch.arange(24).reshape(2, 3, 4).to(dtype),),
         "tract_core_cumsum",
-        "0.23.11",
     )
 
 
@@ -44,10 +44,16 @@ def test_native_istft(shape, center):
     _check(model, (torch.randn(shape),), "tract_core_istft")
 
 
-def test_old_cumsum_fragment():
-    _check(
-        lambda x: x.cumsum(0), (torch.randn(4, 5),), "tract_cumsum", "0.22.1"
-    )
+@pytest.mark.parametrize(
+    "version,op",
+    [
+        ("0.22.1", "tract_cumsum"),
+        ("0.23.8", "tract_cumsum"),
+        ("0.23.9", "tract_core_cumsum"),
+    ],
+)
+def test_cumsum_version_gate(version, op):
+    _check(lambda x: x.cumsum(0), (torch.randn(4, 5),), op, version)
 
 
 def test_rectangular_istft():
