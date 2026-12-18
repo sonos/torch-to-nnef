@@ -338,7 +338,7 @@ def _grid_sampler_2d_sample_st() -> st.SearchStrategy[OpSample]:
     return _draw()
 
 
-# Resize is available from tract 0.23.2. These interpolation cases still
+# Resize is available from tract 0.23.3. These interpolation cases still
 # exceed the f32 APPROXIMATE tolerance (1e-6) on tract 0.23.11.
 _RESIZE_XFAIL = (
     "tract 0.23.11 interpolation differs from PyTorch by more than "

@@ -16,13 +16,14 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
     T2NErrorTorchJitTraceFailed,
 )
+from torch_to_nnef.op.namespaces import T2N_STARTID
 from torch_to_nnef.tensor.named import NamedTensor, find_fake_mode
 from torch_to_nnef.tensor.utils import get_named_parameters
 from torch_to_nnef.utils import select_ctx_disable_torch_fn, torch_version
 
 LOGGER = logging.getLogger(__name__)
 
-IR_OPAQUE_NAME = "t2n::opaque_tensor_expand"
+IR_OPAQUE_NAME = T2N_STARTID + "opaque_tensor_expand"
 
 # Since pytorch 2.4 added: `torch.library.custom_op`
 # we can trace with jit.trace with meta reference

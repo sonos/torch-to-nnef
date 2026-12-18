@@ -11,6 +11,7 @@ on:
       - "uv.lock"
       - "pyproject.toml"
       - "torch_to_nnef/**"
+      - "tests/conftest.py"
       - "packages/**"
       - ".github/workflows/locked-workspace.yml"
   workflow_dispatch:
@@ -25,7 +26,13 @@ concurrency:
 jobs:
   locked:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     env:
+      # Round-robin sharding relies on the same collection order on each runner.
+      PYTHONHASHSEED: "1"
       MODELS: "1"
       PYTHONWARNINGS: "ignore"
     steps:
@@ -33,21 +40,21 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: Cache uv
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/uv
-          key: uv-locked-${{ hashFiles('uv.lock') }}
-          restore-keys: |
-            uv-locked-
+          # The locked NumPy 2.2.6 has a Linux wheel for 3.13.
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
       - name: Sync the exact locked graph
         # Fails if uv.lock is out of date with pyproject (defends the lock too).
         run: uv sync --locked --group test
       - name: Core unit suite against locked deps
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
         # Mirrors ci-core's py313 env, but uses uv.lock versions instead of the
         # tox-pinned torch. Heavy zoo / proptest / fft suites stay in tox.
         run: |
-          uv run --no-sync pytest -q -m "not ci_skip" -x \
+          uv run --no-sync pytest -q -m "not ci_skip" -x --test-shard="$TEST_SHARD" \
             --ignore=tests/test_model_zoo.py \
             --ignore=tests/test_dynamic_axes.py \
             --ignore=tests/test_fft.py \

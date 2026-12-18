@@ -22,6 +22,7 @@ from torch_to_nnef.op.custom_extractors.gdn import (  # noqa: F401
     CausalConvUpdateReified,
     GatedDeltaNetRecurrentReified,
 )
+from torch_to_nnef.op.custom_extractors.lrn import LocalResponseNormExtractor
 from torch_to_nnef.op.custom_extractors.mamba2 import (  # noqa: F401
     Mamba2RecurrentReified,
 )
@@ -39,6 +40,7 @@ from torch_to_nnef.op.custom_extractors.rnn import (
 __all__ = [
     "CUSTOMOP_KIND",
     "ModuleInfoExtractor",
+    "LocalResponseNormExtractor",
     "RNNExtractor",
     "LSTMExtractor",
     "LSTMCellExtractor",

@@ -24,6 +24,10 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.inference_target.tract import TractNNEF
+from torch_to_nnef.op.namespaces import (
+    ATEN_NAMESPACE,
+    QUANTIZED_NAMESPACE,
+)
 from torch_to_nnef.tensor import OpaqueTensorRef, QTensor
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.torch_graph import (
@@ -226,12 +230,12 @@ class OpRegistry:
 
 class AtenOpRegistry(OpRegistry):
     def __init__(self):
-        super().__init__(torch_mod_id="aten")
+        super().__init__(torch_mod_id=ATEN_NAMESPACE)
 
 
 class QuantizedOpRegistry(OpRegistry):
     def __init__(self):
-        super().__init__(torch_mod_id="quantized")
+        super().__init__(torch_mod_id=QUANTIZED_NAMESPACE)
 
 
 def add_nnef_operation(

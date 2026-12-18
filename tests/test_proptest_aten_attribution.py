@@ -19,6 +19,7 @@ import pytest
 import torch
 from hypothesis import given, settings
 
+from torch_to_nnef.op.namespaces import ATEN_STARTID
 from torch_to_nnef.torch_graph.jit_utils import jit_trace
 
 from .proptest.op_specs import REGISTRY, OpSample, OpSpec
@@ -33,9 +34,9 @@ def _traced_aten_ops(sample: OpSample) -> T.Set[str]:
     with torch.no_grad():
         traced = jit_trace(module, sample.inputs, check_trace=False)
     return {
-        node.kind().split("::", 1)[1]
+        node.kind().removeprefix(ATEN_STARTID)
         for node in traced.inlined_graph.nodes()
-        if node.kind().startswith("aten::")
+        if node.kind().startswith(ATEN_STARTID)
     }
 
 
