@@ -190,15 +190,16 @@ class TractNNEF(InferenceTarget):
                 add tract_properties relative to user identity
                 (host, username, OS...), helpfull for debug
             force_attention_inner_in_f32:
-                    control if attention should be forced as f32 inside
-                    (even if inputs are all f16), usefull for unstable networks
-                    like qwen2.5
+                Force f32 attention computation. BF16 SDPA already uses
+                f32 internals on tract >= 0.23.12, retaining BF16 inputs
+                unless this flag and the input upcast are both enabled.
             force_linear_accumulation_in_f32:
                 usefull for f16 models to ensure that output of f16.
                 f16 matmul become f32 accumulators.
             force_norm_in_f32:
-                ensure that all normalization layers are in f32
-                whatever the original PyTorch modeling.
+                Force f32 normalization for half precision. BF16 layer and
+                group normalization fragments already compute in f32 on
+                tract >= 0.23.12 to avoid rounding intermediate means.
             reify_sdpa_operator:
                 (Optional) enable the conversion of scaled_dot_product_attention
                 as a tract operator (intead of a NNEF fragment), default false
@@ -355,6 +356,14 @@ class TractNNEF(InferenceTarget):
         _validate_dynamic_axes(
             self.dynamic_axes, model, input_names, output_names
         )
+
+    def uses_bf16(self, dtype: torch.dtype) -> bool:
+        """Whether this operand can use tract's native BF16 operations."""
+        return dtype == torch.bfloat16 and self.version >= BF16_MIN_VERSION
+
+    def supports_pointwise_dtype(self, dtype: torch.dtype) -> bool:
+        """Types for native GELU, SiLU, clamped SwiGLU and constant powers."""
+        return dtype in (torch.float16, torch.float32) or self.uses_bf16(dtype)
 
     def post_trace(self, nnef_graph, active_custom_extensions):
         """Check tract supports the graph dtypes, add dynamic axes."""

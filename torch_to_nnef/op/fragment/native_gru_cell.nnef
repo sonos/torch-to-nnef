@@ -1,0 +1,10 @@
+extension tract_registry tract_core;
+
+fragment native_gru_cell(
+    input: tensor<scalar>, h: tensor<scalar>, w: tensor<scalar>, r: tensor<scalar>,
+    wb: tensor<scalar>, rb: tensor<scalar>, hidden: integer
+) -> (output: tensor<scalar>) {
+    xh = matmul(input, w, transposeB=true) + wb;
+    rh = matmul(h, r, transposeB=true) + rb;
+    output = tract_core_gru_epilogue(xh, rh, h, hidden=hidden);
+}

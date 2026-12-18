@@ -161,7 +161,7 @@ def silu(**kwargs):
     if (
         isinstance(target, TractNNEF)
         and target.version >= "0.23.0"
-        and kwargs["node"].inputs[0].dtype in (torch.float16, torch.float32)
+        and target.supports_pointwise_dtype(kwargs["node"].inputs[0].dtype)
     ):
         unary_input_output_op_with_constant("tract_core_silu", **kwargs)
         return ["tract_core"]
@@ -238,7 +238,7 @@ def gelu(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     if (
         isinstance(inference_target, TractNNEF)
         and inference_target.version >= ("0.23.0" if approximate else "0.23.10")
-        and node.inputs[0].dtype in (torch.float16, torch.float32)
+        and inference_target.supports_pointwise_dtype(node.inputs[0].dtype)
     ):
         x = get_or_add_tensor_variable_in_nnef(
             g, node.inputs[0], name_to_tensor

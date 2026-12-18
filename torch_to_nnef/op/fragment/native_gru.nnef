@@ -1,0 +1,13 @@
+extension tract_registry tract_core;
+
+fragment native_gru(
+    input: tensor<scalar>, h: tensor<scalar>,
+    w: tensor<scalar>, r: tensor<scalar>, b: tensor<scalar>,
+    hidden: integer, scan_pace: integer
+) -> (output: tensor<scalar>, final_h: tensor<scalar>) {
+    x = transpose(input, axes=[1, 0, 2]);
+    h0 = transpose(h, axes=[1, 0, 2]);
+    (y, yh) = tract_core_gru_seq(x, w, r, b, h0, hidden=hidden, chunk=scan_pace, has_bias=1);
+    output = transpose(y, axes=[1, 0, 2]);
+    final_h = transpose(yh, axes=[1, 0, 2]);
+}
