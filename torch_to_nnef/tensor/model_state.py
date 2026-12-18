@@ -48,8 +48,10 @@ class BufferRestore(str, Enum):
     missed write that updates the buffer's version counter is reported in
     a warning, without restoring. Use COPY for any of these.
 
-    On PyTorch before 2.6, it copies every buffer up front, as COPY does:
-    there, lazy modules cannot create their buffers under a dispatch mode.
+    On PyTorch before 2.6, where tensor subclasses cannot be created
+    under a dispatch mode, it acts as OFF and warns: copying every buffer
+    instead could double the memory of a large quantized model. Pass COPY
+    there to restore buffer values.
     """
 
     COPY = "copy"
@@ -135,7 +137,8 @@ def _storage_key(tensor):
 
 def _write_tracking_supported() -> bool:
     # Before 2.6, a tensor made under a Python dispatch mode cannot become
-    # a subclass: lazy modules then fail to create their UninitializedBuffer.
+    # a subclass: lazy modules fail to create their UninitializedBuffer,
+    # and quantized or offloaded tensors fail to wrap their data.
     if torch_version() < "2.6.0":
         return False
     try:
@@ -317,15 +320,44 @@ def _enable_buffer_updates(modules):
     return {id(view) for view in views.values()}
 
 
-def _keep_probe_registrations(slots, aliases):
-    """Keep what the eager probe registered in place of a tensor.
+# Attributes the exporter itself changes around the probe.
+_EXPORTER_ATTRIBUTES = frozenset(("training", "_flat_weights"))
+
+
+def _plain_attributes(module):
+    return {
+        name: value
+        for name, value in vars(module).items()
+        if name not in _EXPORTER_ATTRIBUTES
+    }
+
+
+def _attributes_changed(module, before) -> bool:
+    after = _plain_attributes(module)
+    return after.keys() != before.keys() or any(
+        after[name] is not value for name, value in before.items()
+    )
+
+
+def _keep_probe_registrations(modules, aliases):
+    """Keep what the eager probe built in place of a registered tensor.
 
     A forward can build its state once: replace a placeholder buffer and
     set a flag saying it did. Restoring the old tensor would leave the
-    flag pointing to an empty cache. As with new entries and None
-    placeholders, the forward's own registration stays; only the
-    exporter's wrappers, aliases and fake weights are taken off.
+    flag pointing to an empty cache, so the tensor stays when the forward
+    also changed a plain attribute of that module. A forward that only
+    reassigns its state (`self.state = self.state + x`) changes no such
+    attribute, and its original buffer is restored. Only the forward's
+    own tensors are kept, never the exporter's wrappers, aliases or fake
+    weights.
     """
+    for module, before, slots in modules:
+        if not _attributes_changed(module, before):
+            continue
+        _keep_registrations(slots, aliases)
+
+
+def _keep_registrations(slots, aliases):
     for mapping, original in slots:
         for name, tensor in mapping.items():
             if (
@@ -352,16 +384,21 @@ class ModelState:
         if buffer_restore == BufferRestore.ON_WRITE and (
             not _write_tracking_supported()
         ):
-            LOGGER.info(
-                "this PyTorch cannot track buffer writes: copying all buffers"
-            )
-            buffer_restore = BufferRestore.COPY
+            # Copying every buffer instead could double the memory of large
+            # quantized models, where exports used to fit.
+            if any(True for _ in model.buffers()):
+                LOGGER.warning(
+                    "this PyTorch cannot track buffer writes: buffer values"
+                    " the export updates in place are not restored; pass"
+                    " restore_buffers='copy' to restore them"
+                )
+            buffer_restore = BufferRestore.OFF
         self._model = model
         self._buffer_restore = buffer_restore
         self._restore = restore
         self._seen = set()
         self._records = []
-        self._slots = []
+        self._module_slots = []
         self._aliases = set()
         self._tracker = (
             _make_write_tracker()
@@ -389,15 +426,15 @@ class ModelState:
         self._records.extend(snapshots)
         if self._tracker is not None:
             self._tracker.track(snapshots)
-        slots, aliases = self._restore.enter_context(
+        module_slots, aliases = self._restore.enter_context(
             _preserve_modules(modules, trainable, snapshots)
         )
-        self._slots.extend(slots)
+        self._module_slots.extend(module_slots)
         self._aliases.update(aliases)
 
     def keep_probe_registrations(self):
-        """Keep tensors the eager probe registered over existing ones."""
-        _keep_probe_registrations(self._slots, self._aliases)
+        """Keep tensors the eager probe built over existing ones."""
+        _keep_probe_registrations(self._module_slots, self._aliases)
 
     @contextlib.contextmanager
     def watch_writes(self):
@@ -433,6 +470,11 @@ def _preserve_modules(modules, trainable, snapshots):
         for mapping in (module._parameters, module._buffers)
     ]
     slots = [(mapping, dict(mapping.items())) for mapping in mappings]
+    # Per module, with its plain attributes before any forward.
+    module_slots = [
+        (module, _plain_attributes(module), slots[2 * index : 2 * index + 2])
+        for index, (module, _) in enumerate(modes)
+    ]
     # RNNBase caches parameter references outside the registration maps.
     # A forward with named weights can rebuild both lists during tracing.
     recurrent_caches = [
@@ -474,4 +516,4 @@ def _preserve_modules(modules, trainable, snapshots):
         aliases = _enable_buffer_updates(modules)
         for param in trainable:
             param.requires_grad = False
-        yield slots, aliases
+        yield module_slots, aliases

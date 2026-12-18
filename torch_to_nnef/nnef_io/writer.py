@@ -40,7 +40,11 @@ from torch_to_nnef.exceptions import T2NError, T2NErrorInvalidArgument
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.inference_target.khronos import KhronosNNEF
 from torch_to_nnef.inference_target.tract import TractNNEF
-from torch_to_nnef.nnef_io.publication import stage_export
+from torch_to_nnef.nnef_io.publication import (
+    contract_first,
+    stage_export,
+    write_plain_tar,
+)
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.opaque import OpaqueTensor
@@ -389,14 +393,6 @@ def _types_str(names, items, tensor):
     )
 
 
-def _contract_first(names):
-    """Put the export contract first, keeping other members in order.
-
-    Hosts then read it without decompressing the weights stored after it.
-    """
-    return sorted(names, key=lambda name: name != "export_contract.json")
-
-
 def _real_export_path(file_path_export: Path) -> Path:
     """Canonicalize the working export path used by the NNEF writer.
 
@@ -604,19 +600,13 @@ class Writer:
                 _write_quantization(graph, file)
 
     def _write_plain_tar(self, src_folder: str, dest_archive: str) -> None:
-        """Write a tar archive with members at root (no leading './')."""
-        with tarfile.open(dest_archive, mode="w") as tf:
-            for root, _, files in os.walk(src_folder):
-                for fname in _contract_first(files):
-                    fpath = os.path.join(root, fname)
-                    arcname = os.path.relpath(fpath, src_folder)
-                    tf.add(fpath, arcname=arcname)
+        write_plain_tar(src_folder, dest_archive)
 
     @staticmethod
     def _write_tgz(src_folder: str, dest_archive: str, level: int) -> None:
         """Write a gzip tar archive with top-level entries at its root."""
         with tarfile.open(dest_archive, "w:gz", compresslevel=level) as tf:
-            for name in _contract_first(os.listdir(src_folder)):
+            for name in contract_first(os.listdir(src_folder)):
                 tf.add(os.path.join(src_folder, name), arcname=name)
 
     @staticmethod

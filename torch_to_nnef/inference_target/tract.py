@@ -58,6 +58,7 @@ from torch_to_nnef.model_wrapper import (
     WrapStructIO,
     unfold_model_io,
 )
+from torch_to_nnef.nnef_io.publication import write_plain_tar
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.utils import SemanticVersion, cd, dedup_list, torch_version
 
@@ -1105,9 +1106,10 @@ def _write_debug_bundle(
         fh.write(str(error))
     with cd(replay_dir):
         if nnef_file_path.is_dir():
-            # Match the archive layout expected by the replay script.
+            # Match the archive layout expected by the replay script, with
+            # members at the root as the writer's own archives have them.
             model_archive_name = "model.nnef.tar"
-            shutil.make_archive("model.nnef", "tar", root_dir=nnef_file_path)
+            write_plain_tar(nnef_file_path, model_archive_name)
         else:
             is_gz = nnef_file_path.name.endswith((".tgz", ".tar.gz"))
             model_archive_name = "model.nnef.tgz" if is_gz else "model.nnef.tar"

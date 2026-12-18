@@ -5,6 +5,7 @@ import errno
 import logging
 import os
 import shutil
+import tarfile
 import tempfile
 import typing as T
 from enum import Enum
@@ -13,6 +14,24 @@ from pathlib import Path
 from torch_to_nnef.exceptions import T2NErrorInvalidArgument
 
 LOGGER = logging.getLogger(__name__)
+
+
+def contract_first(names):
+    """Put the export contract first, keeping other members in order.
+
+    Hosts then read it without decompressing the weights stored after it.
+    """
+    return sorted(names, key=lambda name: name != "export_contract.json")
+
+
+def write_plain_tar(src_folder, dest_archive) -> None:
+    """Write a tar archive with members at root (no leading './')."""
+    with tarfile.open(dest_archive, mode="w") as tf:
+        for root, _, files in os.walk(src_folder):
+            for fname in contract_first(files):
+                fpath = os.path.join(root, fname)
+                arcname = os.path.relpath(fpath, src_folder)
+                tf.add(fpath, arcname=arcname)
 
 
 class OnCheckFailure(str, Enum):

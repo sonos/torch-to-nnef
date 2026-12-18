@@ -33,6 +33,11 @@ from torch_to_nnef.nnef_io import publication, writer
 from torch_to_nnef.tensor import model_state
 from torch_to_nnef.utils import torch_version
 
+_requires_write_tracking = pytest.mark.skipif(
+    not model_state._write_tracking_supported(),
+    reason="on_write restores no buffer value without write tracking",
+)
+
 
 def _fail(*args, **kwargs):
     raise RuntimeError("injected failure")
@@ -228,6 +233,27 @@ def test_state_built_once_stays_consistent(tmp_path, restore):
     assert torch.equal(model(torch.ones(4)), torch.full((4,), 2.0))
 
 
+class _ReassignsState(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.zeros(4))
+
+    def forward(self, x):
+        self.state = self.state + x
+        return self.state
+
+
+def test_state_reassigned_every_call_is_restored(tmp_path):
+    model = _ReassignsState()
+    original = model.state
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(model, torch.ones(4), tmp_path / "model.nnef", target)
+    # No flag changed with it: this is state, not something built once.
+    assert model.state is original
+    assert torch.equal(model.state, torch.zeros(4))
+
+
 def test_recurrent_cache_restored(tmp_path):
     model = nn.GRU(3, 3)
     weights = list(model._flat_weights)
@@ -349,6 +375,7 @@ class Counter(nn.Module):
         return x + 1
 
 
+@_requires_write_tracking
 @pytest.mark.parametrize("fail", [False, True])
 def test_inplace_buffer_update_is_private(tmp_path, monkeypatch, fail):
     model = Counter()
@@ -496,6 +523,7 @@ class Window(nn.Module):
         return x + self.head.sum()
 
 
+@_requires_write_tracking
 def test_buffer_restore_keeps_views_and_aliases(tmp_path):
     model = Window()
     state, head = model.state, model.head
@@ -546,6 +574,7 @@ class DataCounter(nn.Module):
         return x + 1
 
 
+@_requires_write_tracking
 @pytest.mark.parametrize("inference", [False, True])
 def test_buffer_restore_without_version_counter(tmp_path, inference):
     """`.data` updates and inference tensors bypass the version counter."""
@@ -594,6 +623,7 @@ class GrowingCache(nn.Module):
         return self.linear(x)
 
 
+@_requires_write_tracking
 def test_buffer_shape_change_is_restored(tmp_path):
     model = GrowingCache().train()
     cache = model.cache
@@ -817,6 +847,7 @@ def test_failed_verification_names_destination(tmp_path, monkeypatch, caplog):
     assert "debug_bundle_path" in caplog.text
 
 
+@_requires_write_tracking
 def test_restore_failure_does_not_fail_export(tmp_path, monkeypatch, caplog):
     def broken_copy(self, *args, **kwargs):
         raise TypeError("copy not supported")
@@ -871,6 +902,7 @@ def test_unchanged_nan_buffer_preserves_pending_backward(tmp_path):
     assert x.grad[0] == 2 and x.grad[1].isnan()
 
 
+@_requires_write_tracking
 @pytest.mark.parametrize("size", [2, 4])
 def test_failed_export_restores_rebound_buffer_view(tmp_path, size):
     class Rebind(nn.Module):
@@ -1687,6 +1719,39 @@ def test_rerun_replaces_packed_debug_bundle(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [debug]
 
 
+def test_directory_debug_bundle_has_members_at_root(tmp_path, monkeypatch):
+    from torch_to_nnef.inference_target import tract
+
+    target = TractNNEF.latest()
+    monkeypatch.setattr(tract, "dump_environment_versions", lambda *args: None)
+    monkeypatch.setattr(
+        tract,
+        "debug_dumper_pytorch_to_onnx_to_nnef",
+        lambda *args, **kwargs: False,
+    )
+
+    def mismatch(*args, **kwargs):
+        raise tract.T2NErrorTract("mismatch")
+
+    monkeypatch.setattr(type(target.tract_cli), "assert_io", mismatch)
+    with pytest.raises(tract.T2NErrorTract):
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.ones(2, 4),
+            tmp_path / "model.nnef",
+            target,
+            compression_level=None,
+            debug_bundle_path=tmp_path / "debug",
+            on_check_failure=OnCheckFailure.DISCARD,
+        )
+    archive = tmp_path / "debug" / "torch_to_nnef" / "model.nnef.tar"
+    with tarfile.open(archive) as saved:
+        names = saved.getnames()
+    # The replay loads the archive as the writer packs it: no './' prefix.
+    assert "graph.nnef" in names
+    assert not [name for name in names if name.startswith(".")]
+
+
 def _wrap_saved_forward(module, store):
     # A common monkeypatch: save the bound forward, then call it from a
     # closure. The closure holds only the method, never the module itself.
@@ -1755,12 +1820,6 @@ class _CounterWithLargeState(nn.Module):
     def forward(self, x):
         self.counter.add_(1)
         return x + self.table[0]
-
-
-_requires_write_tracking = pytest.mark.skipif(
-    not model_state._write_tracking_supported(),
-    reason="on_write falls back to copying every buffer",
-)
 
 
 def _spy_records(monkeypatch):
@@ -1922,6 +1981,7 @@ class _WritesOnSecondCall(nn.Module):
         return x + 1
 
 
+@_requires_write_tracking
 def test_later_passes_never_write_real_buffers(tmp_path, caplog):
     # The trace runs on the exporter's NamedTensor copies: a write that
     # only happens from the second call never reaches the model.
@@ -1932,6 +1992,23 @@ def test_later_passes_never_write_real_buffers(tmp_path, caplog):
     assert model.calls.item() == 0
     assert model.late.item() == 0
     assert "restore_buffers='copy'" not in caplog.text
+
+
+def test_without_write_tracking_on_write_restores_nothing(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setattr(model_state, "_write_tracking_supported", lambda: False)
+    records = _spy_records(monkeypatch)
+    model = _CounterWithLargeState()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model, torch.ones(2, 4), tmp_path / "counter.nnef", target
+    )
+    # No copy at all, as before buffer restoring: only a warning.
+    assert records == []
+    assert model.counter.item() > 0
+    assert "restore_buffers='copy'" in caplog.text
 
 
 @_requires_write_tracking
