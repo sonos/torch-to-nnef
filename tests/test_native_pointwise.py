@@ -11,7 +11,7 @@ def _check(model, inputs, op, version="0.23.12"):
     def inspect_graph(_, path):
         with tarfile.open(path) as archive:
             graph = archive.extractfile("graph.nnef").read().decode()
-        assert op + "(" in graph
+        assert " = " + op + "(" in graph
 
     check_model_io_test(
         model, inputs, TractNNEF(version), callback_post_export=inspect_graph
@@ -49,7 +49,10 @@ def test_clamped_swiglu(version, expected):
 
     _check(
         lambda g, u: activation(g, u, 1.702, 7.0),
-        (torch.randn(3, 8) * 10, torch.randn(3, 8) * 10),
+        (
+            torch.tensor([[-40.0, -20.0, -7.0, -1.0, 0.0, 1.0, 7.0, 20.0]]),
+            torch.tensor([[10.0, -10.0, 7.0, -7.0, 0.0, 2.0, -2.0, 9.0]]),
+        ),
         expected,
         version,
     )
