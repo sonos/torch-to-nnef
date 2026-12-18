@@ -1,0 +1,9 @@
+extension tract_registry tract_core;
+
+fragment native_lstm_cell(
+    input: tensor<scalar>, h: tensor<scalar>, c: tensor<scalar>,
+    w: tensor<scalar>, r: tensor<scalar>, b: tensor<scalar>, hidden: integer
+) -> (output: tensor<scalar>, cell: tensor<scalar>) {
+    preact = matmul(input, w, transposeB=true) + matmul(h, r, transposeB=true) + b;
+    (output, cell) = tract_core_lstm_epilogue(preact, c, hidden=hidden);
+}

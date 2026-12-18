@@ -37,6 +37,7 @@ from nnef_tools.model import Tensor as NTensor
 
 from torch_to_nnef import torch_graph as tg
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op import helper
 from torch_to_nnef.op.helper import (
     AtenOpRegistry,
@@ -123,6 +124,15 @@ def _single_output(
     return nt
 
 
+def _tract_gates(tensor, kind):
+    """Convert PyTorch rzn/ifgo gate blocks to tract zrn/iofg order."""
+    if tensor is None:
+        return None
+    order = (1, 0, 2) if kind == "gru" else (0, 3, 1, 2)
+    blocks = tensor.detach().chunk(len(order))
+    return torch.cat([blocks[i] for i in order])
+
+
 def emit_lstm_cell_via_fragment(
     g,
     name_to_tensor,
@@ -139,6 +149,7 @@ def emit_lstm_cell_via_fragment(
     b_hh: T.Optional[torch.Tensor],
     h_new_tv: T.Optional[TensorVariable],
     c_new_tv: T.Optional[TensorVariable],
+    inference_target=None,
 ) -> T.List[str]:
     """Emit a single `lstm_cell` NNEF fragment call.
 
@@ -146,6 +157,18 @@ def emit_lstm_cell_via_fragment(
     `(B, H) @ (4H, H).T`, adds the unsqueezed combined bias, slices into
     the 4 gates, and computes `(h_new, c_new)`.
     """
+    native = (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.version >= "0.23.2"
+        and w_ih.dtype in (torch.float32, torch.float16)
+    )
+    fragment = "lstm_cell"
+    if native:
+        fragment = "native_lstm_cell"
+        w_ih = _tract_gates(w_ih, "lstm")
+        w_hh = _tract_gates(w_hh, "lstm")
+        b_ih = _tract_gates(b_ih, "lstm")
+        b_hh = _tract_gates(b_hh, "lstm")
     w_ih_ref = _add_weight_tensor(g, name_to_tensor, base, "weight_ih", w_ih)
     w_hh_ref = _add_weight_tensor(g, name_to_tensor, base, "weight_hh", w_hh)
 
@@ -171,17 +194,19 @@ def emit_lstm_cell_via_fragment(
 
     NOperation(
         graph=g,
-        type="lstm_cell",
+        type=fragment,
         inputs=(input_ref, h_prev_ref, c_prev_ref, w_ih_ref, w_hh_ref, b_ref),
         outputs=(h_new_ref, c_new_ref),
-        attribs={
+        attribs={"hidden": int(hidden)}
+        if native
+        else {
             "i_end": int(hidden),
             "f_end": int(2 * hidden),
             "g_end": int(3 * hidden),
             "o_end": int(4 * hidden),
         },
     )
-    return ["lstm_cell"]
+    return [fragment]
 
 
 @OP_REGISTRY.register()
@@ -250,6 +275,7 @@ def lstm_cell(g, node, name_to_tensor, **kwargs):
     return emit_lstm_cell_via_fragment(
         g,
         name_to_tensor,
+        inference_target=kwargs.get("inference_target"),
         base=h_new_tv.export_name,
         nnef_dtype=input_ref.dtype,
         batch_dim=batch_dim,
@@ -285,6 +311,7 @@ def emit_gru_cell_via_fragment(
     b_ih: T.Optional[torch.Tensor],
     b_hh: T.Optional[torch.Tensor],
     h_new_tv: T.Optional[TensorVariable],
+    inference_target=None,
 ) -> T.List[str]:
     """Emit a single `gru_cell` NNEF fragment call.
 
@@ -292,6 +319,18 @@ def emit_gru_cell_via_fragment(
     new-gate biases are split across the reset-gated branch (see the
     fragment docstring for the equations).
     """
+    native = (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.version >= "0.23.6"
+        and w_ih.dtype in (torch.float32, torch.float16)
+    )
+    fragment = "gru_cell"
+    if native:
+        fragment = "native_gru_cell"
+        w_ih = _tract_gates(w_ih, "gru")
+        w_hh = _tract_gates(w_hh, "gru")
+        b_ih = _tract_gates(b_ih, "gru")
+        b_hh = _tract_gates(b_hh, "gru")
     w_ih_ref = _add_weight_tensor(g, name_to_tensor, base, "weight_ih", w_ih)
     w_hh_ref = _add_weight_tensor(g, name_to_tensor, base, "weight_hh", w_hh)
 
@@ -307,16 +346,18 @@ def emit_gru_cell_via_fragment(
 
     NOperation(
         graph=g,
-        type="gru_cell",
+        type=fragment,
         inputs=(input_ref, h_prev_ref, w_ih_ref, w_hh_ref, b_ih_ref, b_hh_ref),
         outputs=(h_new_ref,),
-        attribs={
+        attribs={"hidden": int(hidden)}
+        if native
+        else {
             "r_end": int(hidden),
             "z_end": int(2 * hidden),
             "n_end": int(3 * hidden),
         },
     )
-    return ["gru_cell"]
+    return [fragment]
 
 
 @OP_REGISTRY.register()
@@ -372,6 +413,7 @@ def gru_cell(g, node, name_to_tensor, **kwargs):
     return emit_gru_cell_via_fragment(
         g,
         name_to_tensor,
+        inference_target=kwargs.get("inference_target"),
         base=h_new_tv.export_name,
         nnef_dtype=input_ref.dtype,
         batch_dim=batch_dim,
@@ -919,6 +961,34 @@ def _apply_rnn_bidirectional_pack_at_layer(
     return out_packed_bidi
 
 
+def _native_sequence_params(module, layer_index, backward, h_0, c_0=None):
+    """Pack a direction once at export, keeping the two bias halves separate."""
+    kind = "gru" if c_0 is None else "lstm"
+    index = _state_index(module, layer_index, backward)
+    suffix = f"l{layer_index}" + ("_reverse" if backward else "")
+    prefix = f"l{layer_index}" + ("_backward" if backward else "")
+    params = {"h_0": _prep_states(h_0, index)}
+    if c_0 is not None:
+        params["c_0"] = _prep_states(c_0, index)
+    biases = []
+    for key, side in (("w", "ih"), ("r", "hh")):
+        weight = getattr(module, f"weight_{side}_{suffix}")
+        params[key] = NamedTensor(
+            _tract_gates(weight, kind), nnef_name=weight.nnef_name
+        )
+        bias = getattr(module, f"bias_{side}_{suffix}", None)
+        biases.append(
+            _tract_gates(bias, kind)
+            if bias is not None
+            else weight.new_zeros(weight.shape[0])
+        )
+    params["b"] = NamedTensor(
+        torch.cat(biases).unsqueeze(0),
+        nnef_name=params["w"].nnef_name + "_bias",
+    )
+    return {f"{prefix}_{name}": value for name, value in params.items()}
+
+
 def emit_rnn_via_fragment(
     g,
     node,
@@ -937,6 +1007,22 @@ def emit_rnn_via_fragment(
     issues one `nnef_fragment_name` call per (layer, direction). Bidi
     packing and multi-layer concat are handled internally.
     """
+    minimum = {"gru": "0.23.8", "lstm": "0.23.12"}.get(nnef_fragment_name)
+    native = (
+        minimum is not None
+        and isinstance(inference_target, TractNNEF)
+        and inference_target.version >= minimum
+        and node.inputs[0].dtype == torch.float32
+        and module.weight_ih_l0.dtype == torch.float32
+        and not inference_target.has_dynamic_axes
+    )
+    extra_attrs = {}
+    if native:
+        extra_attrs["hidden"] = int(module.hidden_size)
+        states = ["h_0"] if nnef_fragment_name == "gru" else ["h_0", "c_0"]
+        argument_names_order = [*states, "w", "r", "b"]
+        tensor_params_fn = _native_sequence_params
+        nnef_fragment_name = "native_" + nnef_fragment_name
     used_fragments = [nnef_fragment_name]
     if module.bidirectional:
         used_fragments += ["rnn_bidi_pack"]
@@ -1000,6 +1086,8 @@ def emit_rnn_via_fragment(
                 f"l{linfo}_{arg_name}" for arg_name in argument_names_order
             ]
 
+            attrs = {"scan_pace": -1 if is_backward else 1}
+            attrs.update(extra_attrs)
             NOperation(
                 graph=g,
                 type=nnef_fragment_name,
@@ -1008,7 +1096,7 @@ def emit_rnn_via_fragment(
                     + [name_to_nnef_variable[_] for _ in argument_order]
                 ),
                 outputs=tuple(outputs),
-                attribs={"scan_pace": -1 if is_backward else 1},
+                attribs=attrs,
             )
             if is_backward:
                 last_backward_h = outputs[0]
