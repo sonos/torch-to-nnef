@@ -249,6 +249,19 @@ def _restore_buffer_values(snapshots) -> None:
             )
 
 
+def _restore_slots(slots, recurrent_caches):
+    for mapping, original in slots:
+        # The forward may register a cache once and remember it did, so
+        # keep new entries; only take off the exporter's name wrapper.
+        for name, tensor in list(mapping.items()):
+            if name not in original and isinstance(tensor, NamedTensor):
+                mapping[name] = tensor._fp_tensor
+        for name, tensor in original.items():
+            mapping[name] = tensor
+    for module, name, cache in recurrent_caches:
+        setattr(module, name, cache)
+
+
 @contextlib.contextmanager
 def _preserve_model_state(model, snapshot_buffers: bool = True):
     """Keep original bindings, including aliases, without copying weights."""
@@ -280,18 +293,6 @@ def _preserve_model_state(model, snapshot_buffers: bool = True):
         else []
     )
 
-    def restore_slots():
-        for mapping, original in slots:
-            # The forward may register a cache once and remember it did, so
-            # keep new entries; only take off the exporter's name wrapper.
-            for name, tensor in list(mapping.items()):
-                if name not in original and isinstance(tensor, NamedTensor):
-                    mapping[name] = tensor._fp_tensor
-            for name, tensor in original.items():
-                mapping[name] = tensor
-        for module, name, cache in recurrent_caches:
-            setattr(module, name, cache)
-
     def restore_grads():
         for param in trainable:
             # A lazy parameter materializes in the eager forward, under
@@ -319,11 +320,39 @@ def _preserve_model_state(model, snapshot_buffers: bool = True):
     with contextlib.ExitStack() as restore:
         restore.callback(guarded, restore_modes)
         restore.callback(guarded, restore_grads)
-        restore.callback(guarded, restore_slots)
+        restore.callback(guarded, _restore_slots, slots, recurrent_caches)
         restore.callback(guarded, _restore_buffer_values, snapshots)
         for param in trainable:
             param.requires_grad = False
         yield
+
+
+def _load_extra_ops(
+    load_extra_op_modules, discover_extra_entrypoints, strict_extra_imports
+):
+    # Disallow custom-op module usage on legacy torch versions that don't
+    # expose the `torch.library` surface (authors often define ops at import).
+    supports_t2n_custom = (
+        torch_version() >= "2.0.0"
+        and hasattr(torch, "library")
+        and hasattr(torch.library, "Library")
+    )
+    if not supports_t2n_custom:
+        requested = (
+            bool(load_extra_op_modules)
+            or bool(os.environ.get("TORCH_TO_NNEF_EXTRA_MODULES"))
+            or bool(discover_extra_entrypoints)
+        )
+        if requested:
+            raise T2NErrorInvalidArgument(
+                "Custom-op handler modules requested but torch < 2.0.0 or "
+                "missing torch.library API. Upgrade torch or run without "
+                "custom-op modules."
+            )
+    mods_to_import = _gather_extra_modules(
+        load_extra_op_modules, discover_extra_entrypoints
+    )
+    _import_extra_modules(mods_to_import, strict_extra_imports)
 
 
 def export_model_to_nnef(
@@ -616,35 +645,9 @@ def export_model_to_nnef(
 
     _check_io_names(input_names, output_names, allow_same_io_names)
 
-    # Optionally load external custom-op handler modules. Handlers registered
-    # via `torch_to_nnef.op.extras.register` become available once their
-    # defining module is imported. This can be driven via the function
-    # parameter or the `TORCH_TO_NNEF_EXTRA_MODULES` environment variable
-    # (comma-separated list of module paths).
-    mods_to_import: T.List[str] = []
-    # Disallow custom-op module usage on legacy torch versions that don't
-    # expose the `torch.library` surface (authors often define ops at import).
-    supports_t2n_custom = (
-        torch_version() >= "2.0.0"
-        and hasattr(torch, "library")
-        and hasattr(torch.library, "Library")
+    _load_extra_ops(
+        load_extra_op_modules, discover_extra_entrypoints, strict_extra_imports
     )
-    if not supports_t2n_custom:
-        requested = (
-            bool(load_extra_op_modules)
-            or bool(os.environ.get("TORCH_TO_NNEF_EXTRA_MODULES"))
-            or bool(discover_extra_entrypoints)
-        )
-        if requested:
-            raise T2NErrorInvalidArgument(
-                "Custom-op handler modules requested but torch < 2.0.0 or "
-                "missing torch.library API. Upgrade torch or run without "
-                "custom-op modules."
-            )
-    mods_to_import = _gather_extra_modules(
-        load_extra_op_modules, discover_extra_entrypoints
-    )
-    _import_extra_modules(mods_to_import, strict_extra_imports)
 
     # torch.export traces on fake tensors, so with no eager forward nothing
     # touches the real buffers and copying them would only cost memory. An
