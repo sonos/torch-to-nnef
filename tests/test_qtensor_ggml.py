@@ -25,7 +25,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.export import export_model_to_nnef
-from torch_to_nnef.inference_target.tract import TractNNEF
+from torch_to_nnef.inference_target import KhronosNNEF, TractNNEF
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.quant import (
@@ -1893,4 +1893,43 @@ def test_block_weight_matmul_uses_with_tract(
             model=model.eval(),
             test_input=torch.randn(*input_shape),
             inference_target=inference_target,
+        )
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_batched_q8_linear(bias):
+    model = nn.Linear(32, 8, bias=bias).eval()
+    model.weight = nn.Parameter(
+        fp_to_tract_q8_0_with_min_max_calibration(torch.randn(8, 32)),
+        requires_grad=False,
+    )
+    check_model_io_test(
+        model=model,
+        test_input=torch.randn(1, 5, 32),
+        inference_target=TractNNEF("0.23.12"),
+    )
+
+
+@pytest.mark.parametrize(
+    "target,reason",
+    [
+        (KhronosNNEF("1.0.5", check_io=False), "TractNNEF"),
+        (tract_target("0.23.11"), "tract >= 0.23.12"),
+    ],
+)
+def test_batched_q8_linear_rejects_unsupported_target(tmp_path, target, reason):
+    model = nn.Linear(32, 8).eval()
+    model.weight = nn.Parameter(
+        fp_to_tract_q8_0_with_min_max_calibration(torch.randn(8, 32)),
+        requires_grad=False,
+    )
+    with pytest.raises(
+        T2NErrorNotImplemented,
+        match=re.escape(f"Q8_0 matmul weights require {reason}"),
+    ):
+        export_model_to_nnef(
+            model,
+            (torch.randn(1, 5, 32),),
+            tmp_path / "linear.nnef.tgz",
+            target,
         )

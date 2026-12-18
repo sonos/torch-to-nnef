@@ -571,6 +571,7 @@ commands = [
         "pytest",
         "-m",
         "proptest",
+        "--proptest-shard={env:T2N_PROPTEST_SHARD:1/1}",
         "--proptest-frontend=torch_export",
         "-v",
         "-n",

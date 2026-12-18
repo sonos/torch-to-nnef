@@ -278,6 +278,23 @@ def pow_(node, op_helper, **kwargs):
     # Scalar 2 / -2 only: isinstance check skips the truthiness branch on
     # tensor-valued exponents (which would raise "ambiguous").
     exp_data = exponent_node.data
+    target = op_helper.inference_target
+    scalar = isinstance(exp_data, (int, float)) and exp_data not in (2, -2)
+    supported = scalar and abs(exp_data) <= 2**24 and math.isfinite(exp_data)
+    if (
+        isinstance(target, TractNNEF)
+        and target.version >= "0.23.6"
+        and supported
+        and input_node.dtype in (torch.float32, torch.float16)
+        and input_node.dtype == node.outputs[0].dtype
+    ):
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_core_pow_const",
+            inputs=inputs,
+            attrs={"exponent": float(exp_data)},
+        )
+        return ["tract_core"]
     if isinstance(exp_data, (int, float)) and exp_data in (2, -2):
         op_type = "sqr" if exp_data == 2 else "rsqr"
     else:
@@ -289,6 +306,7 @@ def pow_(node, op_helper, **kwargs):
         op_type,
         inputs=inputs,
     )
+    return []
 
 
 @OP_REGISTRY.register(torch_op_ids=["round"])
