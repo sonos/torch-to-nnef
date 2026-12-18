@@ -415,6 +415,41 @@ def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
         )
 
 
+def _publish_directory(staged: Path, destination: Path) -> None:
+    """Publish the graph last without replacing late arrivals."""
+    # The staging directory itself is the only expected entry. A second
+    # export or an unrelated file may have appeared during verification.
+    if any(p.name != staged.parent.name for p in destination.iterdir()):
+        raise T2NErrorInvalidArgument(
+            f"Export directory changed during export: {destination}"
+        )
+
+    def undo_link(source, target):
+        # A concurrent writer may already have replaced our link.
+        with contextlib.suppress(FileNotFoundError):
+            if os.path.samestat(source.stat(), target.lstat()):
+                target.unlink()
+
+    def undo_directory(target):
+        # Never recursively remove a directory another writer populated.
+        with contextlib.suppress(OSError):
+            target.rmdir()
+
+    with contextlib.ExitStack() as rollback:
+        graph = staged / "graph.nnef"
+        for source in sorted(staged.rglob("*"), key=lambda p: p == graph):
+            target = destination / source.relative_to(staged)
+            if source.is_dir():
+                target.mkdir()
+                rollback.callback(undo_directory, target)
+            else:
+                # The staging tree is on the same filesystem. link() creates
+                # a complete file exclusively, even if a writer races the check.
+                os.link(source, target)
+                rollback.callback(undo_link, source, target)
+        rollback.pop_all()
+
+
 class Writer:
     def __init__(
         self,
@@ -524,8 +559,7 @@ class Writer:
                         self._write_tgz(folder, str(staged), self._compression)
             yield staged, destination
             if in_place:
-                for entry in staged.iterdir():
-                    os.replace(entry, destination / entry.name)
+                _publish_directory(staged, destination)
             else:
                 os.replace(staged, destination)
 

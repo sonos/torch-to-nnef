@@ -41,6 +41,7 @@ from torch_to_nnef.tensor import (
     set_opaque_tensor_in_params_as_ref,
 )
 from torch_to_nnef.tensor.offload import OffloadedTensor
+from torch_to_nnef.tensor.opaque import OpaqueTensor
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
@@ -189,6 +190,19 @@ def _preserve_model_state(model):
     try:
         for param in trainable:
             param.requires_grad = False
+        # The eager forward can update buffers even when capture later fails.
+        # Share one working copy per buffer across all its registrations.
+        copies = {}
+        with torch.no_grad():
+            for module, _ in modes:
+                for name, value in list(module._buffers.items()):
+                    if value is None or isinstance(
+                        value, (OpaqueTensor, OpaqueTensorRef)
+                    ):
+                        continue
+                    if id(value) not in copies:
+                        copies[id(value)] = value.clone()
+                    module._buffers[name] = copies[id(value)]
         yield
     finally:
         for mapping, name, tensor in slots:
@@ -233,7 +247,9 @@ def export_model_to_nnef(
         model: a nn.Module that have a `.forward` function
             with only tensor arguments and outputs
             (no tuple, list, dict or objects)
-            Only this function will be serialized
+            Only this function will be serialized.
+            Export uses temporary copies of ordinary registered buffers.
+            The forward must not mutate parameters or opaque weights.
 
         args: a flat ordered list of tensors for each forward inputs of `model`
             this list can not be of dynamic size (at serialization it will be

@@ -5,7 +5,10 @@ import torch
 from torch import nn
 
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
-from torch_to_nnef.exceptions import T2NErrorInvalidArgument
+from torch_to_nnef.exceptions import (
+    T2NErrorInvalidArgument,
+    T2NErrorNotImplemented,
+)
 from torch_to_nnef.nnef_io import writer
 from torch_to_nnef.utils import torch_version
 
@@ -206,3 +209,127 @@ def test_archive_failure_preserves_previous_file(
         )
     assert path.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_directory_changed_during_verification(tmp_path, monkeypatch):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+    target = TractNNEF.latest()
+
+    def late_writer(*args, **kwargs):
+        (path / "graph.nnef").write_bytes(b"other writer")
+
+    monkeypatch.setattr(target, "post_export", late_writer)
+    with pytest.raises(T2NErrorInvalidArgument, match="changed during export"):
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.randn(2, 4),
+            path,
+            target,
+            compression_level=None,
+        )
+    assert list(path.iterdir()) == [path / "graph.nnef"]
+    assert (path / "graph.nnef").read_bytes() == b"other writer"
+
+
+@pytest.mark.parametrize("failure", ["disk", "collision", "replacement"])
+def test_directory_publication_rollback(tmp_path, monkeypatch, failure):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+    target = TractNNEF.latest()
+    link = writer.os.link
+    entries = []
+
+    def interrupted_link(source, dest):
+        entries.append(dest)
+        if dest.name == "graph.nnef":
+            if failure == "collision":
+                dest.write_bytes(b"other writer")
+            else:
+                if failure == "replacement":
+                    entries[0].unlink()
+                    entries[0].write_bytes(b"other writer")
+                raise OSError("disk full")
+        link(source, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer.os, "link", interrupted_link)
+        with pytest.raises(
+            FileExistsError if failure == "collision" else OSError
+        ):
+            export_model_to_nnef(
+                nn.Linear(4, 3),
+                torch.randn(2, 4),
+                path,
+                target,
+                compression_level=None,
+            )
+    assert {p.name for p in entries[:-1]} == {"bias.dat", "weight.dat"}
+    assert entries[-1].name == "graph.nnef"
+    if failure == "disk":
+        assert not list(path.iterdir())
+        assert (
+            export_model_to_nnef(
+                nn.Linear(4, 3),
+                torch.randn(2, 4),
+                path,
+                target,
+                compression_level=None,
+            )
+            == path
+        )
+    else:
+        other = entries[-1] if failure == "collision" else entries[0]
+        assert list(path.iterdir()) == [other]
+        assert other.read_bytes() == b"other writer"
+
+
+class Counter(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("counter", torch.zeros(()))
+
+    def forward(self, x):
+        self.counter.add_(1)
+        return x + 1
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_inplace_buffer_update_is_private(tmp_path, monkeypatch, fail):
+    model = Counter()
+    original = model.counter
+    target = TractNNEF.latest()
+
+    def export():
+        export_model_to_nnef(
+            model,
+            torch.ones(2),
+            tmp_path / "counter.nnef",
+            target,
+            frontend=Frontend.JIT,
+        )
+
+    if fail:
+        monkeypatch.setattr(target, "post_export", _fail)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            export()
+    else:
+        export()
+    assert model.counter is original
+    assert original.item() == 0
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+def test_rejected_buffer_mutation_preserves_value(tmp_path):
+    model = Counter()
+    original = model.counter
+    with pytest.raises(T2NErrorNotImplemented, match="BUFFER_MUTATION"):
+        export_model_to_nnef(
+            model,
+            torch.ones(2),
+            tmp_path / "counter.nnef",
+            TractNNEF.latest(),
+            frontend=Frontend.TORCH_EXPORT,
+        )
+    assert model.counter is original
+    assert original.item() == 0

@@ -55,6 +55,13 @@ output checks succeed. Directory exports reject nonempty destinations to keep
 old weights and metadata from being mixed with a new graph. Use a fresh path
 for each directory export.
 
+A new directory appears in a single rename. An existing empty directory
+keeps its identity, including when accessed through a symlink or mount point.
+This case requires hard-link support. Files become visible individually, with
+`graph.nnef` last. If publication fails, the exporter rolls back its entries.
+Use a new path or an archive when readers need the entire artifact to appear
+atomically.
+
 !!! info
 
     **tract** itself is agnostic to specific archive or 'compression' format and as long as you provide a
