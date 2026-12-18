@@ -30,11 +30,6 @@ import tempfile
 import typing as T
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # Windows: stale staging folders are left for the user
-    fcntl = None  # type: ignore[assignment]
-
 import ml_dtypes
 import nnef
 import numpy as np
@@ -414,7 +409,6 @@ def export_destination(
 
 
 _STAGING_PREFIX = ".nnef-"
-_STAGING_LOCK = ".lock"
 # Filesystems such as exFAT, FAT, SMB or some FUSE and overlay mounts refuse
 # hard links with one of these.
 _NO_LINK_ERRNOS = {
@@ -429,61 +423,6 @@ _NO_LINK_ERRNOS = {
 }
 
 
-def _user_entries(directory: Path) -> T.List[Path]:
-    """Entries of directory, ignoring the exporter's own staging entries."""
-    return [
-        p for p in directory.iterdir() if not p.name.startswith(_STAGING_PREFIX)
-    ]
-
-
-def _try_lock(path: Path):
-    """Return an open, exclusively locked file, or None if held elsewhere."""
-    file = open(path, "a", encoding="utf8")  # noqa: SIM115
-    try:
-        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        file.close()
-        return None
-    return file
-
-
-def _remove_stale_staging(directory: Path) -> None:
-    """Remove staging folders whose export was killed.
-
-    A running export holds the lock in its staging folder, so only folders
-    with a lock nobody holds are removed, and never anything else.
-    """
-    if fcntl is None:
-        return
-    for entry in directory.glob(_STAGING_PREFIX + "*"):
-        lock = entry / _STAGING_LOCK
-        if entry.is_symlink() or not lock.is_file():
-            continue
-        held = _try_lock(lock)
-        if held is None:
-            continue
-        with held:
-            LOGGER.info("removing stale export staging folder: %s", entry)
-            shutil.rmtree(entry, ignore_errors=True)
-
-
-@contextlib.contextmanager
-def _staging_directory(parent: Path):
-    """A locked staging folder in parent, removed on exit."""
-    with tempfile.TemporaryDirectory(dir=parent, prefix=_STAGING_PREFIX) as tmp:
-        if fcntl is None:
-            yield Path(tmp)
-            return
-        # Lock under another name first: a concurrent cleanup only trusts a
-        # `.lock`, which must never be seen unlocked while this export runs.
-        pending = Path(tmp) / (_STAGING_LOCK + ".new")
-        lock = _try_lock(pending)
-        assert lock is not None, "a new staging folder cannot be locked"
-        with lock:
-            os.rename(pending, Path(tmp) / _STAGING_LOCK)
-            yield Path(tmp)
-
-
 def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
     """Reject a destination that publishing would fail on or merge into."""
     if kind is None:
@@ -493,12 +432,17 @@ def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
             )
         if destination.is_dir():
             # A directory can contain user files. Never merge or delete them.
-            entries = _user_entries(destination)
-            if entries:
-                names = ", ".join(sorted(p.name for p in entries)[:5])
+            names = sorted(p.name for p in destination.iterdir())
+            if names:
+                hint = ""
+                if any(n.startswith(_STAGING_PREFIX) for n in names):
+                    hint = (
+                        f"; {_STAGING_PREFIX}* entries are left by an"
+                        " interrupted export and can be deleted"
+                    )
                 raise T2NErrorInvalidArgument(
                     f"Export directory must be empty: {destination}"
-                    f" (contains {names})"
+                    f" (contains {', '.join(names[:5])}{hint})"
                 )
     elif destination.is_dir():
         raise T2NErrorInvalidArgument(
@@ -575,8 +519,8 @@ def _publish_new_directory(staged: Path, destination: Path) -> None:
 def _publish_directory(staged: Path, destination: Path) -> None:
     """Publish the graph last without replacing late arrivals."""
     # A second export or an unrelated file may have appeared during
-    # verification. Staging folders, ours included, are not user entries.
-    if _user_entries(destination):
+    # verification. Only our own staging folder may be there.
+    if any(p.name != staged.parent.name for p in destination.iterdir()):
         raise T2NErrorInvalidArgument(
             f"Export directory changed during export: {destination}"
         )
@@ -705,9 +649,12 @@ class Writer:
         ):
             # Another device, or a parent the user may not write to.
             parent = destination
-        _remove_stale_staging(parent)
-        with _staging_directory(parent) as tmp:
-            staged = tmp / destination.name
+        # A killed export leaves its staging folder; next to the
+        # destination it stays outside the artifact and is never reused.
+        with tempfile.TemporaryDirectory(
+            dir=parent, prefix=_STAGING_PREFIX
+        ) as tmp:
+            staged = Path(tmp) / destination.name
             if kind is None:
                 staged.mkdir()
                 self._emit_graph_files(graph, str(staged))

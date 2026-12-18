@@ -363,16 +363,13 @@ def test_wrong_destination_kind_rejected_before_forward(tmp_path, compression):
         _export_linear(path, compression, model)
 
 
-def test_stale_staging_folder_does_not_block_export(tmp_path):
+def test_stale_staging_inside_destination_is_named(tmp_path):
     path = tmp_path / "model.nnef"
     stale = path / ".nnef-killed"
     stale.mkdir(parents=True)
-    assert _export_linear(path) == path
-    assert (path / "graph.nnef").is_file()
-    assert stale.is_dir()
-    (path / "graph.nnef").unlink()
-    with pytest.raises(T2NErrorInvalidArgument, match=r"contains .*\.dat"):
+    with pytest.raises(T2NErrorInvalidArgument, match="can be deleted"):
         _export_linear(path)
+    assert [p.name for p in path.iterdir()] == [".nnef-killed"]
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -532,27 +529,14 @@ def test_buffer_shape_change_is_restored(tmp_path):
     assert model.training and model.linear.weight.requires_grad
 
 
-def test_killed_export_staging_is_removed(tmp_path):
+def test_killed_export_staging_stays_outside_the_artifact(tmp_path):
     path = tmp_path / "model.nnef"
     path.mkdir()
     stale = tmp_path / ".nnef-killed"
     (stale / "model.nnef").mkdir(parents=True)
-    (stale / "model.nnef" / "weight.dat").write_bytes(b"partial")
-    (stale / ".lock").touch()
     assert _export_linear(path) == path
-    if writer.fcntl is not None:
-        assert not stale.exists()
+    assert stale.is_dir()
     assert not [p for p in path.iterdir() if p.name.startswith(".nnef-")]
-
-
-def test_running_export_staging_is_kept(tmp_path):
-    if writer.fcntl is None:
-        pytest.skip("staging locks need fcntl")
-    other = tmp_path / ".nnef-running"
-    other.mkdir()
-    with writer._try_lock(other / ".lock"):
-        _export_linear(tmp_path / "model.nnef")
-        assert other.is_dir()
 
 
 def test_new_directory_never_replaces_concurrent_one(tmp_path, monkeypatch):
@@ -631,17 +615,3 @@ def test_unwritable_parent_stages_inside_destination(tmp_path):
         assert not [p for p in path.iterdir() if p.name.startswith(".nnef-")]
     finally:
         parent.chmod(0o755)
-
-
-def test_staging_lock_is_never_visible_unlocked(tmp_path):
-    if writer.fcntl is None:
-        pytest.skip("staging locks need fcntl")
-    starting = tmp_path / ".nnef-starting"
-    starting.mkdir()
-    (starting / ".lock.new").touch()
-    writer._remove_stale_staging(tmp_path)
-    assert starting.is_dir()
-    with writer._staging_directory(tmp_path) as staging:
-        assert (staging / ".lock").is_file()
-        writer._remove_stale_staging(tmp_path)
-        assert staging.is_dir()

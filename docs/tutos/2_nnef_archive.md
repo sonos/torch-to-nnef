@@ -62,8 +62,9 @@ a file that appeared meanwhile. On filesystems without hard links, such as
 exFAT or some network mounts, each name is first claimed by an empty file.
 If publication fails, the exporter rolls back its entries. Staging happens
 in a hidden `.nnef-*` folder next to the destination, or inside it when it is
-on another device. The next export removes folders left by a killed export
-(on Windows, delete them by hand).
+on another device or its parent is read-only. A killed export can leave that
+folder behind; delete it by hand. Inside a destination, it makes the next
+export fail with an error naming it.
 Use a new path or an archive when readers need the entire artifact to appear
 atomically.
 
