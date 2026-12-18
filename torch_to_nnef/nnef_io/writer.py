@@ -425,6 +425,10 @@ _NO_LINK_ERRNOS = {
 
 def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
     """Reject a destination that publishing would fail on or merge into."""
+    if destination.is_symlink() and not destination.exists():
+        raise T2NErrorInvalidArgument(
+            f"Export path is a symlink to a missing target: {destination}"
+        )
     if kind is None:
         if destination.exists() and not destination.is_dir():
             raise T2NErrorInvalidArgument(

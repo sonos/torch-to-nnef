@@ -709,12 +709,25 @@ def export_model_to_nnef(
                 ),
                 _fixed_backend(),
             ):
-                inference_target.post_export(
-                    model_info,
-                    nnef_graph,
-                    staged,
-                    debug_bundle_path=debug_bundle_path,
-                )
+                try:
+                    inference_target.post_export(
+                        model_info,
+                        nnef_graph,
+                        staged,
+                        debug_bundle_path=debug_bundle_path,
+                    )
+                except Exception:
+                    # Errors name the staged copy, which is deleted on exit.
+                    LOGGER.error(
+                        "export verification failed: nothing was published to"
+                        " %s and the staged artifact %s is removed%s",
+                        exported_filepath,
+                        staged,
+                        ""
+                        if debug_bundle_path
+                        else "; pass debug_bundle_path to keep a copy",
+                    )
+                    raise
             _log_extensions_and_success(
                 active_custom_extensions, inference_target, exported_filepath
             )

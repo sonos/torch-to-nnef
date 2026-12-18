@@ -678,3 +678,30 @@ def test_check_io_forward_keeps_buffer_snapshots(tmp_path, monkeypatch):
             frontend=Frontend.TORCH_EXPORT,
             skip_eager_forward=True,
         )
+
+
+@pytest.mark.parametrize("compression", [None, 1])
+def test_dangling_symlink_rejected_before_forward(tmp_path, compression):
+    path = tmp_path / "model.nnef"
+    link = path if compression is None else tmp_path / "model.nnef.tgz"
+    link.symlink_to(tmp_path / "gone")
+    model = nn.Linear(4, 3)
+    model.register_forward_pre_hook(_fail)
+    with pytest.raises(T2NErrorInvalidArgument, match="missing target"):
+        _export_linear(path, compression, model)
+
+
+def test_failed_verification_names_destination(tmp_path, monkeypatch, caplog):
+    target = TractNNEF.latest()
+    monkeypatch.setattr(target, "post_export", _fail)
+    path = tmp_path / "model.nnef"
+    with pytest.raises(RuntimeError, match="injected failure"):
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.randn(2, 4),
+            path,
+            target,
+            compression_level=None,
+        )
+    assert f"nothing was published to {path}" in caplog.text
+    assert "debug_bundle_path" in caplog.text
