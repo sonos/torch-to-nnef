@@ -48,7 +48,10 @@ from torch_to_nnef.tensor import (
     apply_name_to_tensor_in_module,
     set_opaque_tensor_in_params_as_ref,
 )
-from torch_to_nnef.tensor.model_state import preserve_model_state
+from torch_to_nnef.tensor.model_state import (
+    BufferRestore,
+    preserve_model_state,
+)
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
@@ -93,7 +96,7 @@ def export_model_to_nnef(
     frontend: T.Union[Frontend, str] = Frontend.AUTO,
     export_dynamic_shapes=None,
     on_check_failure: T.Union[OnCheckFailure, str] = OnCheckFailure.KEEP,
-    restore_buffers: bool = True,
+    restore_buffers: T.Union[BufferRestore, str] = BufferRestore.ON_WRITE,
 ) -> Path:
     """Main entrypoint of this library.
 
@@ -264,18 +267,18 @@ def export_model_to_nnef(
             an eager forward and falls back to a meta forward if the eager run
             fails (e.g., a `t2n_extra` op lacks a CPU kernel).
 
-        restore_buffers: bool (default: True)
-            Copy every ordinary registered buffer before the export runs the
-            model, and restore values the forward changed in place (running
-            statistics, step counters, caches) afterwards. The copies stay in
-            memory, on the buffers' device, for the whole export: a model
-            keeping large state or quantized weights in buffers (such as
-            GPTQ or AWQ `qweight`) needs that much memory again. Pass False
-            when the forward does not update buffers, or when keeping its
-            updates is acceptable: no buffer is copied, and values the
-            export's forward passes wrote stay in the model. Parameter and
+        restore_buffers: BufferRestore or str
+            (default: BufferRestore.ON_WRITE)
+            How buffer values the export's forward passes change in place
+            (step counters, streaming state, caches) are restored afterwards.
+            BufferRestore.ON_WRITE copies a buffer only when an operation is
+            about to write to it, so large read-only buffers such as GPTQ or
+            AWQ quantized weights cost no memory. BufferRestore.COPY copies
+            every buffer up front, for forwards that write through numpy or a
+            C extension, which ON_WRITE cannot see. BufferRestore.OFF copies
+            nothing and leaves written values in the model. Parameter and
             buffer registrations, gradient flags and training modes are
-            restored either way, as they cost no copy.
+            restored in every case.
 
         on_check_failure: OnCheckFailure or str (default: OnCheckFailure.KEEP)
             What happens to the artifact when the inference target's output
@@ -390,17 +393,18 @@ def export_model_to_nnef(
         and skip_eager_forward
         and module_view_isolates(model)
     )
-    # The caller may opt out when the memory matters more than the values.
-    snapshot_buffers = restore_buffers and not (
-        isolate and not getattr(inference_target, "check_io", False)
+    buffer_restore = _resolve_buffer_restore(
+        restore_buffers,
+        runs_real_model=not isolate
+        or getattr(inference_target, "check_io", False),
     )
     # Enter the writer only once the graph is ready, but exit it last.
     # A failure while leaving eval mode must discard the staged artifact.
     with (
         contextlib.ExitStack() as publication,
         preserve_model_state(
-            model, snapshot_buffers=snapshot_buffers
-        ) as track_new_state,
+            model, buffer_restore=buffer_restore
+        ) as model_state,
     ):
         # Auto-apply the JIT-only export hardening chain when the input is
         # a `torch.jit.ScriptModule`. The chain is a no-op on already-clean
@@ -428,7 +432,7 @@ def export_model_to_nnef(
             and skip_eager_forward,
             isolate=isolate,
             skip_eager_forward=skip_eager_forward,
-            track_new_state=track_new_state,
+            model_state=model_state,
         )
         apply_name_to_tensor_in_module(model)
         outs = ensure_tuple_io(outs)
@@ -503,7 +507,7 @@ def _probe_outputs(
     fake_weights: bool,
     isolate: bool,
     skip_eager_forward: bool,
-    track_new_state,
+    model_state,
 ):
     """Run forward once to capture outputs under safe modes.
 
@@ -511,10 +515,24 @@ def _probe_outputs(
     probe ran on fake weights through one, and the probe outputs.
     """
     if not fake_weights:
-        outs = infer_outputs_via_forward(model, args, skip_eager_forward)
+        # The eager probe is the first full forward on real tensors: copy
+        # buffers on their first write there. A meta forward writes nothing
+        # real, so the later trace would be the first writer and every
+        # buffer still unsaved must be copied before it runs.
+        with model_state.watch_writes():
+            outs = infer_outputs_via_forward(
+                model,
+                args,
+                skip_eager_forward,
+                on_meta_forward=model_state.copy_unsaved,
+            )
         # Eager execution may have registered trainable children.
-        track_new_state()
+        model_state.track_new_state()
         return model, outs
+
+    # Fake weights write nothing real, so the output check (or capture on
+    # the model itself) would be the first real writer.
+    model_state.copy_unsaved()
 
     # pylint: disable-next=import-outside-toplevel
     from torch_to_nnef.torch_graph.export_weights import fake_model_weights
@@ -526,7 +544,7 @@ def _probe_outputs(
         # keeps buffer snapshots on for this case.
         with fake_model_weights(model, args) as (fake_args, _):
             outs = infer_outputs_via_forward(model, fake_args, False)
-        track_new_state()
+        model_state.track_new_state()
         return model, outs
 
     # Neither the probe nor capture may retain fake registrations or
@@ -626,6 +644,19 @@ def _parse_enum(kind: T.Type[_E], value, name: str) -> _E:
             f"Unknown {name}: {value!r}, expected one of"
             f" {[member.value for member in kind]}"
         ) from exc
+
+
+def _resolve_buffer_restore(
+    restore_buffers, runs_real_model: bool
+) -> BufferRestore:
+    """Validate the setting, and skip tracking when nothing can write."""
+    buffer_restore = _parse_enum(
+        BufferRestore, restore_buffers, "restore_buffers"
+    )
+    # torch.export with no eager forward traces on fake tensors, so the real
+    # buffers are never written. An output check still runs the real model
+    # for its reference outputs.
+    return buffer_restore if runs_real_model else BufferRestore.OFF
 
 
 def _handle_check_failure(

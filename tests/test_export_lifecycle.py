@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 from torch_to_nnef import (
+    BufferRestore,
     Frontend,
     OnCheckFailure,
     TractNNEF,
@@ -836,7 +837,10 @@ def test_quantized_buffer_restored_without_is_set_to():
     model = nn.Module()
     buf = torch.quantize_per_tensor(torch.ones(2), 0.1, 0, torch.qint8)
     model.register_buffer("buf", buf)
-    with model_state.preserve_model_state(model):
+    # A write outside any forward is only covered by an up-front copy.
+    with model_state.preserve_model_state(
+        model, model_state.BufferRestore.COPY
+    ):
         buf.copy_(
             torch.quantize_per_tensor(torch.zeros(2), 0.1, 0, torch.qint8)
         )
@@ -1549,9 +1553,9 @@ def test_closure_forward_probe_keeps_buffer_snapshots(tmp_path, monkeypatch):
     snapshots = []
     preserve = export_module.preserve_model_state
 
-    def spy(model, snapshot_buffers=True):
-        snapshots.append(snapshot_buffers)
-        return preserve(model, snapshot_buffers=snapshot_buffers)
+    def spy(model, buffer_restore):
+        snapshots.append(buffer_restore)
+        return preserve(model, buffer_restore=buffer_restore)
 
     monkeypatch.setattr(export_module, "preserve_model_state", spy)
     layer = _ClosureForward()
@@ -1568,7 +1572,7 @@ def test_closure_forward_probe_keeps_buffer_snapshots(tmp_path, monkeypatch):
         skip_eager_forward=True,
     )
     # The probe ran on the model itself, so its buffers must be restorable.
-    assert snapshots == [True]
+    assert snapshots == [BufferRestore.ON_WRITE]
     assert path.is_file()
     assert torch.equal(layer.offset, torch.ones(1))
     assert torch.equal(model(x), x + 1)
@@ -1664,24 +1668,57 @@ def test_global_saved_forward_is_not_isolated(monkeypatch):
     assert not module_view_isolates(nn.Sequential(layer))
 
 
-@pytest.mark.parametrize("restore", [True, False])
-def test_restore_buffers_opt_out_skips_copies(tmp_path, monkeypatch, restore):
-    copies = []
+class _CounterWithLargeState(nn.Module):
+    """A counter the forward updates next to a large read-only buffer."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("counter", torch.zeros(()))
+        self.register_buffer("table", torch.randn(256, 4))
+
+    def forward(self, x):
+        self.counter.add_(1)
+        return x + self.table[0]
+
+
+def _spy_records(monkeypatch):
+    records = []
     snapshot = model_state._snapshot_buffer_values
 
-    def spy(modules):
-        result = snapshot(modules)
-        copies.extend(result)
+    def spy(modules, copy_now=True):
+        result = snapshot(modules, copy_now)
+        records.extend(result)
         return result
 
     monkeypatch.setattr(model_state, "_snapshot_buffer_values", spy)
-    model = Counter()
+    return records
+
+
+def _copied(records):
+    return sorted(
+        tuple(record[0].shape) for record in records if record[2] is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("restore", "copied", "counter"),
+    [
+        (BufferRestore.ON_WRITE, [()], 0),
+        ("copy", [(), (256, 4)], 0),
+        ("off", [], None),
+    ],
+)
+def test_restore_buffers_copies_only_what_it_needs(
+    tmp_path, monkeypatch, restore, copied, counter
+):
+    records = _spy_records(monkeypatch)
+    model = _CounterWithLargeState()
     original = model.counter
     target = TractNNEF.latest()
     target.check_io = False
     export_model_to_nnef(
         model,
-        torch.ones(2),
+        torch.ones(2, 4),
         tmp_path / "counter.nnef",
         target,
         frontend=Frontend.JIT,
@@ -1689,9 +1726,110 @@ def test_restore_buffers_opt_out_skips_copies(tmp_path, monkeypatch, restore):
     )
     # Registrations are restored either way; only the values depend on it.
     assert model.counter is original
-    if restore:
-        assert copies
-        assert original.item() == 0
-    else:
-        assert not copies
+    assert _copied(records) == copied
+    if counter is None:
         assert original.item() > 0
+    else:
+        assert original.item() == counter
+
+
+def test_on_write_sees_writes_through_data_and_views(tmp_path, monkeypatch):
+    class Aliased(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("state", torch.zeros(4))
+            self.register_buffer("table", torch.ones(64, 4))
+
+        def forward(self, x):
+            self.state.data.add_(1)
+            self.state[:2].mul_(3)
+            return x + self.state + self.table[0]
+
+    records = _spy_records(monkeypatch)
+    model = Aliased()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(model, torch.ones(4), tmp_path / "model.nnef", target)
+    assert _copied(records) == [(4,)]
+    assert torch.equal(model.state, torch.zeros(4))
+
+
+class _CounterWithUnusedState(nn.Module):
+    """Meta-safe forward: the large buffer is registered but never read."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("counter", torch.zeros(()))
+        self.register_buffer("table", torch.randn(256, 4))
+
+    def forward(self, x):
+        self.counter.add_(1)
+        return x + 1
+
+
+def test_on_write_without_eager_forward_copies_up_front(tmp_path, monkeypatch):
+    records = _spy_records(monkeypatch)
+    model = _CounterWithUnusedState()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        torch.ones(2, 4),
+        tmp_path / "counter.nnef",
+        target,
+        frontend=Frontend.JIT,
+        skip_eager_forward=True,
+    )
+    # The trace was the first real forward: nothing else could watch it.
+    assert _copied(records) == [(), (256, 4)]
+    assert model.counter.item() == 0
+
+
+class _WritesOnSecondCall(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("calls", torch.zeros(()))
+        self.register_buffer("late", torch.zeros(()))
+
+    def forward(self, x):
+        if self.calls.item() > 0:
+            self.late.add_(1)
+        self.calls.add_(1)
+        return x + 1
+
+
+def test_later_passes_never_write_real_buffers(tmp_path, caplog):
+    # The trace runs on the exporter's NamedTensor copies: a write that
+    # only happens from the second call never reaches the model.
+    model = _WritesOnSecondCall()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(model, torch.ones(2), tmp_path / "model.nnef", target)
+    assert model.calls.item() == 0
+    assert model.late.item() == 0
+    assert "restore_buffers='copy'" not in caplog.text
+
+
+def test_on_write_reports_an_unseen_write(caplog):
+    model = nn.Module()
+    model.register_buffer("state", torch.zeros(2))
+    with model_state.preserve_model_state(model):
+        # Outside watch_writes, as a write the probe did not make.
+        model.state.add_(1)
+    assert torch.equal(model.state, torch.ones(2))
+    assert "restore_buffers='copy'" in caplog.text
+
+
+def test_copy_restores_writes_the_probe_missed(tmp_path):
+    model = _WritesOnSecondCall()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        torch.ones(2),
+        tmp_path / "model.nnef",
+        target,
+        restore_buffers="copy",
+    )
+    assert model.calls.item() == 0
+    assert model.late.item() == 0
