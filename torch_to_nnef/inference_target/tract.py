@@ -98,9 +98,7 @@ class TractNNEF(InferenceTarget):
     OFFICIAL_SUPPORTED_VERSIONS = [
         SemanticVersion.from_str(version)
         for version in [
-            # Keep latest() on a published CLI release. Features gated at
-            # 0.23.12 require an explicit target until that release ships.
-            "0.23.11",
+            "0.23.12",
             "0.22.1",
         ]
     ]
@@ -577,7 +575,7 @@ class TractCli:
         Stops just before the ``run`` subcommand and the input/output flags.
         """
         extra_param = []
-        if self.version >= "0.23.11":
+        if self.version >= "0.11.0":
             extra_param.append("--nnef-tract-onnx")
         if self.version >= "0.20.20":
             extra_param.append("--nnef-tract-extra")

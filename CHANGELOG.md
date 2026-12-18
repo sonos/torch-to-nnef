@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+### Changed
+- **Latest officially supported tract version is now 0.23.12**, up from 0.23.11. Default exports target 0.23.12.
+
 ## [0.27.0] - 2026-12-17
 
 ### Added
