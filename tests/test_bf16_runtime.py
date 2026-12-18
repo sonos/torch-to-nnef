@@ -27,9 +27,14 @@ def frontend(request):
     return request.param
 
 
-def _run(tmp_path, frontend, model, args, *, reference=None, **options):
-    # Pin the real binary even when the default release changes.
-    target = TractNNEF("0.23.12", check_io=reference is None, **options)
+def _run(
+    tmp_path, frontend, model, args, *, version=None, reference=None, **options
+):
+    target = TractNNEF(
+        TractNNEF.latest_version() if version is None else version,
+        check_io=reference is None,
+        **options,
+    )
     path = export_model_to_nnef(
         model=model.eval().bfloat16(),
         args=args,
@@ -74,8 +79,13 @@ class _Pointwise(nn.Module):
         return nn.functional.silu(y) + x.pow(3)
 
 
-def test_native_bf16_pointwise(tmp_path, frontend):
-    graph = _run(tmp_path, frontend, _Pointwise(), (_input(4, 16),))
+@pytest.mark.parametrize(
+    "version", sorted({BF16_MIN_VERSION, str(TractNNEF.latest_version())})
+)
+def test_native_bf16_pointwise(tmp_path, frontend, version):
+    graph = _run(
+        tmp_path, frontend, _Pointwise(), (_input(4, 16),), version=version
+    )
     for op in ("gelu_exact", "gelu_approx", "silu", "pow_const"):
         assert f" = tract_core_{op}(" in graph
     assert "tract_core_cast(" not in graph
