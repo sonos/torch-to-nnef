@@ -13,9 +13,9 @@ NONZERO_REGISTRY = "tract_onnx"
 
 
 def _check_target(node, target):
-    if not isinstance(target, TractNNEF) or target.version < "0.23.11":
+    if not isinstance(target, TractNNEF) or target.version < "0.23.5":
         raise T2NErrorNotImplemented(
-            "nonzero/argwhere/masked_select require Tract >= 0.23.11 "
+            "nonzero/argwhere/masked_select require Tract >= 0.23.5 "
             "with the tract_onnx registry enabled"
         )
     if node.inputs[0].dtype.is_complex:
