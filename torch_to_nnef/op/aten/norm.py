@@ -483,13 +483,31 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
                 )
             extra_refs.append(p_ref)
 
+    native = (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.version >= "0.23.10"
+        and len(mean_axes) == 1
+        and input_tensor_node.dtype
+        in (torch.float32, torch.float16, torch.bfloat16)
+        and all(len(ref.shape) == 1 for ref in extra_refs)
+    )
+    attrs = {"mean_axes": mean_axes, "eps": eps_node.data}
+    if native:
+        op_name = (
+            "tract_core_affine_layer_norm"
+            if has_affine
+            else "tract_core_layer_norm"
+        )
+        attrs = {"axis": mean_axes[0], "eps": eps_node.data}
+
     norm_ref = add_single_output_op(
         g,
         node,
         name_to_tensor,
         nnef_op_type=op_name,
         inputs=[inp_ref] + extra_refs,
-        attrs={"mean_axes": mean_axes, "eps": eps_node.data},
+        attrs=attrs,
+        force_consistent_inputs_shapes=not native,
         output_tensor_name_suffix="norm_f32" if upcast_f32 else "",
     )
 
@@ -503,7 +521,7 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
             attrs={"to": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype]},
         )
 
-    custom_fragments.append(op_name)
+    custom_fragments.append("tract_core" if native else op_name)
     return custom_fragments
 
 
@@ -530,9 +548,8 @@ def rms_norm(g, node, name_to_tensor, inference_target, null_ref, **kwargs):
     Signature from `torch.nn.functional.rms_norm`:
         `rms_norm(input, normalized_shape, weight, eps)`
 
-    On tract >= 0.22.0 with a single normalized dim, emit the native
-    `tract_transformers_rms_norm` op (gives tract access to its optimized
-    GPU kernels and rewrite rules) and chain a `mul` for elementwise affine.
+    Use scaled RMSNorm for compatible single-axis scales from 0.23.7.
+    Older targets use RMSNorm followed by multiplication.
     Multi-axis `normalized_shape` and non-tract targets fall back to the
     custom `rms_norm{,_with_affine}` fragments.
     """
@@ -554,11 +571,36 @@ def rms_norm(g, node, name_to_tensor, inference_target, null_ref, **kwargs):
         input_ref = get_or_add_tensor_variable_in_nnef(
             g, input_tensor_node, name_to_tensor
         )
+        if (
+            has_affine
+            and inference_target.version >= "0.23.7"
+            and input_tensor_node.dtype == weight_node.dtype
+            and input_tensor_node.dtype
+            in (torch.float32, torch.float16, torch.bfloat16)
+        ):
+            weight_ref = get_or_add_tensor_variable_in_nnef(
+                g, weight_node, name_to_tensor
+            )
+            add_single_output_op(
+                g,
+                node,
+                name_to_tensor,
+                "tract_core_scaled_rms_norm",
+                inputs=[input_ref, weight_ref],
+                force_consistent_inputs_shapes=False,
+                attrs={"axis": mean_axes[0], "eps": eps},
+            )
+            return ["tract_core"]
+        registry = (
+            "tract_core"
+            if inference_target.version >= "0.23.0"
+            else "tract_transformers"
+        )
         rms_ref = add_single_output_op(
             g,
             node,
             name_to_tensor,
-            nnef_op_type="tract_transformers_rms_norm",
+            nnef_op_type=f"{registry}_rms_norm",
             inputs=[input_ref],
             attrs={"axis": mean_axes[0], "eps": eps},
             output_tensor_name_suffix="_rms" if has_affine else "",
@@ -574,7 +616,7 @@ def rms_norm(g, node, name_to_tensor, inference_target, null_ref, **kwargs):
                 nnef_op_type="mul",
                 inputs=[rms_ref, weight_ref],
             )
-        return ["tract_transformers"]
+        return [registry]
 
     # Fragment fallback: tract < 0.22.0, multi-axis normalized_shape, or
     # non-tract targets (Khronos etc.).
@@ -597,13 +639,62 @@ def rms_norm(g, node, name_to_tensor, inference_target, null_ref, **kwargs):
     return [op_name]
 
 
+def _native_group_norm(g, node, name_to_tensor):
+    input_node, n_groups_node, scale_node, offset_node, eps_node, _ = (
+        node.inputs
+    )
+    inp = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
+    affine = [
+        (op, param)
+        for op, param in (("mul", scale_node), ("add", offset_node))
+        if not (isinstance(param, PythonConstant) and param.data is None)
+    ]
+    ref = add_single_output_op(
+        g,
+        node,
+        name_to_tensor,
+        "tract_core_group_norm",
+        inputs=inp,
+        attrs={
+            "axis": 1,
+            "groups": n_groups_node.data,
+            "reduced_axes": list(range(2, input_node.rank)),
+            "eps": eps_node.data,
+        },
+        output_tensor_name_suffix="normalized" if affine else "",
+    )
+    for i, (op, param) in enumerate(affine):
+        value = get_or_add_tensor_variable_in_nnef(g, param, name_to_tensor)
+        if input_node.rank > 2:
+            value = add_single_output_op(
+                g,
+                node,
+                name_to_tensor,
+                "unsqueeze",
+                inputs=value,
+                attrs={"axes": list(range(1, input_node.rank - 1))},
+                output_tensor_name_suffix=f"{op}_channels",
+            )
+            value.shape = (input_node.shape[1],) + (1,) * (input_node.rank - 2)
+        ref = add_single_output_op(
+            g,
+            node,
+            name_to_tensor,
+            op,
+            inputs=[ref, value],
+            output_tensor_name_suffix="scaled" if i + 1 < len(affine) else "",
+        )
+    return ["tract_core"]
+
+
 @OP_REGISTRY.register(["group_norm", "native_group_norm"])
 def group_norm(
     g, node, name_to_tensor, inference_target, op_helper=None, **kwargs
 ):
     """Translate operators `aten::group_norm` to NNEF.
 
-    Decomposed flow:
+    Native GroupNorm reduces the spatial axes and channels per group.
+    Apply affine terms separately. The fallback uses this decomposition:
 
     1. Reshape `input` from `(B, C, *spatial)` to `(B, C, S)` where
        `S = prod(spatial)`. Every reshape only rewrites the axes it changes
@@ -632,6 +723,16 @@ def group_norm(
         raise T2NErrorNotImplemented(
             "use tract_core_cast in 'group_norm' fragment"
         )
+
+    if (
+        inference_target.version >= "0.23.10"
+        and input_node.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        and not (
+            input_node.dtype in HALF_PRECISION_DTYPES
+            and inference_target.force_norm_in_f32
+        )
+    ):
+        return _native_group_norm(g, node, name_to_tensor)
 
     # Pre-unsqueeze scale/offset so NNEF broadcast extends them across
     # the full input rank. After the loop they have shape
