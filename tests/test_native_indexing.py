@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from tests.utils import check_native_op
+from tests.utils import check_native_tract_op
 
 
 @pytest.mark.parametrize("accumulate", [False, True])
@@ -19,11 +19,11 @@ def test_scatter_nd(accumulate, tail, version):
         torch.tensor([1, 0, 1 if accumulate else 2]),
         torch.randn(3, *tail),
     )
-    check_native_op(model, inputs, "tract_core_scatter_nd", version)
+    check_native_tract_op(model, inputs, "tract_core_scatter_nd", version)
 
 
 def test_downsample():
-    check_native_op(
+    check_native_tract_op(
         lambda x: x[:, 1::3],
         (torch.randn(2, 11),),
         "tract_core_downsample",
