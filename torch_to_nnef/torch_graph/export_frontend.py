@@ -15,7 +15,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
-from torch_to_nnef.op.namespaces import ATEN_STARTID, EXPORT_STARTID
+from torch_to_nnef.op.namespaces import ATEN_STARTID, T2N_EXPORT_STARTID
 from torch_to_nnef.tensor import OpaqueTensorRef
 from torch_to_nnef.torch_graph.export_capture import (
     SkipFullSlices,
@@ -45,7 +45,7 @@ from torch_to_nnef.utils import torch_version
 LOGGER = logging.getLogger(__name__)
 
 _EXPORT_TO_ATEN = {
-    EXPORT_STARTID + name: ATEN_STARTID + name
+    T2N_EXPORT_STARTID + name: ATEN_STARTID + name
     for name in ("bincount", "quantile", "gru", "lstm", "rnn_relu", "rnn_tanh")
 }
 _DTYPE_IDS = {

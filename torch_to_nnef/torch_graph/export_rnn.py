@@ -11,7 +11,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
-from torch_to_nnef.op.namespaces import EXPORT_STARTID
+from torch_to_nnef.op.namespaces import T2N_EXPORT_STARTID
 
 
 def _fake_recurrent(
@@ -66,7 +66,7 @@ def _fake_recurrent(
 def _register_rnn(name):
     aten_op = getattr(torch.ops.aten, name).input
 
-    @torch.library.custom_op(EXPORT_STARTID + name, mutates_args=())
+    @torch.library.custom_op(T2N_EXPORT_STARTID + name, mutates_args=())
     def capture_op(
         sequence: torch.Tensor,
         hx: torch.Tensor,
@@ -160,7 +160,7 @@ def _fake_lstm(
 _CAPTURE_OPS = {}
 if hasattr(torch.library, "custom_op"):
     _lstm_op = torch.library.custom_op(
-        EXPORT_STARTID + "lstm", mutates_args=()
+        T2N_EXPORT_STARTID + "lstm", mutates_args=()
     )(_capture_lstm)
     _lstm_op.register_fake(_fake_lstm)
     _CAPTURE_OPS = {

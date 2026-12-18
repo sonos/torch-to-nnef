@@ -17,7 +17,7 @@ from torch_to_nnef.exceptions import (
 )
 from torch_to_nnef.frontend import CAPTURE_FRONTENDS
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
-from torch_to_nnef.op.namespaces import EXPORT_NAMESPACE
+from torch_to_nnef.op.namespaces import T2N_EXPORT_NAMESPACE
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -43,7 +43,7 @@ def test_bincount_fractional_downstream(tmp_path):
     )
     with tarfile.open(path) as archive:
         assert (
-            EXPORT_NAMESPACE
+            T2N_EXPORT_NAMESPACE
             not in archive.extractfile("graph.nnef").read().decode()
         )
 

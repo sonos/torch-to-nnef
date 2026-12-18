@@ -13,12 +13,14 @@ import torch
 from torch.overrides import TorchFunctionMode
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
-from torch_to_nnef.op.namespaces import EXPORT_STARTID
+from torch_to_nnef.op.namespaces import T2N_EXPORT_STARTID
 
 
 def _capture(name):
     if hasattr(torch.library, "custom_op"):
-        return torch.library.custom_op(EXPORT_STARTID + name, mutates_args=())
+        return torch.library.custom_op(
+            T2N_EXPORT_STARTID + name, mutates_args=()
+        )
     return lambda fn: fn
 
 

@@ -10,7 +10,7 @@ from torch import nn
 
 from torch_to_nnef import Frontend
 from torch_to_nnef.frontend import CAPTURE_FRONTENDS
-from torch_to_nnef.op.namespaces import EXPORT_NAMESPACE
+from torch_to_nnef.op.namespaces import T2N_EXPORT_NAMESPACE
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -126,7 +126,7 @@ def test_converted_quantized_model(tmp_path, frontend, per_channel, kind):
         )
     with tarfile.open(path) as archive:
         graph = archive.extractfile("graph.nnef").read().decode()
-        assert EXPORT_NAMESPACE not in graph
+        assert T2N_EXPORT_NAMESPACE not in graph
         stored = []
         for index, member in enumerate(archive.getmembers()):
             if not member.name.endswith("weight.dat"):

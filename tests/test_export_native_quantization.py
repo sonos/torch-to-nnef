@@ -9,7 +9,7 @@ import torch
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.frontend import CAPTURE_FRONTENDS
-from torch_to_nnef.op.namespaces import EXPORT_NAMESPACE, QUANTIZED_STARTID
+from torch_to_nnef.op.namespaces import QUANTIZED_STARTID, T2N_EXPORT_NAMESPACE
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -102,7 +102,7 @@ def test_native_quantized_dynamic_replay(
     )
     with tarfile.open(path) as archive:
         graph = archive.extractfile("graph.nnef").read().decode()
-        assert EXPORT_NAMESPACE not in graph
+        assert T2N_EXPORT_NAMESPACE not in graph
         assert "native_linear(" not in graph
         weights = [
             member

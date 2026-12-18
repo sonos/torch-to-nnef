@@ -6,7 +6,7 @@ import operator
 import torch
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
-from torch_to_nnef.op.namespaces import EXPORT_FX_PREFIX
+from torch_to_nnef.op.namespaces import T2N_EXPORT_FX_PREFIX
 
 LOGGER = logging.getLogger(__name__)
 
@@ -140,10 +140,12 @@ def data_assertions(program, inputs):
             constants[node] = source[spec.target]
     for node in program.graph.nodes:
         if str(node.target) in (
-            EXPORT_FX_PREFIX + "quantile.default",
-            EXPORT_FX_PREFIX + "bincount.default",
+            T2N_EXPORT_FX_PREFIX + "quantile.default",
+            T2N_EXPORT_FX_PREFIX + "bincount.default",
         ):
-            quantile = str(node.target) == EXPORT_FX_PREFIX + "quantile.default"
+            quantile = (
+                str(node.target) == T2N_EXPORT_FX_PREFIX + "quantile.default"
+            )
             value = node.args[1] if quantile else node.args[0]
             try:
                 expr = _host_expression(value, inputs, constants)
