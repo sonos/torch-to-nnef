@@ -744,3 +744,60 @@ def test_staging_cleanup_failure_does_not_fail_export(
     path = tmp_path / "model.nnef"
     assert _export_linear(path, compression=1) == tmp_path / "model.nnef.tgz"
     assert "could not remove export staging folder" in caplog.text
+
+
+def test_unchanged_nan_buffer_preserves_pending_backward(tmp_path):
+    model = nn.ReLU()
+    model.register_buffer("scale", torch.tensor([2.0, float("nan")]))
+    x = torch.ones(2, requires_grad=True)
+    loss = (x * model.scale).sum()
+
+    export_model_to_nnef(
+        model,
+        x.detach(),
+        tmp_path / "relu.nnef",
+        TractNNEF.latest(),
+        frontend=Frontend.JIT,
+    )
+
+    loss.backward()
+    assert x.grad[0] == 2 and x.grad[1].isnan()
+
+
+@pytest.mark.parametrize("size", [2, 4])
+def test_failed_export_restores_rebound_buffer_view(tmp_path, size):
+    class Rebind(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("base", torch.arange(6.0))
+            self.register_buffer("view", self.base[1::3])
+
+        def forward(self, x):
+            self.view.data = self.view.clone() if size == 2 else x.clone()
+            raise RuntimeError("failed after rebinding")
+
+    model = Rebind()
+    view = model.view
+    with pytest.raises(RuntimeError, match="failed after rebinding"):
+        export_model_to_nnef(
+            model,
+            torch.ones(size),
+            tmp_path / "view.nnef",
+            TractNNEF.latest(),
+            frontend=Frontend.JIT,
+        )
+    assert model.view is view
+    assert view.is_set_to(model.base[1::3])
+    model.base.add_(1)
+    assert view.tolist() == [2.0, 5.0]
+
+
+def test_quantized_buffer_restored_without_is_set_to():
+    model = nn.Module()
+    buf = torch.quantize_per_tensor(torch.ones(2), 0.1, 0, torch.qint8)
+    model.register_buffer("buf", buf)
+    with model_state.preserve_model_state(model):
+        buf.copy_(
+            torch.quantize_per_tensor(torch.zeros(2), 0.1, 0, torch.qint8)
+        )
+    assert torch.equal(buf.dequantize(), torch.ones(2))

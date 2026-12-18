@@ -45,14 +45,31 @@ def _snapshot_buffer_values(modules):
                 if value is None or not _has_data(value):
                     continue
                 if id(value) not in snapshots:
-                    snapshots[id(value)] = (value, value.clone())
+                    # detach keeps the original storage, offset and strides
+                    # alive even if forward replaces the buffer's .data.
+                    snapshots[id(value)] = (
+                        value,
+                        value.detach(),
+                        value.clone(),
+                    )
     return list(snapshots.values())
+
+
+def _same_buffer_values(value, saved) -> bool:
+    # Copying even an unchanged NaN would invalidate pending backward passes.
+    if torch.equal(value, saved):
+        return True
+    if value.is_complex():
+        value, saved = torch.view_as_real(value), torch.view_as_real(saved)
+    return value.is_floating_point() and torch.allclose(
+        value, saved, rtol=0, atol=0, equal_nan=True
+    )
 
 
 def _restore_buffer_values(snapshots) -> None:
     # Compare values rather than version counters: an update through
     # `.data` bypasses the counter, and inference tensors have none.
-    for value, saved in snapshots:
+    for value, original, saved in snapshots:
         mode = (
             torch.inference_mode()
             if getattr(value, "is_inference", lambda: False)()
@@ -62,16 +79,18 @@ def _restore_buffer_values(snapshots) -> None:
         # restored is reported, not turned into a failed export.
         try:
             with mode:
-                if (
-                    value.shape != saved.shape
-                    or value.dtype != saved.dtype
-                    or value.device != saved.device
-                ):
-                    # The forward rebound the storage, e.g. through `.data`.
-                    value.data = saved
-                    continue
                 try:
-                    changed = not torch.equal(value, saved)
+                    same_view = (
+                        value.dtype == original.dtype
+                        and value.is_set_to(original)
+                    )
+                except (RuntimeError, NotImplementedError):
+                    # QuantizedCPU and some devices lack is_set_to.
+                    same_view = False
+                if not same_view:
+                    value.data = original
+                try:
+                    changed = not _same_buffer_values(value, saved)
                 except (RuntimeError, NotImplementedError):
                     # Some dtypes and devices lack eq; copying is still safe.
                     changed = True
