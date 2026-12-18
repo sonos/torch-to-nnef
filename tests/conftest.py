@@ -43,6 +43,10 @@ def e2e_frontend(request):
 
 def pytest_addoption(parser):
     parser.addoption(
+        "--proptest-shard",
+        help="Run one round-robin shard of the property suite, e.g. 1/4",
+    )
+    parser.addoption(
         "--e2e-frontend",
         choices=(*[x.value for x in CAPTURE_FRONTENDS], "both"),
         default="jit",
@@ -174,9 +178,31 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.write_line(line)
 
 
+def _shard_proptests(config, items, shard):
+    try:
+        index, total = map(int, shard.split("/"))
+        if not 1 <= index <= total:
+            raise ValueError
+    except ValueError as exc:
+        raise pytest.UsageError(
+            "--proptest-shard expects INDEX/TOTAL with 1 <= INDEX <= TOTAL"
+        ) from exc
+
+    # Interleave static, dynamic and streaming cases. Each xdist worker
+    # collects the same ordered list before work stealing starts.
+    selected = items[index - 1 :: total]
+    deselected = [
+        item for i, item in enumerate(items) if i % total != index - 1
+    ]
+    config.hook.pytest_deselected(items=deselected)
+    items[:] = selected
+
+
 def pytest_collection_modifyitems(config, items):
     from tests.export_known_failures import mark_known_export_failures
 
+    if shard := config.getoption("--proptest-shard"):
+        _shard_proptests(config, items, shard)
     mark_known_export_failures(items)
     if config.getoption("--run-experimental"):
         return
