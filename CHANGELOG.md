@@ -6,6 +6,7 @@
 ### Added
 
 - **`on_check_failure`** (core): `export_model_to_nnef` takes an `OnCheckFailure` string enum (`"keep"` or `"discard"`, exported as `torch_to_nnef.OnCheckFailure`) that decides what happens to an artifact whose output check (`check_io`) fails. The export raises in both cases and never publishes to `file_path_export`. `"keep"`, the default, publishes the artifact beside it with a `.check-failed` marker before `.nnef`, such as `model.check-failed.nnef.tgz`, and names that path in the error; `"discard"` removes it.
+- **`restore_buffers`** (core): `export_model_to_nnef` copies the model's registered buffers before running it and restores values its forward changed in place, which holds one extra copy of the buffers for the whole export. `restore_buffers=False` skips that copy, for models whose buffers are large (such as GPTQ or AWQ quantized weights) and whose forward does not update them; buffer values written during export then stay in the model. Registrations, gradient flags and training modes are restored either way.
 
 ## [0.27.0] - 2026-12-17
 

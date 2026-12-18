@@ -1662,3 +1662,36 @@ def test_global_saved_forward_is_not_isolated(monkeypatch):
     monkeypatch.setitem(globals(), "_GLOBAL_SAVED_FORWARD", layer.forward)
     layer.forward = _global_saved_forward
     assert not module_view_isolates(nn.Sequential(layer))
+
+
+@pytest.mark.parametrize("restore", [True, False])
+def test_restore_buffers_opt_out_skips_copies(tmp_path, monkeypatch, restore):
+    copies = []
+    snapshot = model_state._snapshot_buffer_values
+
+    def spy(modules):
+        result = snapshot(modules)
+        copies.extend(result)
+        return result
+
+    monkeypatch.setattr(model_state, "_snapshot_buffer_values", spy)
+    model = Counter()
+    original = model.counter
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        torch.ones(2),
+        tmp_path / "counter.nnef",
+        target,
+        frontend=Frontend.JIT,
+        restore_buffers=restore,
+    )
+    # Registrations are restored either way; only the values depend on it.
+    assert model.counter is original
+    if restore:
+        assert copies
+        assert original.item() == 0
+    else:
+        assert not copies
+        assert original.item() > 0

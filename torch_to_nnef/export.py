@@ -93,6 +93,7 @@ def export_model_to_nnef(
     frontend: T.Union[Frontend, str] = Frontend.AUTO,
     export_dynamic_shapes=None,
     on_check_failure: T.Union[OnCheckFailure, str] = OnCheckFailure.KEEP,
+    restore_buffers: bool = True,
 ) -> Path:
     """Main entrypoint of this library.
 
@@ -103,8 +104,9 @@ def export_model_to_nnef(
             with only tensor arguments and outputs
             (no tuple, list, dict or objects)
             Only this function will be serialized.
-            Export uses temporary copies of ordinary registered buffers.
-            The forward must not mutate parameters or opaque weights.
+            Export uses temporary copies of ordinary registered buffers
+            (see `restore_buffers`). The forward must not mutate parameters
+            or opaque weights.
 
         args: a flat ordered list of tensors for each forward inputs of `model`
             this list can not be of dynamic size (at serialization it will be
@@ -262,6 +264,19 @@ def export_model_to_nnef(
             an eager forward and falls back to a meta forward if the eager run
             fails (e.g., a `t2n_extra` op lacks a CPU kernel).
 
+        restore_buffers: bool (default: True)
+            Copy every ordinary registered buffer before the export runs the
+            model, and restore values the forward changed in place (running
+            statistics, step counters, caches) afterwards. The copies stay in
+            memory, on the buffers' device, for the whole export: a model
+            keeping large state or quantized weights in buffers (such as
+            GPTQ or AWQ `qweight`) needs that much memory again. Pass False
+            when the forward does not update buffers, or when keeping its
+            updates is acceptable: no buffer is copied, and values the
+            export's forward passes wrote stay in the model. Parameter and
+            buffer registrations, gradient flags and training modes are
+            restored either way, as they cost no copy.
+
         on_check_failure: OnCheckFailure or str (default: OnCheckFailure.KEEP)
             What happens to the artifact when the inference target's output
             check (such as `check_io`) fails. The export raises either way
@@ -375,7 +390,8 @@ def export_model_to_nnef(
         and skip_eager_forward
         and module_view_isolates(model)
     )
-    snapshot_buffers = not (
+    # The caller may opt out when the memory matters more than the values.
+    snapshot_buffers = restore_buffers and not (
         isolate and not getattr(inference_target, "check_io", False)
     )
     # Enter the writer only once the graph is ready, but exit it last.
