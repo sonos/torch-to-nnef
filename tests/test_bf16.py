@@ -331,7 +331,7 @@ def test_bf16_cumsum_to_f32_has_no_output_cast(tmp_path):
         _CumSum(torch.float32),
         torch.randn(2, 9).to(torch.bfloat16),
     )
-    assert "out = tract_cumsum(in0_as_f32" in graph, graph
+    assert "out = tract_core_cumsum(in0_as_f32" in graph, graph
     assert "cumsum_acc" not in graph
 
 
@@ -374,7 +374,7 @@ def test_bf16_cumsum_of_f32_rounds_input_to_bf16(tmp_path):
         torch.randn(2, 9),
     )
     assert "in0_as_bf16 = tract_core_cast(in0, to = 'bf16')" in graph, graph
-    assert "tract_cumsum(in0_as_bf16_as_f32" in graph, graph
+    assert "tract_core_cumsum(in0_as_bf16_as_f32" in graph, graph
 
 
 def _operand(name, dtype, shape=(2,)):
