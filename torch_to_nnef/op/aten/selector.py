@@ -19,7 +19,11 @@ from torch_to_nnef.op.aten.order_statistics import (
 )
 from torch_to_nnef.op.aten.quantile import emit_quantile
 from torch_to_nnef.op.aten.scatter_reduce import emit_scatter_reduce
-from torch_to_nnef.op.aten.scatter_slabs import emit_head_before_negative
+from torch_to_nnef.op.aten.scatter_slabs import (
+    emit_head_before_negative,
+    emit_scatter_nd,
+    is_downsample,
+)
 from torch_to_nnef.op.aten.select_cast import (
     compares_range_to_literal,
     should_cast_for_select,
@@ -200,23 +204,18 @@ def slice_(
         and end >= input_node.shape[dim]
         and not inference_target.has_dynamic_axes
     )
-    if (
-        begin == 0
-        and stride_node.data == 1
-        and (end == np.iinfo(np.int64).max or fixed_dims_and_higher_end_slice)
-    ):
+    full_tail = end == np.iinfo(np.int64).max or fixed_dims_and_higher_end_slice
+    if begin == 0 and stride_node.data == 1 and full_tail:
         LOGGER.debug("Slice is not needed since it have not effect")
         torch_graph.remap_node(from_node=node.outputs[0], to_node=input_node)
         return []
 
+    step = stride_node.data
     if (
         isinstance(inference_target, TractNNEF)
-        and inference_target.version >= "0.23.0"
-        and isinstance(begin, int)
-        and isinstance(stride_node.data, int)
-        and stride_node.data > 1
-        and 0 <= begin < stride_node.data
-        and (end == np.iinfo(np.int64).max or fixed_dims_and_higher_end_slice)
+        and inference_target.version >= "0.21.7"
+        and full_tail
+        and is_downsample(begin, step)
     ):
         op_helper.add_single_output_op_from_nnef_tensors(
             node,
@@ -2365,47 +2364,8 @@ def index_put(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
         for idx in indices_node.data
         if not (isinstance(idx, PythonConstant) and idx.data is None)
     ]
-    if (
-        len(real_indices) > 1
-        and len(real_indices) == len(indices_node.data)
-        and inference_target.version >= "0.23.0"
-        and all(
-            idx.dtype == real_indices[0].dtype
-            and idx.dtype in (torch.int32, torch.int64)
-            and idx.shape == real_indices[0].shape
-            for idx in real_indices
-        )
-        and tuple(values_node.shape)
-        == tuple(real_indices[0].shape)
-        + tuple(input_node.shape[len(real_indices) :])
-    ):
-        coords = op_helper.add_single_output_op_from_nnef_tensors(
-            node,
-            "stack",
-            inputs=[
-                op_helper.get_or_add_tensor_variable_in_nnef(idx)
-                for idx in real_indices
-            ],
-            attrs={"axis": real_indices[0].rank},
-            ensure_tuple=False,
-            maybe_cast_align_tract=False,
-            output_tensor_name_suffix="coordinates",
-        )
-        coords.shape = (*real_indices[0].shape, len(real_indices))
-        coords.dtype = real_indices[0].np_dtype
-        op_helper.add_single_output_op_from_nnef_tensors(
-            node,
-            "tract_core_scatter_nd",
-            inputs=[
-                op_helper.get_or_add_tensor_variable_in_nnef(input_node),
-                coords,
-                op_helper.get_or_add_tensor_variable_in_nnef(values_node),
-            ],
-            attrs={"reduction": "add" if accumulate_node.data else "none"},
-            force_consistent_inputs_shapes=False,
-            maybe_cast_align_tract=False,
-        )
-        return ["tract_core"]
+    if len(real_indices) > 1:
+        return emit_scatter_nd(node, op_helper, real_indices)
     if len(real_indices) != 1:
         raise T2NErrorNotImplemented(
             f"index_put with {len(real_indices)} non-None indices "
