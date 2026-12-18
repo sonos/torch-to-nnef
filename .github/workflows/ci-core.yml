@@ -46,7 +46,8 @@ jobs:
           matrix: |
             python-version {3.10}, tox-env {"torch_1_13"}
             python-version {3.12}, tox-env {"torch_2_2", "zoo_torch_2_2"}
-            python-version {3.13}, tox-env {"py313", "zoo_py313", "zoo_export_py313", "proptest", "proptest_export", "format_check", "static_check", "silero_vad_demo"}
+            python-version {3.13}, tox-env {"py313", "zoo_py313", "zoo_export_py313", "proptest", "format_check", "static_check", "silero_vad_demo"}
+            python-version {3.13}, tox-env {"proptest_export"}, shard {"1/4", "2/4", "3/4", "4/4"}
             python-version {3.14}, tox-env {"py314", "torch_2_16", "zoo_py314", "audio_export_py314", "proptest_frontend_parity"}
 
     outputs:
@@ -97,6 +98,8 @@ jobs:
           python scripts/hf_pull.py albert-base-v2
 
       - name: test with tox
+        env:
+          T2N_PROPTEST_SHARD: ${{ matrix.shard }}
         run: tox run -e ${{ matrix.tox-env }}
 
       - name: Upload export end-to-end results
