@@ -21,11 +21,8 @@ _EXPORT_NO_EMITTER = (
     "copy_sparse_to_sparse_",
     "resize_as_sparse_",
     "linalg_matrix_rank",
-    "rand",
-    "randn",
     "randint",
     "randperm",
-    "multinomial",
 )
 # These operators lack fake/meta support or need unsupported data-dependent
 # capture. Assert the observed stage; never accept arbitrary numerical failure.

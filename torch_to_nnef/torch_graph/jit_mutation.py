@@ -37,6 +37,7 @@ import typing as T
 
 import torch
 
+from torch_to_nnef.op.namespaces import ATEN_STARTID
 from torch_to_nnef.torch_graph.torch_const import (
     ATEN_COPY_,
     ATEN_SELECT,
@@ -230,7 +231,7 @@ def _write_is_observable(node, views, versions, order) -> bool:
 
 # In-place ops that change metadata or nothing, not the viewed data.
 _NON_WRITING_INPLACE = {
-    f"aten::{name}_"
+    f"{ATEN_STARTID}{name}_"
     for name in (
         "as_strided",
         "detach",
@@ -257,7 +258,7 @@ def _writes_view_data(node) -> bool:
     # `__and__`, `__lshift__`, ... are out-of-place.
     inplace = kind.endswith("_") and not kind.endswith("__")
     if (
-        not (kind.startswith("aten::") and inplace)
+        not (kind.startswith(ATEN_STARTID) and inplace)
         or kind == ATEN_COPY_
         or kind in _NON_WRITING_INPLACE
         or node.inputsSize() == 0

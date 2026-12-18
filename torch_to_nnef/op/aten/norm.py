@@ -24,6 +24,12 @@ from torch_to_nnef.op.helper import (
 )
 from torch_to_nnef.tensor.quant import QTensorTract
 from torch_to_nnef.torch_graph.ir_data import PythonConstant, TensorVariable
+from torch_to_nnef.torch_graph.torch_const import (
+    ATEN_FROBENIUS_NORM,
+    ATEN_LINALG_MATRIX_NORM,
+    ATEN_LINALG_NORM,
+    ATEN_NORM,
+)
 
 OP_REGISTRY = AtenOpRegistry()
 
@@ -246,18 +252,18 @@ def _norm_parse_args(node):
     args = node.inputs
     source = args[0]
     dtype_node = None
-    if node.kind == "aten::frobenius_norm":
+    if node.kind == ATEN_FROBENIUS_NORM:
         _, dims, keep = args
         order, dims, keepdim = 2, dims.data, keep.data
-    elif node.kind == "aten::norm" and len(args) in (2, 3):
+    elif node.kind == ATEN_NORM and len(args) in (2, 3):
         order, dims, keepdim = args[1].data, None, False
         dtype_node = args[2] if len(args) == 3 else None
     else:
         _, order_node, dims_node, keep_node, *tail = args
         order, dims, keepdim = order_node.data, dims_node.data, keep_node.data
         dtype_node = tail[0] if tail else None
-    if node.kind in ("aten::linalg_norm", "aten::linalg_matrix_norm"):
-        matrix = node.kind == "aten::linalg_matrix_norm" or (
+    if node.kind in (ATEN_LINALG_NORM, ATEN_LINALG_MATRIX_NORM):
+        matrix = node.kind == ATEN_LINALG_MATRIX_NORM or (
             (dims is None and source.rank == 2)
             or (dims is not None and len(dims) == 2)
         )
