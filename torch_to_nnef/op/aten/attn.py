@@ -185,8 +185,13 @@ def scaled_dot_product_attention(
     dtype_str = "f32"
     if query_node.dtype in HALF_PRECISION_DTYPES:
         dtype_str = TORCH_DTYPE_TO_TRACT_STR[query_node.dtype]
+    # Native SDPA accepts BF16 operands and f32 compute independently.
+    # Keep explicit boundary casts opt-in to avoid widening the KV cache.
     inner_dtype = (
-        "f32" if inference_target.force_attention_inner_in_f32 else dtype_str
+        "f32"
+        if inference_target.force_attention_inner_in_f32
+        or inference_target.uses_bf16(query_node.dtype)
+        else dtype_str
     )
 
     if reify_tract_spda:

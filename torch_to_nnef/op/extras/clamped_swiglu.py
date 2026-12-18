@@ -31,7 +31,9 @@ def clamped_swiglu(node, op_helper, inference_target, **kwargs):
             "clamped_swiglu requires tract, equal floating shapes, "
             "finite alpha, positive limit and f32 output"
         )
-    native = inference_target.version >= "0.23.9"
+    native = inference_target.version >= "0.23.9" and all(
+        inference_target.supports_pointwise_dtype(x.dtype) for x in (gate, up)
+    )
     op_helper.add_single_output_op_from_nnef_tensors(
         node,
         "tract_core_clamped_swiglu" if native else "clamped_swiglu",
