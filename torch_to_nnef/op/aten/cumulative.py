@@ -103,12 +103,7 @@ def _scan_zeros_like(node, op_helper, first, suffix: str):
 
 @OP_REGISTRY.register()
 def cumsum(node, op_helper, inference_target, **kwargs):
-    """Map PyTorch: 'aten:cumsum' to NNEF using a scan fragment (Tract).
-
-    - Implemented via `tract_core_scan` inside `fragment cumsum` (axis=0).
-    - For arbitrary dim, transpose input to bring that axis to 0, apply
-      fragment, then transpose back.
-    """
+    """Use native CumSum when available, preserving scan dtype promotion."""
     input_node, dim_node = node.inputs[:2]
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented("cumsum need `TractNNEF` inference target")
@@ -119,32 +114,37 @@ def cumsum(node, op_helper, inference_target, **kwargs):
         node, op_helper, input_node
     )
 
-    # build zero init slice with shape [1, ...]
-    first = op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "slice",
-        inputs=x,
-        attrs={
-            "axes": [axis],
-            "begin": [0],
-            "end": [1],
-            "stride": [1],
-        },
-        output_tensor_name_suffix="cumsum_first",
-        pass_quantization_params=True,
-    )
-    if scan_dtype is not None:
-        first.dtype = x.dtype
-    first.shape = _first_slice_shape(x, axis)
-    init = _scan_zeros_like(node, op_helper, first, "cumsum_init")
+    native = inference_target.version >= "0.23.9"
+    if native:
+        inputs = [x]
+        attrs = {"axis": axis, "exclusive": False, "reverse": False}
+    else:
+        # build zero init slice with shape [1, ...]
+        first = op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "slice",
+            inputs=x,
+            attrs={
+                "axes": [axis],
+                "begin": [0],
+                "end": [1],
+                "stride": [1],
+            },
+            output_tensor_name_suffix="cumsum_first",
+            pass_quantization_params=True,
+        )
+        if scan_dtype is not None:
+            first.dtype = x.dtype
+        first.shape = _first_slice_shape(x, axis)
+        init = _scan_zeros_like(node, op_helper, first, "cumsum_init")
 
+        inputs = [x, init]
+        attrs = {"axis": axis}
     summed = op_helper.add_single_output_op_from_nnef_tensors(
         node,
-        "tract_cumsum",
-        inputs=[x, init],
-        attrs={
-            "axis": axis,
-        },
+        "tract_core_cumsum" if native else "tract_cumsum",
+        inputs=inputs,
+        attrs=attrs,
         output_tensor_name_suffix="cumsum_acc" if final_cast else "",
         pass_quantization_params=True,
     )
@@ -158,7 +158,7 @@ def cumsum(node, op_helper, inference_target, **kwargs):
             attrs={"to": TORCH_DTYPE_TO_TRACT_STR[output_dtype]},
             maybe_cast_align_tract=False,
         )
-    return ["cumsum", "tract_core"]
+    return ["tract_core"] if native else ["cumsum", "tract_core"]
 
 
 @OP_REGISTRY.register()
