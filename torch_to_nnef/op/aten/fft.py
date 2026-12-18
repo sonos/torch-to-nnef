@@ -18,6 +18,7 @@ from torch_to_nnef.op.helper import (
     get_or_add_tensor_variable_in_nnef,
     pick_axis,
 )
+from torch_to_nnef.op.namespaces import ATEN_STARTID
 from torch_to_nnef.torch_graph import PythonConstant
 
 LOGGER = logging.getLogger(__name__)
@@ -832,7 +833,7 @@ def _freq_handler(op_name, torch_fn, g, node, name_to_tensor):
         isinstance(n_node, PythonConstant) and isinstance(n_node.data, int)
     ):
         raise T2NErrorNotImplemented(
-            f"aten::{op_name}: dynamic n not supported"
+            f"{ATEN_STARTID}{op_name}: dynamic n not supported"
         )
     d_val = 1.0
     if (

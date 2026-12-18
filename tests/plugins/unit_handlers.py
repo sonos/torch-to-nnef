@@ -3,6 +3,7 @@ from __future__ import annotations
 import torch
 
 from torch_to_nnef.op.extras import register
+from torch_to_nnef.op.namespaces import T2N_EXTRA_NAMESPACE, T2N_EXTRA_STARTID
 from torch_to_nnef.utils import torch_version
 
 # Define t2n_extra ops only when torch exposes the Library API (>= 2.0).
@@ -14,7 +15,7 @@ has_lib = (
 has_custom_op = hasattr(torch.library, "custom_op")
 
 if has_lib:
-    lib = torch.library.Library("t2n_extra", "DEF")
+    lib = torch.library.Library(T2N_EXTRA_NAMESPACE, "DEF")
 
     # Guard redefinition if the test module is imported twice in the same run.
     try:
@@ -39,7 +40,7 @@ if has_lib:
         except AttributeError:
 
             @torch.library.custom_op(
-                "t2n_extra::unit_relu_meta_only",
+                T2N_EXTRA_STARTID + "unit_relu_meta_only",
                 mutates_args=(),
                 schema="(Tensor x) -> Tensor",
             )
