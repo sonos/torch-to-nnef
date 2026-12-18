@@ -158,6 +158,7 @@ def _compare_npz(
     output_names: T.Sequence[str],
     tolerance: TractCheckTolerance,
     input_dtypes: T.Sequence[torch.dtype] = (),
+    nondeterministic: bool = False,
 ) -> None:
     """Compare two NPZ files per-output with NaN/Inf-aware semantics.
 
@@ -174,6 +175,13 @@ def _compare_npz(
             f"tract output NPZ is missing keys: {sorted(missing)} (got {got})"
         )
     for name in output_names:
+        if nondeterministic:
+            expected, actual = ref_bundle[name], act_bundle[name]
+            if expected.shape != actual.shape or expected.dtype != actual.dtype:
+                raise ProptestComparatorError(
+                    f"Random output {name} has unexpected shape or dtype"
+                )
+            continue
         compare_arrays(
             ref_bundle[name],
             act_bundle[name],
@@ -190,6 +198,7 @@ def assert_outputs_close_nan_aware(
     tolerance: TractCheckTolerance = TractCheckTolerance.APPROXIMATE,
     frontend: Frontend = Frontend.JIT,
     export_dynamic_shapes=None,
+    nondeterministic: bool = False,
 ) -> None:
     """Assert that tract's outputs match PyTorch's reference, NaN-aware.
 
@@ -202,6 +211,7 @@ def assert_outputs_close_nan_aware(
             (rtol, atol) per dtype via :mod:`tests.proptest.dtypes`.
         frontend: capture frontend, either "jit" or "torch_export".
         export_dynamic_shapes: optional export shape specification.
+        nondeterministic: compare shape and dtype for independent draws.
 
     Raises:
         T2NErrorInvalidArgument: when `inference_target` is not a
@@ -260,5 +270,6 @@ def assert_outputs_close_nan_aware(
             outputs_act_npz,
             output_names,
             tolerance,
+            nondeterministic=nondeterministic,
             input_dtypes=input_dtypes,
         )
