@@ -529,3 +529,16 @@ class TestTorchVersionDefault:
 
     def test_default_is_two_components(self, gen):
         assert len(gen.installed_torch_version().split(".")) == 2
+
+
+def test_torch_namespace_parsing(gen):
+    fetch = gen.FetchFromTorchVersion
+    assert fetch._parse_ir_page(
+        b'<span class="pre">aten.add.Tensor</span>'
+        b'<span class="pre">prim.ListConstruct</span>'
+        b'<span class="pre">aten_extra.other</span>'
+    ) == ({"add"}, ["ListConstruct"])
+    assert fetch._parse_onnx_page(
+        b'<div id="id1"><span class="pre">aten::add</span></div>'
+        b'<div id="id2"><span class="pre">aten::sub</span></div>'
+    ) == ({"add"}, {"sub"})

@@ -23,6 +23,7 @@ def _pooling_op(
     node_inputs: T.List[Data],
     node,
     op_helper,
+    count_include_pad=True,
 ):
     """Generic pool operator translation from aten to NNEF.
 
@@ -44,9 +45,17 @@ def _pooling_op(
         ceil_mode_node,
     ) = node_inputs
 
-    if ceil_mode_node and ceil_mode_node.data:
+    ceil = bool(ceil_mode_node and ceil_mode_node.data)
+    target = op_helper.inference_target
+    native = ceil or not count_include_pad
+    if native and not (
+        isinstance(target, TractNNEF)
+        and target.version >= "0.23.12"
+        and nnef_op_name in ("avg_pool", "max_pool")
+    ):
         raise T2NErrorNotImplemented(
-            "Use of ceil to compute output shape is not implem"
+            "ceil_mode or excluding padding requires tract >= 0.23.12 "
+            "and pooling without indices"
         )
 
     padding = padding_node.data or []
@@ -66,8 +75,9 @@ def _pooling_op(
     # apparently tract does expect max_pool to be always 2d only (including
     # input.shape)
     onode = node.outputs[0]
+    unbatched = native and onode.rank == len(kernel_size) + 1
     if onode.rank > len(kernel_size):
-        missing_n_dims = onode.rank - len(kernel_size)
+        missing_n_dims = onode.rank - len(kernel_size) + int(unbatched)
         kernel_size = ([1] * missing_n_dims) + kernel_size
         stride = ([1] * missing_n_dims) + stride
         dilation = ([1] * missing_n_dims) + dilation
@@ -82,7 +92,7 @@ def _pooling_op(
             padding = ([0] * missing_n_dims) + padding
 
     inputs = op_helper.get_or_add_tensor_variable_in_nnef(input_node)
-    attrs = {
+    attrs: T.Dict[str, T.Any] = {
         "size": list(kernel_size),
         "padding": [
             (pad, pad) if isinstance(pad, int) else pad for pad in padding
@@ -91,13 +101,49 @@ def _pooling_op(
         "dilation": list(dilation),
         "border": "constant",
     }
+    if native:
+        attrs["ceil"] = ceil
+        if nnef_op_name == "avg_pool":
+            nnef_op_name = "tract_core_box"
+            attrs["normalize"] = True
+            attrs["border"] = "constant" if count_include_pad else "ignore"
+        else:
+            nnef_op_name = "tract_core_max_pool"
+    if unbatched:
+        batch = op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "unsqueeze",
+            inputs=inputs,
+            attrs={"axes": [0]},
+            output_tensor_name_suffix="batch",
+            pass_quantization_params=True,
+        )
+        batch.shape = (1, *inputs.shape)
+        pooled = op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            nnef_op_name,
+            inputs=batch,
+            attrs=attrs,
+            output_tensor_name_suffix="pooled",
+            pass_quantization_params=True,
+        )
+        pooled.shape = (1, *onode.shape)
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "squeeze",
+            inputs=pooled,
+            attrs={"axes": [0]},
+            pass_quantization_params=True,
+        )
+        return ["tract_core"]
     if len(node.outputs) == 1:
-        return op_helper.add_single_output_op_from_nnef_tensors(
+        op_helper.add_single_output_op_from_nnef_tensors(
             node,
             nnef_op_name,
             inputs=inputs,
             attrs=attrs,
         )
+        return ["tract_core"] if native else []
     if len(node.outputs) == 2:
         return op_helper.add_multi_output_op_from_nnef_tensors(
             node,
@@ -115,26 +161,30 @@ def _pooling_op(
 @OP_REGISTRY.register()
 def max_pool1d(g, node, op_helper, **kwargs):
     """Map PyTorch: 'aten:max_pool1d' to NNEF."""
-    _pooling_op("max_pool", node.inputs, node, op_helper)
+    return _pooling_op("max_pool", node.inputs, node, op_helper)
 
 
 @OP_REGISTRY.register()
 def avg_pool1d(node, op_helper, **kwargs):
     """Map PyTorch: 'aten:avg_pool1d' to NNEF."""
     count_include_pad = node.inputs[-1].data
-    if not count_include_pad:
-        raise T2NErrorNotImplemented("not implemented count_include_pad=False")
     inputs_name_tuple = node.inputs[:-1]  # count_include_pad excluded
     inputs_name_tuple.insert(4, None)  # set missing dilation
 
     # Dilation is available
-    _pooling_op("avg_pool", inputs_name_tuple, node, op_helper)
+    return _pooling_op(
+        "avg_pool",
+        inputs_name_tuple,
+        node,
+        op_helper,
+        count_include_pad=count_include_pad,
+    )
 
 
 @OP_REGISTRY.register(["max_pool2d", "max_pool3d"])
 def max_pool_nd(node, op_helper, **kwargs):
     """Map PyTorch: 'aten:max_pool2d', 'aten:max_pool3d' to NNEF."""
-    _pooling_op("max_pool", node.inputs, node, op_helper)
+    return _pooling_op("max_pool", node.inputs, node, op_helper)
 
 
 @OP_REGISTRY.register(
@@ -183,8 +233,6 @@ def avg_pool_nd(node, op_helper, **kwargs):
     ceil_mode_node)
     """
     count_include_pad = node.inputs[-2].data
-    if not count_include_pad:
-        raise T2NErrorNotImplemented("not implemented count_include_pad=False")
 
     divisor_overide = node.inputs[-1].data
     if divisor_overide:
@@ -193,7 +241,13 @@ def avg_pool_nd(node, op_helper, **kwargs):
         )
     inputs_tups = node.inputs[:-2]
     inputs_tups.insert(4, None)
-    _pooling_op("avg_pool", inputs_tups, node, op_helper)
+    return _pooling_op(
+        "avg_pool",
+        inputs_tups,
+        node,
+        op_helper,
+        count_include_pad=count_include_pad,
+    )
 
 
 def _adaptive_pool(nnef_op_name: str, op_helper, node):
@@ -318,12 +372,7 @@ def adaptive_max_poolnd(node, op_helper, **kwargs):
     _adaptive_pool("max_pool", op_helper, node)
 
 
-# First tract release exposing `tract_core_resize` / `tract_core_grid_sample`
-# (the clean Resize subset + GridSample moved into tract-core). 0.23.1 already
-# shipped without them and the binding is on the 0.23.2-pre line, so the resize
-# path auto-activates from 0.23.2 up. Confirm against the actual release tag at
-# merge time and bump if it lands later.
-RESIZE_MIN_TRACT_VERSION = "0.23.2"
+RESIZE_MIN_TRACT_VERSION = "0.23.3"
 
 
 def _is_tract_with_resize(inference_target) -> bool:

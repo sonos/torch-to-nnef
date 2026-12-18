@@ -1,0 +1,13 @@
+extension tract_registry tract_onnx;
+extension tract_registry tract_core;
+
+# Gumbel top-k samples categories without replacement.
+fragment sample_unique(weights: tensor<scalar>, shape: integer[], count: integer, result: integer[])
+-> (indices: tensor<integer>)
+{
+    matrix = reshape(weights, shape=shape);
+    noise = tract_onnx_random(datum_type='f32', shape=shape, dist='uniform', parameters=[0.0,1.0]);
+    scores = sub(log(matrix), log(neg(log(max(noise, 1.0e-38)))));
+    values, draws = tract_core_topk(scores, k=count, axis=1, largest=true);
+    indices = reshape(draws, shape=result);
+}

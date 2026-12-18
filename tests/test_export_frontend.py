@@ -5,6 +5,7 @@ import torch
 
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.frontend import CAPTURE_FRONTENDS
+from torch_to_nnef.op.namespaces import T2N_EXPORT_NAMESPACE
 from torch_to_nnef.utils import torch_version
 
 from .utils import (
@@ -502,7 +503,7 @@ def test_rnn_dynamic_state(
     with tarfile.open(path) as archive:
         graph = archive.extractfile("graph.nnef").read().decode()
     assert f"rnn_{nonlinearity}" in graph
-    assert "torch_to_nnef_export" not in graph
+    assert T2N_EXPORT_NAMESPACE not in graph
 
 
 class GatedRecurrent(torch.nn.Module):
@@ -580,7 +581,7 @@ def test_gated_recurrent_dynamic_state(
     with tarfile.open(path) as archive:
         graph = archive.extractfile("graph.nnef").read().decode()
     assert f"{kind}(" in graph
-    assert "torch_to_nnef_export" not in graph
+    assert T2N_EXPORT_NAMESPACE not in graph
 
 
 @pytest.mark.parametrize(
@@ -768,7 +769,7 @@ def test_projected_lstm_dynamic_replay(
     with tarfile.open(path) as archive:
         graph = archive.extractfile("graph.nnef").read().decode()
     assert "lstm_with_projection(" in graph
-    assert "torch_to_nnef_export" not in graph
+    assert T2N_EXPORT_NAMESPACE not in graph
 
 
 class PaddingAttention(torch.nn.Module):

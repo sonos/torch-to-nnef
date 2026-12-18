@@ -1,0 +1,10 @@
+fragment channel_lrn(input: tensor<scalar>, alpha: scalar, beta: scalar, bias: scalar,
+                     axes: integer[], window: integer[], padding: (integer, integer)[], valid: (integer, integer)[])
+-> (output: tensor<scalar>)
+{
+    spatial = transpose(input, axes=axes);
+    padded = pad(spatial, padding=padding, border='constant');
+    total = box(sqr(padded), size=window, padding=valid, normalize=true);
+    scale = transpose(total, axes=axes);
+    output = div(input, pow(add(bias, mul(alpha, scale)), beta));
+}
