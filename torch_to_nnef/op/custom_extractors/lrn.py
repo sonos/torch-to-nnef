@@ -26,11 +26,11 @@ class LocalResponseNormExtractor(ModuleInfoExtractor):
         x = helper.get_or_add_tensor_variable_in_nnef(
             g, node.inputs[0], name_to_tensor
         )
-        attrs = dict(
-            alpha=float(layer.alpha),
-            beta=float(layer.beta),
-            bias=float(layer.k),
-        )
+        attrs = {
+            "alpha": float(layer.alpha),
+            "beta": float(layer.beta),
+            "bias": float(layer.k),
+        }
         if (
             isinstance(inference_target, TractNNEF)
             and inference_target.version >= "0.11.0"
