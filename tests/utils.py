@@ -319,7 +319,9 @@ def check_model_io_test(
             callback_post_export(inference_target, export_path)
 
 
-def check_native_op(model, inputs, op: str, version: T.Optional[str] = None):
+def check_native_tract_op(
+    model, inputs, op: str, version: T.Optional[str] = None
+):
     """Check model I/O and the expected native or fallback operator in NNEF."""
 
     def inspect_graph(_, path):
