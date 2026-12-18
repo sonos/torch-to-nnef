@@ -638,6 +638,54 @@ def rms_norm(g, node, name_to_tensor, inference_target, null_ref, **kwargs):
     return [op_name]
 
 
+def _native_group_norm(g, node, name_to_tensor):
+    input_node, n_groups_node, scale_node, offset_node, eps_node, _ = (
+        node.inputs
+    )
+    inp = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
+    affine = [
+        (op, param)
+        for op, param in (("mul", scale_node), ("add", offset_node))
+        if not (isinstance(param, PythonConstant) and param.data is None)
+    ]
+    ref = add_single_output_op(
+        g,
+        node,
+        name_to_tensor,
+        "tract_core_group_norm",
+        inputs=inp,
+        attrs={
+            "axis": 1,
+            "groups": n_groups_node.data,
+            "reduced_axes": list(range(2, input_node.rank)),
+            "eps": eps_node.data,
+        },
+        output_tensor_name_suffix="normalized" if affine else "",
+    )
+    for i, (op, param) in enumerate(affine):
+        value = get_or_add_tensor_variable_in_nnef(g, param, name_to_tensor)
+        if input_node.rank > 2:
+            value = add_single_output_op(
+                g,
+                node,
+                name_to_tensor,
+                "unsqueeze",
+                inputs=value,
+                attrs={"axes": list(range(1, input_node.rank - 1))},
+                output_tensor_name_suffix=f"{op}_channels",
+            )
+            value.shape = (input_node.shape[1],) + (1,) * (input_node.rank - 2)
+        ref = add_single_output_op(
+            g,
+            node,
+            name_to_tensor,
+            op,
+            inputs=[ref, value],
+            output_tensor_name_suffix="scaled" if i + 1 < len(affine) else "",
+        )
+    return ["tract_core"]
+
+
 @OP_REGISTRY.register(["group_norm", "native_group_norm"])
 def group_norm(
     g, node, name_to_tensor, inference_target, op_helper=None, **kwargs
@@ -683,52 +731,7 @@ def group_norm(
             and inference_target.force_norm_in_f32
         )
     ):
-        inp = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
-        affine = [
-            (op, param)
-            for op, param in (("mul", scale_node), ("add", offset_node))
-            if not (isinstance(param, PythonConstant) and param.data is None)
-        ]
-        ref = add_single_output_op(
-            g,
-            node,
-            name_to_tensor,
-            "tract_core_group_norm",
-            inputs=inp,
-            attrs={
-                "axis": 1,
-                "groups": n_groups_node.data,
-                "reduced_axes": list(range(2, input_node.rank)),
-                "eps": eps_node.data,
-            },
-            output_tensor_name_suffix="normalized" if affine else "",
-        )
-        for i, (op, param) in enumerate(affine):
-            value = get_or_add_tensor_variable_in_nnef(g, param, name_to_tensor)
-            if input_node.rank > 2:
-                value = add_single_output_op(
-                    g,
-                    node,
-                    name_to_tensor,
-                    "unsqueeze",
-                    inputs=value,
-                    attrs={"axes": list(range(1, input_node.rank - 1))},
-                    output_tensor_name_suffix=f"{op}_channels",
-                )
-                value.shape = (input_node.shape[1],) + (1,) * (
-                    input_node.rank - 2
-                )
-            ref = add_single_output_op(
-                g,
-                node,
-                name_to_tensor,
-                op,
-                inputs=[ref, value],
-                output_tensor_name_suffix="scaled"
-                if i + 1 < len(affine)
-                else "",
-            )
-        return ["tract_core"]
+        return _native_group_norm(g, node, name_to_tensor)
 
     # Pre-unsqueeze scale/offset so NNEF broadcast extends them across
     # the full input rank. After the loop they have shape
