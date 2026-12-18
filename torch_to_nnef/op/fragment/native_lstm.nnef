@@ -1,0 +1,15 @@
+extension tract_registry tract_core;
+
+fragment native_lstm(
+    input: tensor<scalar>, h: tensor<scalar>, c: tensor<scalar>,
+    w: tensor<scalar>, r: tensor<scalar>, b: tensor<scalar>,
+    hidden: integer, scan_pace: integer
+) -> (output: tensor<scalar>, final_h: tensor<scalar>, final_c: tensor<scalar>) {
+    x = transpose(input, axes=[1, 0, 2]);
+    h0 = transpose(h, axes=[1, 0, 2]);
+    c0 = transpose(c, axes=[1, 0, 2]);
+    (y, yh, yc) = tract_core_lstm_seq(x, w, r, b, h0, c0, hidden=hidden, chunk=scan_pace, has_bias=1);
+    output = transpose(y, axes=[1, 0, 2]);
+    final_h = transpose(yh, axes=[1, 0, 2]);
+    final_c = transpose(yc, axes=[1, 0, 2]);
+}

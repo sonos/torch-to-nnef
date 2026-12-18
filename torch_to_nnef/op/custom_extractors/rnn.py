@@ -543,6 +543,7 @@ class LSTMCellExtractor(ModuleInfoExtractor):
         return emit_lstm_cell_via_fragment(
             g,
             name_to_tensor,
+            inference_target=inference_target,
             base=h_new_tv.export_name,
             nnef_dtype=input_ref.dtype,
             batch_dim=batch_dim,
@@ -557,3 +558,96 @@ class LSTMCellExtractor(ModuleInfoExtractor):
             h_new_tv=h_new_tv,
             c_new_tv=c_new_tv,
         )
+
+
+class GRUCellExtractor(ModuleInfoExtractor):
+    """Keep the GRUCell boundary that JIT would otherwise decompose."""
+
+    MODULE_CLASS = nn.GRUCell
+
+    def convert_to_nnef(
+        self, g, node, name_to_tensor, inference_target, null_ref, **kwargs
+    ):
+        # pylint: disable-next=import-outside-toplevel
+        from torch_to_nnef.op import helper
+        from torch_to_nnef.op.aten.rnn import emit_gru_cell_via_fragment
+
+        cell = node.op_ref
+        x = node.inputs[0]
+        x_ref = helper.get_or_add_tensor_variable_in_nnef(g, x, name_to_tensor)
+        ops = helper.OpHelper(
+            g, node, name_to_tensor, null_ref, inference_target
+        )
+        if len(node.inputs) == 2:
+            h_ref = helper.get_or_add_tensor_variable_in_nnef(
+                g, node.inputs[1], name_to_tensor
+            )
+        else:
+            state = cell.weight_hh.new_zeros((1, cell.hidden_size))
+            h_ref = helper.get_or_add_tensor_variable_in_nnef(
+                g,
+                helper.TensorVariable(
+                    name=node.outputs[0].export_name + "_initial_h",
+                    data=state,
+                    shape=list(state.shape),
+                    dtype=state.dtype,
+                ),
+                name_to_tensor,
+            )
+            if x.rank == 2:
+                h_ref = helper.add_single_output_op(
+                    g,
+                    node,
+                    name_to_tensor,
+                    "tile",
+                    inputs=h_ref,
+                    attrs={
+                        "repeats": [helper.resolve_attr_axis_size(ops, x, 0), 1]
+                    },
+                    output_tensor_name_suffix="initial_batch",
+                )
+        if x.rank == 1:
+
+            def batched(ref, label):
+                result = helper.add_single_output_op(
+                    g,
+                    node,
+                    name_to_tensor,
+                    "unsqueeze",
+                    inputs=ref,
+                    attrs={"axes": [0]},
+                    output_tensor_name_suffix=label,
+                )
+                result.shape = (1, ref.shape[0])
+                return result
+
+            x_ref = batched(x_ref, "batch_input")
+            if len(node.inputs) == 2:
+                h_ref = batched(h_ref, "batch_hidden")
+        fragments = emit_gru_cell_via_fragment(
+            g,
+            name_to_tensor,
+            base=node.outputs[0].export_name,
+            nnef_dtype=x_ref.dtype,
+            batch_dim=x_ref.shape[0],
+            hidden=cell.hidden_size,
+            input_ref=x_ref,
+            h_prev_ref=h_ref,
+            w_ih=cell.weight_ih,
+            w_hh=cell.weight_hh,
+            b_ih=cell.bias_ih,
+            b_hh=cell.bias_hh,
+            h_new_tv=node.outputs[0] if x.rank == 2 else None,
+            inference_target=inference_target,
+        )
+        if x.rank == 1:
+            output = name_to_tensor[node.outputs[0].export_name + "_h_new"]
+            helper.add_single_output_op(
+                g,
+                node,
+                name_to_tensor,
+                "squeeze",
+                inputs=output,
+                attrs={"axes": [0]},
+            )
+        return fragments
