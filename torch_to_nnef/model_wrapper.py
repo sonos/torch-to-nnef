@@ -5,7 +5,6 @@ ie: Cases where inputs or outputs of a model contains:
 
 """
 
-import contextlib
 import logging as log
 import typing as T
 from dataclasses import dataclass
@@ -405,10 +404,8 @@ def infer_outputs_via_forward(
     def _try_forward(_model, _args):
         with (
             select_model_mode_for_export(_model, TrainingMode.EVAL),
+            torch.inference_mode(not materializes),
             torch.no_grad(),
-            contextlib.nullcontext()
-            if materializes
-            else torch.inference_mode(),
         ):
             return _model(*_args)
 

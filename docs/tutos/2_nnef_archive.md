@@ -55,18 +55,20 @@ output checks succeed. Directory exports reject nonempty destinations to keep
 old weights and metadata from being mixed with a new graph. Use a fresh path
 for each directory export.
 
-A new directory appears in a single rename. An existing empty directory
-keeps its identity, including when accessed through a symlink or mount point.
-Files become visible individually, with `graph.nnef` last, and never replace
-a file that appeared meanwhile. On filesystems without hard links, such as
-exFAT or some network mounts, each name is first claimed by an empty file.
-If publication fails, the exporter rolls back its entries. Staging happens
+For a new directory, the exporter publishes the staged contents in one
+rename. On POSIX, the destination may briefly appear empty before the rename.
+An existing empty directory keeps its identity, including when accessed
+through a symlink or mount point. Files appear individually, with
+`graph.nnef` last. The exporter creates each file exclusively. On filesystems
+without hard links, such as exFAT or some network mounts, readers can see
+partial files while the exporter copies them. Wait for export to return
+before reading the directory. If publication fails, the exporter checks
+file identities before rolling back its entries. Staging happens
 in a hidden `.nnef-*` folder next to the destination, or inside it when it is
 on another device or its parent is read-only. A killed export can leave that
 folder behind; delete it by hand. Inside a destination, it makes the next
 export fail with an error naming it.
-Use a new path or an archive when readers need the entire artifact to appear
-atomically.
+Use an archive when readers need the entire artifact to appear atomically.
 
 !!! info
 

@@ -75,8 +75,6 @@ def _restore_buffer_values(snapshots) -> None:
             if getattr(value, "is_inference", lambda: False)()
             else torch.no_grad()
         )
-        # The artifact may already be published: a buffer that cannot be
-        # restored is reported, not turned into a failed export.
         try:
             with mode:
                 try:
@@ -150,11 +148,11 @@ def preserve_model_state(model, snapshot_buffers: bool = True):
     )
 
     def restore_grads():
-        for param in trainable:
-            # A lazy parameter materializes in the eager forward, under
-            # inference mode, and an inference tensor cannot require grad.
-            if not getattr(param, "is_inference", lambda: False)():
-                param.requires_grad = True
+        # Inference parameters allow enabling gradients only in inference
+        # mode. Uninitialized parameters reject is_inference() entirely.
+        with torch.inference_mode():
+            for param in trainable:
+                guarded(setattr, param, "requires_grad", True)
 
     def restore_modes():
         # train() recurses and would overwrite mixed train/eval modes.
@@ -164,8 +162,7 @@ def preserve_model_state(model, snapshot_buffers: bool = True):
 
     # ExitStack runs every step even when one raises, last registered first.
     def guarded(step, *args):
-        # The artifact may already be published: report a step that fails
-        # instead of turning a good export into an error.
+        # Keep restoring independent state and preserve the original error.
         try:
             step(*args)
         except Exception as exc:  # pylint: disable=broad-exception-caught

@@ -350,13 +350,16 @@ def export_model_to_nnef(
     # torch.export traces on fake tensors, so with no eager forward nothing
     # touches the real buffers and copying them would only cost memory. An
     # output check may still run the real model to get reference outputs.
-    with preserve_model_state(
-        model,
-        snapshot_buffers=not (
-            frontend == Frontend.TORCH_EXPORT
-            and skip_eager_forward
-            and not getattr(inference_target, "check_io", False)
-        ),
+    snapshot_buffers = not (
+        frontend == Frontend.TORCH_EXPORT
+        and skip_eager_forward
+        and not getattr(inference_target, "check_io", False)
+    )
+    # Enter the writer only once the graph is ready, but exit it last.
+    # A failure while leaving eval mode must discard the staged artifact.
+    with (
+        contextlib.ExitStack() as publication,
+        preserve_model_state(model, snapshot_buffers=snapshot_buffers),
     ):
         # Auto-apply the JIT-only export hardening chain when the input is
         # a `torch.jit.ScriptModule`. The chain is a no-op on already-clean
@@ -433,13 +436,10 @@ def export_model_to_nnef(
                 archive_format=archive_format,
                 export_contract=getattr(nnef_graph, "export_contract", None),
             )
-            with (
-                writer.stage(nnef_graph, nnef_exp_file_path) as (
-                    staged,
-                    exported_filepath,
-                ),
-                _fixed_backend(),
-            ):
+            staged, exported_filepath = publication.enter_context(
+                writer.stage(nnef_graph, nnef_exp_file_path)
+            )
+            with _fixed_backend():
                 try:
                     inference_target.post_export(
                         model_info,
@@ -459,9 +459,9 @@ def export_model_to_nnef(
                         else "; pass debug_bundle_path to keep a copy",
                     )
                     raise
-            _log_extensions_and_success(
-                active_custom_extensions, inference_target, exported_filepath
-            )
+    _log_extensions_and_success(
+        active_custom_extensions, inference_target, exported_filepath
+    )
     return exported_filepath
 
 

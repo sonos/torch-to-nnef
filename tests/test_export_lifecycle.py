@@ -376,19 +376,20 @@ def test_stale_staging_inside_destination_is_named(tmp_path):
 def test_directory_publication_without_hard_links(tmp_path, monkeypatch, fail):
     path = tmp_path / "model.nnef"
     path.mkdir()
-    replace = publication.os.replace
+    copy = publication.shutil.copyfileobj
 
     def no_link(source, dest):
         raise OSError(errno.EPERM, "Operation not permitted")
 
-    def failing_replace(source, dest):
-        if Path(dest).name == "graph.nnef":
+    def failing_copy(source, dest, *args, **kwargs):
+        if Path(dest.name) == path / "graph.nnef":
+            dest.write(b"partial")
             raise OSError("disk full")
-        replace(source, dest)
+        return copy(source, dest, *args, **kwargs)
 
     monkeypatch.setattr(publication.os, "link", no_link)
     if fail:
-        monkeypatch.setattr(publication.os, "replace", failing_replace)
+        monkeypatch.setattr(publication.shutil, "copyfileobj", failing_copy)
         with pytest.raises(OSError, match="disk full"):
             _export_linear(path)
         assert not list(path.iterdir())
@@ -559,28 +560,49 @@ def test_new_directory_never_replaces_concurrent_one(tmp_path, monkeypatch):
     assert [p.name for p in path.iterdir()] == ["notes.txt"]
 
 
-def test_cross_mount_rename_falls_back_to_copy(tmp_path, monkeypatch):
+@pytest.mark.skipif(os.name == "nt", reason="Windows locks open files")
+@pytest.mark.parametrize("fail", [False, True])
+def test_concurrent_replacement_during_copy(tmp_path, monkeypatch, fail):
     path = tmp_path / "model.nnef"
     path.mkdir()
-    replace = publication.os.replace
+    graph = path / "graph.nnef"
+    other = tmp_path / "other"
+    other.write_bytes(b"other writer")
+    copy = publication.shutil.copyfileobj
 
     def no_link(source, dest):
-        raise OSError(errno.EINVAL, "Invalid argument")
+        raise OSError(errno.EPERM, "Operation not permitted")
 
-    def cross_device(source, dest):
-        if ".nnef-" in str(source) and ".partial" not in str(source):
-            raise OSError(errno.EXDEV, "Cross-device link")
-        replace(source, dest)
+    def replace_during_copy(source, dest, *args, **kwargs):
+        if Path(dest.name) == graph:
+            other.replace(graph)
+            if fail:
+                raise OSError("disk full")
+        return copy(source, dest, *args, **kwargs)
 
     monkeypatch.setattr(publication.os, "link", no_link)
-    monkeypatch.setattr(publication.os, "replace", cross_device)
+    monkeypatch.setattr(publication.shutil, "copyfileobj", replace_during_copy)
+    with pytest.raises(OSError if fail else T2NErrorInvalidArgument):
+        _export_linear(path)
+    assert list(path.iterdir()) == [graph]
+    assert graph.read_bytes() == b"other writer"
+
+
+def test_cross_mount_link_falls_back_to_copy(tmp_path, monkeypatch):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+
+    def cross_device(source, dest):
+        raise OSError(errno.EXDEV, "Cross-device link")
+
+    monkeypatch.setattr(publication.os, "link", cross_device)
     assert _export_linear(path) == path
     assert {p.name for p in path.iterdir()} == {
         "bias.dat",
         "graph.nnef",
         "weight.dat",
     }
-    # The copy keeps the staged mode, not mkstemp's private 0600.
+    # The exclusive copy uses the same creation mask as a normal export.
     staged_mode = 0o666 & ~_umask()
     assert (path / "graph.nnef").stat().st_mode & 0o777 == staged_mode
 
@@ -657,11 +679,13 @@ def test_registrations_added_by_forward_are_kept_unwrapped(tmp_path):
     model(torch.randn(2, 4))
 
 
-def test_lazy_module_stays_trainable(tmp_path):
+@pytest.mark.parametrize("inference", [False, True])
+def test_lazy_module_stays_trainable(tmp_path, inference):
     model = nn.Sequential(nn.LazyLinear(3))
-    export_model_to_nnef(
-        model, torch.randn(2, 4), tmp_path / "lazy.nnef", TractNNEF.latest()
-    )
+    with torch.inference_mode(inference):
+        export_model_to_nnef(
+            model, torch.randn(2, 4), tmp_path / "lazy.nnef", TractNNEF.latest()
+        )
     weight = model[0].weight
     assert not weight.is_inference() and weight.requires_grad
     model(torch.randn(2, 4)).sum().backward()
@@ -801,3 +825,118 @@ def test_quantized_buffer_restored_without_is_set_to():
             torch.quantize_per_tensor(torch.zeros(2), 0.1, 0, torch.qint8)
         )
     assert torch.equal(buf.dequantize(), torch.ones(2))
+
+
+def test_early_failure_restores_lazy_and_regular_gradients(tmp_path):
+    class EarlyFailure(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lazy = nn.LazyLinear(2)
+            self.linear = nn.Linear(2, 2)
+
+        def forward(self, x):
+            raise RuntimeError("before materialization")
+
+    model = EarlyFailure()
+    with pytest.raises(RuntimeError, match="before materialization"):
+        export_model_to_nnef(
+            model, torch.ones(2, 2), tmp_path / "lazy.nnef", TractNNEF.latest()
+        )
+    assert model.lazy.has_uninitialized_params()
+    assert all(p.requires_grad for p in model.parameters())
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_inference_parameter_grad_flags(tmp_path, monkeypatch, fail):
+    with torch.inference_mode():
+        model = nn.Linear(2, 2)
+        model.bias.requires_grad = False
+    target = TractNNEF.latest()
+
+    def export():
+        export_model_to_nnef(
+            model, torch.ones(2, 2), tmp_path / "linear.nnef", target
+        )
+
+    if fail:
+        monkeypatch.setattr(target, "post_export", _fail)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            export()
+    else:
+        export()
+    assert model.weight.requires_grad and not model.bias.requires_grad
+
+
+@pytest.mark.parametrize("compression", [None, 0, 1])
+def test_training_mode_exit_failure_does_not_publish(
+    tmp_path, monkeypatch, compression
+):
+    model = nn.Linear(2, 2)
+    target = TractNNEF.latest()
+    path = tmp_path / "model.nnef"
+    if compression is not None:
+        path = path.with_suffix(
+            ".nnef.tar" if compression == 0 else ".nnef.tgz"
+        )
+        path.write_bytes(b"previous archive")
+
+    def verified(*args, **kwargs):
+        monkeypatch.setattr(model, "train", _fail)
+
+    monkeypatch.setattr(target, "post_export", verified)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        export_model_to_nnef(
+            model,
+            torch.ones(2, 2),
+            path,
+            target,
+            compression_level=compression,
+            frontend=Frontend.JIT,
+        )
+    assert model.training and model.weight.requires_grad
+    if compression is None:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == b"previous archive"
+    assert not list(tmp_path.glob(".nnef-*"))
+
+
+def test_replaced_hard_link_is_not_registered_for_rollback(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "model.nnef"
+    path.mkdir()
+    graph = path / "graph.nnef"
+    link = os.link
+
+    def replace_after_link(source, dest):
+        link(source, dest)
+        if dest == graph:
+            dest.unlink()
+            dest.write_bytes(b"other writer")
+
+    monkeypatch.setattr(publication.os, "link", replace_after_link)
+    with pytest.raises(
+        T2NErrorInvalidArgument, match="changed during publication"
+    ):
+        _export_linear(path)
+    assert list(path.iterdir()) == [graph]
+    assert graph.read_bytes() == b"other writer"
+
+
+def test_failed_grad_restore_does_not_skip_other_parameters(caplog):
+    class RejectRestore(nn.Parameter):
+        def __setattr__(self, name, value):
+            if name == "requires_grad" and value:
+                raise RuntimeError("gradient flag is locked")
+            super().__setattr__(name, value)
+
+    model = nn.Linear(2, 2)
+    model.weight = RejectRestore(model.weight.detach())
+    with (
+        pytest.raises(RuntimeError, match="injected failure"),
+        model_state.preserve_model_state(model),
+    ):
+        _fail()
+    assert model.bias.requires_grad
+    assert "gradient flag is locked" in caplog.text

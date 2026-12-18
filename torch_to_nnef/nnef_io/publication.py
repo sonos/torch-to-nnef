@@ -59,44 +59,38 @@ def check_export_destination(destination: Path, kind: T.Optional[str]) -> None:
         )
 
 
-def _place_file(source: Path, target: Path) -> None:
-    """Publish source at target without replacing an existing file."""
+def _undo_file(published, target):
+    # A concurrent writer may already have replaced our file.
+    with contextlib.suppress(FileNotFoundError):
+        if os.path.samestat(published, target.lstat()):
+            target.unlink()
+
+
+def _place_file(
+    source: Path, target: Path, rollback: contextlib.ExitStack
+) -> None:
+    """Create target exclusively and track the identity we actually wrote."""
     try:
-        # The staging tree is on the same filesystem. link() creates a
-        # complete file exclusively, even if a writer races the check.
         os.link(source, target)
-        return
     except OSError as exc:
         if exc.errno not in _NO_LINK_ERRNOS:
             raise
-    # Claim the name exclusively, then rename the complete file over the
-    # placeholder: still no overwrite, without needing hard links.
-    os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    try:
-        try:
-            os.replace(source, target)
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-            # A bind mount can share the device yet refuse to rename across
-            # it: copy next to the target, then rename within the target.
-            fd, partial = tempfile.mkstemp(
-                dir=target.parent, prefix=_STAGING_PREFIX, suffix=".partial"
-            )
-            os.close(fd)
-            try:
-                shutil.copyfile(source, partial)
-                # mkstemp creates 0600; keep the mode the staged file had.
-                shutil.copymode(source, partial)
-                os.replace(partial, target)
-            except BaseException:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(partial)
-                raise
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            target.unlink()
-        raise
+        # A placeholder followed by replace() could overwrite another
+        # writer's file. Keep writing through the exclusive handle instead.
+        with source.open("rb") as src, target.open("xb") as dst:
+            published = os.fstat(dst.fileno())
+            rollback.callback(_undo_file, published, target)
+            shutil.copyfileobj(src, dst)
+    else:
+        # The staged hard link still identifies our file even if target
+        # was replaced immediately after link() returned.
+        published = source.stat()
+        rollback.callback(_undo_file, published, target)
+
+    if not os.path.samestat(published, target.lstat()):
+        raise T2NErrorInvalidArgument(
+            f"Export file changed during publication: {target}"
+        )
 
 
 def _publish_new_directory(staged: Path, destination: Path) -> None:
@@ -134,12 +128,6 @@ def _publish_directory(staged: Path, destination: Path) -> None:
             f"Export directory changed during export: {destination}"
         )
 
-    def undo_file(published, target):
-        # A concurrent writer may already have replaced our file.
-        with contextlib.suppress(FileNotFoundError):
-            if os.path.samestat(published, target.lstat()):
-                target.unlink()
-
     def undo_directory(target):
         # Never recursively remove a directory another writer populated.
         with contextlib.suppress(OSError):
@@ -153,8 +141,7 @@ def _publish_directory(staged: Path, destination: Path) -> None:
                 target.mkdir()
                 rollback.callback(undo_directory, target)
             else:
-                _place_file(source, target)
-                rollback.callback(undo_file, target.lstat(), target)
+                _place_file(source, target, rollback)
         rollback.pop_all()
 
 
