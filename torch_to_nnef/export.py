@@ -1,3 +1,5 @@
+"""Coordinate PyTorch model capture, NNEF serialization and verification."""
+
 import contextlib
 import logging as log
 import typing as T
@@ -5,42 +7,41 @@ from collections.abc import KeysView, ValuesView
 from copy import copy
 from pathlib import Path
 
-import numpy as np
 import torch
-from nnef_tools.model import Graph
 from torch.onnx import TrainingMode  # type: ignore
 from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 
-from torch_to_nnef.dtypes import is_quantized_dtype, torch_to_numpy
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.frontend import Frontend, resolve_frontend
 from torch_to_nnef.inference_target import InferenceTarget
-from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION, TractNNEF
+from torch_to_nnef.inference_target.tract import TractNNEF
 from torch_to_nnef.log import set_lib_log_level
-from torch_to_nnef.model_wrapper import unfold_model_io
+from torch_to_nnef.model_wrapper import (
+    check_io_names,
+    infer_outputs_via_forward,
+    unfold_model_io,
+)
 from torch_to_nnef.nnef_graph import TorchToNGraphExtractor
 from torch_to_nnef.nnef_io.publication import check_export_destination
+from torch_to_nnef.nnef_io.tensor_export import (
+    export_tensors_from_disk_to_nnef,
+    export_tensors_to_nnef,
+    iter_torch_tensors_from_disk,
+)
 from torch_to_nnef.nnef_io.writer import Writer as NNEFWriter
 from torch_to_nnef.nnef_io.writer import (
     compute_archive_settings,
     export_destination,
-    write_nnef_tensor,
-    write_tensor_quantization_infos,
 )
-from torch_to_nnef.op.fragment import FRAGMENTS, Fragment
 from torch_to_nnef.op.loader import load_extra_ops
-from torch_to_nnef.op.quantized import torch_qtensor_to_ntensor
 from torch_to_nnef.tensor import (
-    OpaqueTensorRef,
-    QTensor,
     apply_name_to_tensor_in_module,
     set_opaque_tensor_in_params_as_ref,
 )
 from torch_to_nnef.tensor.model_state import preserve_model_state
-from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
@@ -50,82 +51,17 @@ from torch_to_nnef.torch_graph.jit_utils import is_script_module
 from torch_to_nnef.utils import (
     dedup_list,
     ensure_tuple_io,
-    torch_safe_load,
     torch_version,
 )
 
+__all__ = [
+    "export_model_to_nnef",
+    "export_tensors_from_disk_to_nnef",
+    "export_tensors_to_nnef",
+    "iter_torch_tensors_from_disk",
+]
+
 LOGGER = log.getLogger(__name__)
-
-
-def _infer_outputs_via_forward(
-    model: torch.nn.Module,
-    args: T.Tuple[T.Any, ...],
-    skip_eager_forward: bool,
-):
-    args = ensure_tuple_io(args)
-
-    # Lazy parameters materialize in this forward. Under inference mode they
-    # would become inference tensors that can never be trained again.
-    lazy = getattr(torch.nn.modules.lazy, "LazyModuleMixin", None)
-    materializes = lazy is not None and any(
-        isinstance(m, lazy) and m.has_uninitialized_params()
-        for m in model.modules()
-    )
-
-    def _try_forward(_model, _args):
-        with (
-            select_model_mode_for_export(_model, TrainingMode.EVAL),
-            torch.no_grad(),
-            contextlib.nullcontext()
-            if materializes
-            else torch.inference_mode(),
-        ):
-            return _model(*_args)
-
-    def _to_meta(a):
-        if isinstance(a, torch.Tensor):
-            return torch.empty_like(a, device="meta")
-        return a
-
-    if skip_eager_forward:
-        try:
-            return _try_forward(model, tuple(_to_meta(a) for a in args))
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            NotImplementedError,
-        ) as err:
-            raise T2NErrorInvalidArgument(
-                "skip_eager_forward requested but meta forward failed; "
-                "provide CPU/meta kernels for custom ops or disable "
-                "the flag."
-            ) from err
-
-    try:
-        return _try_forward(model, args)
-    except (
-        RuntimeError,
-        ValueError,
-        TypeError,
-        AttributeError,
-        NotImplementedError,
-    ) as eager_err:
-        try:
-            outs = _try_forward(model, tuple(_to_meta(a) for a in args))
-            LOGGER.info(
-                "Eager forward failed; fell back to meta forward: %s", eager_err
-            )
-            return outs
-        except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            NotImplementedError,
-        ) as meta_err:
-            raise eager_err from meta_err
 
 
 def export_model_to_nnef(
@@ -395,17 +331,6 @@ def export_model_to_nnef(
     LOGGER.info(
         "start parse PyTorch model to be exported at %s", file_path_export
     )
-    if not any(s == ".nnef" for s in file_path_export.suffixes):
-        raise T2NErrorInvalidArgument(
-            "`file_path_export` should end with '.nnef', '.nnef.tar' or"
-            f" '.nnef.tgz', but found: {file_path_export.suffixes}"
-        )
-    if file_path_export.suffix == ".tar" and compression_level:
-        raise T2NErrorInvalidArgument(
-            "`file_path_export` ends with '.tar' (uncompressed archive) but"
-            f" compression_level={compression_level} was requested: use"
-            " '.nnef.tgz' to compress, or compression_level=0"
-        )
     nnef_exp_file_path, archive_format = compute_archive_settings(
         file_path_export, compression_level
     )
@@ -416,7 +341,7 @@ def export_model_to_nnef(
         )
     )
 
-    _check_io_names(input_names, output_names, allow_same_io_names)
+    check_io_names(input_names, output_names, allow_same_io_names)
 
     load_extra_ops(
         load_extra_op_modules, discover_extra_entrypoints, strict_extra_imports
@@ -463,9 +388,9 @@ def export_model_to_nnef(
                 fake_args,
                 _,
             ):
-                outs = _infer_outputs_via_forward(model, fake_args, False)
+                outs = infer_outputs_via_forward(model, fake_args, False)
         else:
-            outs = _infer_outputs_via_forward(model, args, skip_eager_forward)
+            outs = infer_outputs_via_forward(model, args, skip_eager_forward)
         # Normalize and validate IO names and shapes
         apply_name_to_tensor_in_module(model)
         outs = ensure_tuple_io(outs)
@@ -474,7 +399,8 @@ def export_model_to_nnef(
             _unsupported_module_alerter(inference_target),
             select_model_mode_for_export(model, TrainingMode.EVAL),
         ):
-            model_info = _unfold_and_prepare_model_io(
+            set_opaque_tensor_in_params_as_ref(model)
+            model_info = unfold_model_io(
                 model, args, outs, input_names, output_names
             )
             input_names = model_info.input_names
@@ -539,19 +465,6 @@ def export_model_to_nnef(
     return exported_filepath
 
 
-def _unfold_and_prepare_model_io(
-    model: torch.nn.Module,
-    args: T.Tuple[T.Any, ...],
-    outs: T.Tuple[T.Any, ...],
-    input_names: T.Optional[T.List[str]],
-    output_names: T.Optional[T.List[str]],
-):
-    """Unfold IO structures and set opaque tensor params as references."""
-    set_opaque_tensor_in_params_as_ref(model)
-    model_info = unfold_model_io(model, args, outs, input_names, output_names)
-    return model_info
-
-
 def _build_nnef_graph_and_fragments(
     model_info,
     model: torch.nn.Module,
@@ -599,7 +512,7 @@ def _build_nnef_graph_and_fragments(
     )
     nnef_graph = graph_extractor.parse()
 
-    active_custom_extensions = _get_active_custom_extensions(graph_extractor)
+    active_custom_extensions, definitions = graph_extractor.active_fragments()
     if ir_graph is not None:
         # Input expressions may be derived, not bare symbol names. Apply the
         # capture contract directly rather than declaring expressions as names.
@@ -623,9 +536,7 @@ def _build_nnef_graph_and_fragments(
         )
 
     active_custom_fragments = inference_target.specific_fragments(model)
-    active_custom_fragments.update(
-        _get_active_custom_fragments(graph_extractor)
-    )
+    active_custom_fragments.update(definitions)
     del graph_extractor
     return nnef_graph, active_custom_extensions, active_custom_fragments
 
@@ -652,327 +563,6 @@ def _log_extensions_and_success(
     LOGGER.info(
         "model exported successfully as NNEF at: %s", nnef_exp_file_path
     )
-
-
-def _check_io_names(
-    input_names: T.Optional[T.List[str]],
-    output_names: T.Optional[T.List[str]],
-    allow_same_io_names: bool = False,
-):
-    if input_names and len(set(input_names)) != len(input_names):
-        raise T2NErrorInvalidArgument(
-            "Each str in input_names must be different"
-        )
-
-    if output_names and len(set(output_names)) != len(output_names):
-        raise T2NErrorInvalidArgument(
-            "Each str in output_names must be different"
-        )
-
-    if (
-        input_names
-        and output_names
-        and len(set(output_names + input_names))
-        != len(input_names + output_names)
-    ):
-        collisions = sorted(set(input_names).intersection(set(output_names)))
-        if allow_same_io_names:
-            LOGGER.warning(
-                "Input and output names overlap: %s. This may cause variable "
-                "shadowing in inference engines, leading to misbinding, "
-                "incorrect dynamic-shape facts, or optimizer "
-                "mis-simplification. "
-                "Prefer distinct IO names or rename outputs at export.",
-                collisions,
-            )
-        else:
-            raise T2NErrorInvalidArgument(
-                "input_names and output_names must be different "
-                "(else it could lead to wrong simplification of the graph)"
-            )
-
-
-def _get_active_custom_extensions(graph_extractor):
-    return dedup_list(
-        [
-            ext
-            for _ in graph_extractor.activated_custom_fragment_keys
-            for ext in (FRAGMENTS[_] if isinstance(_, str) else _).extensions
-        ]
-    )
-
-
-def _get_active_custom_fragments(graph_extractor):
-    active_custom_fragments = {}
-    for _ in graph_extractor.activated_custom_fragment_keys:
-        if isinstance(_, Fragment):
-            active_custom_fragments[_.name] = _.definition
-        else:
-            active_custom_fragments[_] = FRAGMENTS[_].definition
-    return active_custom_fragments
-
-
-_Tensor = T.TypeVar("_Tensor", bound=torch.Tensor)
-
-
-def _default_filter_key(key):
-    return True
-
-
-def iter_torch_tensors_from_disk(
-    store_filepath: Path,
-    filter_key: T.Optional[T.Callable[[str], bool]] = None,
-    map_location: T.Union[str, torch.device] = "cpu",
-) -> T.Iterator[T.Tuple[str, _Tensor]]:
-    """Iter on torch tensors from disk .safetensors, .pt, pth, .bin.
-
-    Args:
-        store_filepath: path to the container file holding PyTorch tensors
-            (.pt, .pth, .bin and .safetensors)
-        filter_key:
-            if set, this function filter over tensor by name
-            stored in those format
-        map_location:
-            device mapping used by torch.load for .pt/.pth/.bin files
-            (default: "cpu").
-
-    Yields:
-       provide each tensor that are validated by filter within store filepath
-       one at a time as tuple with name first then the torch.Tensor itself
-
-    """
-    if filter_key is None:
-        filter_key = _default_filter_key
-
-    if store_filepath.name.endswith(".safetensors"):
-        # pylint: disable-next=import-outside-toplevel
-        from safetensors import safe_open
-
-        with safe_open(store_filepath, framework="pt", device="cpu") as fh:
-            for key in fh.keys():  # noqa: SIM118
-                if filter_key(key):
-                    yield key, fh.get_tensor(key)
-    elif any(store_filepath.name.endswith(_) for _ in [".pt", ".pth", ".bin"]):
-        # Always load tensors to the requested device (default CPU) to avoid
-        # device-specific state and environments lacking CUDA.
-        res = torch_safe_load(store_filepath, map_location=map_location)
-        if isinstance(res, torch.nn.Module):
-            for key, tensor in res.named_parameters():
-                if filter_key(key):
-                    yield key, tensor
-        elif hasattr(res, "items"):
-            for key, tensor in res.items():
-                if not filter_key(key):
-                    continue
-                if isinstance(tensor, torch.Tensor):
-                    yield key, tensor
-                else:
-                    LOGGER.warning(
-                        "Skipping non-tensor entry from state dict: %s "
-                        "(type=%s)",
-                        key,
-                        type(tensor),
-                    )
-        else:
-            raise T2NErrorNotImplemented(type(res))
-
-
-def export_tensors_from_disk_to_nnef(
-    store_filepath: T.Union[Path, str],  # either statedict or safetensors
-    output_dir: T.Union[Path, str],
-    filter_key: T.Optional[T.Callable[[str], bool]] = None,
-    fn_check_found_tensors: T.Optional[
-        T.Callable[[T.Dict[str, _Tensor]], bool]
-    ] = None,
-    map_location: T.Union[str, torch.device] = "cpu",
-    inference_target: T.Optional[InferenceTarget] = None,
-) -> T.Dict[str, _Tensor]:
-    """Export any statedict or safetensors file torch.Tensors to NNEF .dat file.
-
-    Args:
-        store_filepath:
-            the filepath that hold the .safetensors , .pt or .bin
-            containing the state dict
-        output_dir:
-            directory to dump the NNEF tensor .dat files
-        filter_key:
-            An optional function to filter specific keys to be exported
-        fn_check_found_tensors:
-            post checking function to ensure all requested tensors have
-            effectively been dumped
-        map_location:
-            device mapping used by torch.load for .pt/.pth/.bin files
-            (default: "cpu").
-        inference_target:
-            optional target the files are written for, see
-            `export_tensors_to_nnef`.
-
-    Returns:
-        a dict of tensor name as key and torch.Tensor values,
-            identical to `torch_to_nnef.export.export_tensors_to_nnef`
-
-    Examples:
-        Simple filtered example
-
-        >>> import tempfile
-        >>> from torch import nn
-        >>> class Mod(nn.Module):
-        ...     def __init__(self):
-        ...         super().__init__()
-        ...         self.a = nn.Linear(1, 5)
-        ...         self.b = nn.Linear(5, 1)
-        ...
-        ...     def forward(self, x):
-        ...         return self.b(self.a(x))
-        >>> mod = Mod()
-        >>> pt_path = tempfile.mktemp(suffix=".pt")
-        >>> nnef_dir = tempfile.mkdtemp(suffix="_nnef")
-        >>> torch.save(mod.state_dict(), pt_path)
-        >>> def check(ts):
-        ...     assert all(_.startswith("a.") for _ in ts)
-        >>> exported_tensors = export_tensors_from_disk_to_nnef(
-        ...     pt_path,
-        ...     nnef_dir,
-        ...     lambda x: x.startswith("a."),
-        ...     check
-        ... )
-        >>> list(exported_tensors.keys())
-        ['a.weight', 'a.bias']
-    """
-    if isinstance(output_dir, str):
-        output_dir = Path(output_dir)
-    if isinstance(store_filepath, str):
-        store_filepath = Path(store_filepath)
-    to_export = {}
-    for key, tensor in iter_torch_tensors_from_disk(  # type: ignore
-        store_filepath, filter_key, map_location
-    ):
-        to_export[key] = tensor
-
-    if fn_check_found_tensors is not None:
-        fn_check_found_tensors(to_export)
-    return export_tensors_to_nnef(
-        to_export, output_dir, inference_target=inference_target
-    )
-
-
-def _is_quantized_tensor(tensor) -> bool:
-    """Quantized tensors (offloaded or not) are written in their own format."""
-    if isinstance(tensor, OffloadedTensor):
-        return issubclass(tensor.offloaded_tensor_type, QTensor)
-    return isinstance(tensor, (QTensor, OpaqueTensorRef))
-
-
-def _check_bf16_tensors_supported(
-    name_to_torch_tensors: T.Dict[str, _Tensor],
-    inference_target: T.Optional[InferenceTarget],
-) -> None:
-    """Reject bf16 `.dat` files the targeted engine can not load."""
-    # quantized tensors report their dequantized dtype but are written in
-    # their own tract format, not as bf16 `.dat` files.
-    if not any(
-        getattr(_, "dtype", None) == torch.bfloat16
-        for _ in name_to_torch_tensors.values()
-        if not _is_quantized_tensor(_)
-    ):
-        return
-    if inference_target is None:
-        LOGGER.warning(
-            "bfloat16 tensors are written as tract vendor bf16 .dat files: "
-            "they need tract >= %s to load (pass `inference_target` to check)",
-            BF16_MIN_VERSION,
-        )
-        return
-    if not isinstance(inference_target, TractNNEF):
-        raise T2NErrorNotImplemented(
-            f"{inference_target} does not support bfloat16 tensors; use "
-            f"TractNNEF with tract >= {BF16_MIN_VERSION}"
-        )
-    if inference_target.version < BF16_MIN_VERSION:
-        raise T2NErrorNotImplemented(
-            f"bfloat16 tensors need tract >= {BF16_MIN_VERSION} "
-            f"(targeting {inference_target.version})"
-        )
-
-
-def export_tensors_to_nnef(
-    name_to_torch_tensors: T.Dict[str, _Tensor],
-    output_dir: Path,
-    inference_target: T.Optional[InferenceTarget] = None,
-) -> T.Dict[str, _Tensor]:
-    """Export any torch.Tensors list to NNEF .dat file.
-
-    bfloat16 tensors are written with tract's vendor bf16 item type, which
-    only tract >= 0.23.12 loads.
-
-    Args:
-        name_to_torch_tensors: dict
-            A map of name (that will be used to define .dat filename)
-            and tensor values (that can also be special torch_to_nnef tensors)
-        output_dir:
-            directory to dump the NNEF tensor .dat files
-        inference_target:
-            optional target the files are written for: when given, bfloat16
-            tensors are rejected before anything is written unless it is
-            tract >= 0.23.12.
-
-    Returns:
-        a dict of tensor name as key and torch.Tensor values,
-            identical to `torch_to_nnef.export.export_tensors_to_nnef`
-
-    Examples:
-        Simple example
-
-        >>> import tempfile
-        >>> from torch import nn
-        >>> class Mod(nn.Module):
-        ...     def __init__(self):
-        ...         super().__init__()
-        ...         self.a = nn.Linear(1, 5)
-        ...         self.b = nn.Linear(5, 1)
-        ...
-        ...     def forward(self, x):
-        ...         return self.b(self.a(x))
-        >>> mod = Mod()
-        >>> nnef_dir = tempfile.mkdtemp(suffix="_nnef")
-        >>> exported_tensors = export_tensors_to_nnef(
-        ...     {k: v for k, v in mod.named_parameters() if k.startswith("b.")},
-        ...     nnef_dir,
-        ... )
-        >>> list(exported_tensors.keys())
-        ['b.weight', 'b.bias']
-    """
-    if isinstance(output_dir, str):
-        output_dir = Path(output_dir)
-    assert output_dir.exists(), output_dir
-    _check_bf16_tensors_supported(name_to_torch_tensors, inference_target)
-    for tensor_name, tensor in name_to_torch_tensors.items():
-        if isinstance(tensor, (QTensor, OpaqueTensorRef)):
-            if isinstance(tensor, OpaqueTensorRef):
-                tensor = tensor.q_tensor
-            tensor.write_in_file(output_dir, tensor_name)
-        else:
-            is_qtype = is_quantized_dtype(tensor.dtype)
-            np_tensor = torch_to_numpy(tensor.cpu())
-            if is_qtype:
-                nnef_tensor = torch_qtensor_to_ntensor(
-                    Graph(), tensor, tensor_name
-                )
-                if tensor.dtype == torch.quint8:
-                    quant_filename = output_dir / "graph.quant"
-                    with quant_filename.open("a", encoding="utf8") as fh:
-                        write_tensor_quantization_infos(nnef_tensor, fh)
-                else:
-                    # NOTE: 2024-10-14: no engine support
-                    # other torch built-in Q dtype
-                    raise T2NErrorNotImplemented(tensor.dtype)
-            filename = f"{tensor_name}.dat"
-            write_nnef_tensor(
-                np.asarray(np_tensor, order="C"),
-                output_dir / filename,
-                quantized=is_qtype,
-            )
-    return name_to_torch_tensors
 
 
 @contextlib.contextmanager

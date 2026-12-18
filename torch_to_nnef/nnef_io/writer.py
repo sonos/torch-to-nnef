@@ -36,7 +36,7 @@ from nnef_tools.model import Tensor
 from nnef_tools.utils.types import as_str, from_numpy
 
 from torch_to_nnef.dtypes import torch_to_numpy
-from torch_to_nnef.exceptions import T2NError
+from torch_to_nnef.exceptions import T2NError, T2NErrorInvalidArgument
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.inference_target.khronos import KhronosNNEF
 from torch_to_nnef.inference_target.tract import TractNNEF
@@ -419,6 +419,17 @@ def compute_archive_settings(
     file_path_export: Path, compression_level: T.Optional[int]
 ) -> T.Tuple[Path, T.Optional[str]]:
     """Decide writer path and archive format."""
+    if not any(s == ".nnef" for s in file_path_export.suffixes):
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` should end with '.nnef', '.nnef.tar' or"
+            f" '.nnef.tgz', but found: {file_path_export.suffixes}"
+        )
+    if file_path_export.suffix == ".tar" and compression_level:
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` ends with '.tar' (uncompressed archive) but"
+            f" compression_level={compression_level} was requested: use"
+            " '.nnef.tgz' to compress, or compression_level=0"
+        )
     nnef_exp_file_path = _real_export_path(file_path_export)
     original_suffixes = file_path_export.suffixes
     wants_tgz = any(s == ".tgz" for s in original_suffixes)

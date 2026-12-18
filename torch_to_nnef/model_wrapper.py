@@ -5,6 +5,7 @@ ie: Cases where inputs or outputs of a model contains:
 
 """
 
+import contextlib
 import logging as log
 import typing as T
 from dataclasses import dataclass
@@ -13,9 +14,18 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
+from torch.onnx import TrainingMode  # type: ignore
+from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 
-from torch_to_nnef.exceptions import T2NErrorNotImplemented
-from torch_to_nnef.utils import blank_from_init, flatten_dict_tuple_or_list
+from torch_to_nnef.exceptions import (
+    T2NErrorInvalidArgument,
+    T2NErrorNotImplemented,
+)
+from torch_to_nnef.utils import (
+    blank_from_init,
+    ensure_tuple_io,
+    flatten_dict_tuple_or_list,
+)
 
 LOGGER = log.getLogger(__name__)
 
@@ -374,3 +384,114 @@ def unfold_model_io(model, args, outs, input_names, output_names):
         input_names=input_names,
         output_names=output_names,
     )
+
+
+def infer_outputs_via_forward(
+    model: torch.nn.Module,
+    args: T.Tuple[T.Any, ...],
+    skip_eager_forward: bool,
+):
+    """Infer the output structure with eager or metadata-only inputs."""
+    args = ensure_tuple_io(args)
+
+    # Lazy parameters materialize in this forward. Under inference mode they
+    # would become inference tensors that can never be trained again.
+    lazy = getattr(torch.nn.modules.lazy, "LazyModuleMixin", None)
+    materializes = lazy is not None and any(
+        isinstance(m, lazy) and m.has_uninitialized_params()
+        for m in model.modules()
+    )
+
+    def _try_forward(_model, _args):
+        with (
+            select_model_mode_for_export(_model, TrainingMode.EVAL),
+            torch.no_grad(),
+            contextlib.nullcontext()
+            if materializes
+            else torch.inference_mode(),
+        ):
+            return _model(*_args)
+
+    def _to_meta(a):
+        if isinstance(a, torch.Tensor):
+            return torch.empty_like(a, device="meta")
+        return a
+
+    if skip_eager_forward:
+        try:
+            return _try_forward(model, tuple(_to_meta(a) for a in args))
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            NotImplementedError,
+        ) as err:
+            raise T2NErrorInvalidArgument(
+                "skip_eager_forward requested but meta forward failed; "
+                "provide CPU/meta kernels for custom ops or disable "
+                "the flag."
+            ) from err
+
+    try:
+        return _try_forward(model, args)
+    except (
+        RuntimeError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        NotImplementedError,
+    ) as eager_err:
+        try:
+            outs = _try_forward(model, tuple(_to_meta(a) for a in args))
+            LOGGER.info(
+                "Eager forward failed; fell back to meta forward: %s", eager_err
+            )
+            return outs
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            NotImplementedError,
+        ) as meta_err:
+            raise eager_err from meta_err
+
+
+def check_io_names(
+    input_names: T.Optional[T.List[str]],
+    output_names: T.Optional[T.List[str]],
+    allow_same_io_names: bool = False,
+):
+    """Validate name uniqueness and handle overlapping inputs and outputs."""
+    if input_names and len(set(input_names)) != len(input_names):
+        raise T2NErrorInvalidArgument(
+            "Each str in input_names must be different"
+        )
+
+    if output_names and len(set(output_names)) != len(output_names):
+        raise T2NErrorInvalidArgument(
+            "Each str in output_names must be different"
+        )
+
+    if (
+        input_names
+        and output_names
+        and len(set(output_names + input_names))
+        != len(input_names + output_names)
+    ):
+        collisions = sorted(set(input_names).intersection(set(output_names)))
+        if allow_same_io_names:
+            LOGGER.warning(
+                "Input and output names overlap: %s. This may cause variable "
+                "shadowing in inference engines, leading to misbinding, "
+                "incorrect dynamic-shape facts, or optimizer "
+                "mis-simplification. "
+                "Prefer distinct IO names or rename outputs at export.",
+                collisions,
+            )
+        else:
+            raise T2NErrorInvalidArgument(
+                "input_names and output_names must be different "
+                "(else it could lead to wrong simplification of the graph)"
+            )
