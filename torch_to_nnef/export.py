@@ -171,6 +171,9 @@ def _has_data(tensor) -> bool:
         return False
     if tensor.device.type == "meta" or tensor.numel() == 0:
         return False
+    # Sparse and other layouts lack the comparison the restore relies on.
+    if tensor.layout != torch.strided:
+        return False
     try:
         # pylint: disable-next=import-outside-toplevel
         from torch._subclasses.fake_tensor import FakeTensor

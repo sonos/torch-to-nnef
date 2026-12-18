@@ -1,6 +1,7 @@
 """Exports preserve the caller's model and the last usable artifact."""
 
 import errno
+import os
 from pathlib import Path
 
 import pytest
@@ -595,3 +596,52 @@ def test_cross_mount_rename_falls_back_to_copy(tmp_path, monkeypatch):
         "graph.nnef",
         "weight.dat",
     }
+    # The copy keeps the staged mode, not mkstemp's private 0600.
+    staged_mode = 0o666 & ~_umask()
+    assert (path / "graph.nnef").stat().st_mode & 0o777 == staged_mode
+
+
+def _umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def test_sparse_buffer_does_not_break_restore():
+    module = nn.Module()
+    module.register_buffer("adj", torch.eye(3).to_sparse())
+    module.register_buffer("dense", torch.zeros(3))
+    snapshots = export_module._snapshot_buffer_values([module])
+    module.dense.add_(1)
+    export_module._restore_buffer_values(snapshots)
+    assert module.adj.is_sparse and not module.dense.any()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_unwritable_parent_stages_inside_destination(tmp_path):
+    parent = tmp_path / "shared"
+    path = parent / "model.nnef"
+    path.mkdir(parents=True)
+    parent.chmod(0o555)
+    try:
+        if os.access(parent, os.W_OK):
+            pytest.skip("running with permissions that ignore modes")
+        assert _export_linear(path) == path
+        assert (path / "graph.nnef").is_file()
+        assert not [p for p in path.iterdir() if p.name.startswith(".nnef-")]
+    finally:
+        parent.chmod(0o755)
+
+
+def test_staging_lock_is_never_visible_unlocked(tmp_path):
+    if writer.fcntl is None:
+        pytest.skip("staging locks need fcntl")
+    starting = tmp_path / ".nnef-starting"
+    starting.mkdir()
+    (starting / ".lock.new").touch()
+    writer._remove_stale_staging(tmp_path)
+    assert starting.is_dir()
+    with writer._staging_directory(tmp_path) as staging:
+        assert (staging / ".lock").is_file()
+        writer._remove_stale_staging(tmp_path)
+        assert staging.is_dir()

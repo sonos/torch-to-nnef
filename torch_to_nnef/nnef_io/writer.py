@@ -474,9 +474,13 @@ def _staging_directory(parent: Path):
         if fcntl is None:
             yield Path(tmp)
             return
-        lock = _try_lock(Path(tmp) / _STAGING_LOCK)
+        # Lock under another name first: a concurrent cleanup only trusts a
+        # `.lock`, which must never be seen unlocked while this export runs.
+        pending = Path(tmp) / (_STAGING_LOCK + ".new")
+        lock = _try_lock(pending)
         assert lock is not None, "a new staging folder cannot be locked"
         with lock:
+            os.rename(pending, Path(tmp) / _STAGING_LOCK)
             yield Path(tmp)
 
 
@@ -529,6 +533,8 @@ def _place_file(source: Path, target: Path) -> None:
             os.close(fd)
             try:
                 shutil.copyfile(source, partial)
+                # mkstemp creates 0600; keep the mode the staged file had.
+                shutil.copymode(source, partial)
                 os.replace(partial, target)
             except BaseException:
                 with contextlib.suppress(FileNotFoundError):
@@ -543,10 +549,16 @@ def _place_file(source: Path, target: Path) -> None:
 def _publish_new_directory(staged: Path, destination: Path) -> None:
     """Publish staged as destination in one rename, never replacing one."""
     try:
-        # Claim the name: a plain rename would silently replace an empty
+        if os.name == "nt":
+            # Windows rename never replaces a directory, and cannot rename
+            # over the empty one a claim would create.
+            os.rename(staged, destination)
+            return
+        # Claim the name: a POSIX rename would silently replace an empty
         # directory another process created meanwhile.
         destination.mkdir()
     except FileExistsError:
+        # Keep the identity of a directory created meanwhile, if empty.
         check_export_destination(destination, None)
         _publish_directory(staged, destination)
         return
@@ -687,7 +699,11 @@ class Writer:
         # on another device: then only staging inside keeps moves cheap.
         in_place = kind is None and destination.is_dir()
         parent = destination.parent.absolute()
-        if in_place and destination.stat().st_dev != parent.stat().st_dev:
+        if in_place and (
+            destination.stat().st_dev != parent.stat().st_dev
+            or not os.access(parent, os.W_OK | os.X_OK)
+        ):
+            # Another device, or a parent the user may not write to.
             parent = destination
         _remove_stale_staging(parent)
         with _staging_directory(parent) as tmp:
