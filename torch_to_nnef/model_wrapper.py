@@ -418,7 +418,14 @@ def _blank_module(module):
 
 
 def _closure_refs(func: FunctionType):
-    """Yield what a function captured through closure cells and defaults."""
+    """Yield what a function captured: cells, defaults and named globals.
+
+    Globals count too: a script-level `orig = model.forward` used inside a
+    replacement forward reaches the module just like a closure cell. Only
+    names the code itself reads are looked up; a name that is not a global
+    there is skipped. A false positive only turns isolation off, which is
+    the safe fallback.
+    """
     for cell in func.__closure__ or ():
         try:
             yield cell.cell_contents
@@ -426,6 +433,38 @@ def _closure_refs(func: FunctionType):
             continue
     yield from func.__defaults__ or ()
     yield from (func.__kwdefaults__ or {}).values()
+    for name in func.__code__.co_names:
+        if name in func.__globals__:
+            yield func.__globals__[name]
+
+
+def _reaches_module(value, module_ids, seen) -> bool:
+    """Tell whether calling or reading value can reach a module by identity.
+
+    A closure rarely holds the module itself: a wrapper typically saves
+    `orig = module.forward` and captures that bound method, or a partial,
+    or a list of them. Follow those references, including nested closures,
+    so such a wrapper is not mistaken for one the view isolates. Arbitrary
+    objects are not searched: their attributes are not part of the view.
+    """
+    if id(value) in seen:
+        return False
+    seen.add(id(value))
+    if id(value) in module_ids:
+        return True
+    if isinstance(value, MethodType):
+        refs = (value.__self__, value.__func__)
+    elif isinstance(value, functools.partial):
+        refs = (value.func, *value.args, *value.keywords.values())
+    elif isinstance(value, FunctionType):
+        refs = tuple(_closure_refs(value))
+    elif isinstance(value, dict):
+        refs = tuple(value.values())
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        refs = tuple(value)
+    else:
+        return False
+    return any(_reaches_module(ref, module_ids, seen) for ref in refs)
 
 
 def isolated_module_view(model):
@@ -473,7 +512,8 @@ def isolated_module_view(model):
                 **private(value.keywords),
             )
         elif kind is FunctionType and any(
-            id(ref) in module_ids for ref in _closure_refs(value)
+            _reaches_module(ref, module_ids, set())
+            for ref in _closure_refs(value)
         ):
             # A closure cannot be rebound to the view without rewriting
             # its cells, which other references to the function share.

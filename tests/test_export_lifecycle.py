@@ -1605,3 +1605,60 @@ def test_rerun_replaces_packed_debug_bundle(tmp_path, monkeypatch):
         log = saved.extractfile("debug/torch_to_nnef/io_iso_error.log")
         assert log.read().decode() == "second run"
     assert list(tmp_path.iterdir()) == [debug]
+
+
+def _wrap_saved_forward(module, store):
+    # A common monkeypatch: save the bound forward, then call it from a
+    # closure. The closure holds only the method, never the module itself.
+    saved = store(module.forward)
+
+    def wrapped(*args):
+        call = saved[0] if isinstance(saved, list) else saved
+        if isinstance(call, functools.partial):
+            return call(*args)
+        return call(*args)
+
+    module.forward = wrapped
+    return module
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        lambda method: method,
+        lambda method: [method],
+        lambda method: functools.partial(method),
+    ],
+    ids=["bound_method", "list_of_methods", "partial"],
+)
+def test_closure_over_saved_forward_is_not_isolated(store):
+    model = nn.Sequential(_wrap_saved_forward(nn.Linear(2, 2), store))
+    with pytest.raises(ModuleViewEscapeError, match="closes over a module"):
+        isolated_module_view(model)
+    assert not module_view_isolates(model)
+
+
+def test_closure_over_unrelated_state_is_isolated():
+    scale = [2.0]
+    layer = nn.Linear(2, 2)
+
+    def forward(x):
+        return nn.functional.linear(x, layer_weight[0]) * scale[0]
+
+    layer_weight = [torch.ones(2, 2)]
+    layer.forward = forward
+    assert module_view_isolates(nn.Sequential(layer))
+
+
+_GLOBAL_SAVED_FORWARD = None
+
+
+def _global_saved_forward(*args):
+    return _GLOBAL_SAVED_FORWARD(*args)
+
+
+def test_global_saved_forward_is_not_isolated(monkeypatch):
+    layer = nn.Linear(2, 2)
+    monkeypatch.setitem(globals(), "_GLOBAL_SAVED_FORWARD", layer.forward)
+    layer.forward = _global_saved_forward
+    assert not module_view_isolates(nn.Sequential(layer))
