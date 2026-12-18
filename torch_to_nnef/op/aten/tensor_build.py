@@ -28,6 +28,7 @@ from torch_to_nnef.torch_graph import (
 )
 from torch_to_nnef.torch_graph.dynamic_axes import size_query_is_dynamic
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
+from torch_to_nnef.torch_graph.torch_const import ATEN_STARTID
 
 LOGGER = logging.getLogger(__name__)
 
@@ -773,7 +774,7 @@ def copy(
 
 
 @OP_REGISTRY.register(
-    torch_op_ids=[_.replace("aten::", "") for _ in MAP_TO_NOP]
+    torch_op_ids=[_.replace(ATEN_STARTID, "") for _ in MAP_TO_NOP]
 )
 def _post_graph_creation_remap(g, node, name_to_tensor, torch_graph, **kwargs):
     """Map PyTorch: no-ops to NNEF.

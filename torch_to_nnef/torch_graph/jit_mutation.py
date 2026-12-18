@@ -43,6 +43,7 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_SELECT_SCATTER,
     ATEN_SLICE,
     ATEN_SLICE_SCATTER,
+    ATEN_STARTID,
     CONSTANT_KIND,
 )
 
@@ -257,7 +258,7 @@ def _writes_view_data(node) -> bool:
     # `__and__`, `__lshift__`, ... are out-of-place.
     inplace = kind.endswith("_") and not kind.endswith("__")
     if (
-        not (kind.startswith("aten::") and inplace)
+        not (kind.startswith(ATEN_STARTID) and inplace)
         or kind == ATEN_COPY_
         or kind in _NON_WRITING_INPLACE
         or node.inputsSize() == 0

@@ -706,7 +706,7 @@ def quantized_node_to_nnef_tensor_and_ops(
     inference_target: InferenceTarget,
 ):
     ops_family, op_name = node.kind.split("::")
-    assert ops_family == "quantized"
+    assert ops_family == OP_REGISTRY.torch_mod_id
     return OP_REGISTRY.get(op_name)(
         g=g,
         node=node,

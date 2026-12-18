@@ -15,6 +15,7 @@ from torch.overrides import TorchFunctionMode
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.torch_graph.ir_data import TensorVariable
 from torch_to_nnef.torch_graph.ir_op import TorchOp
+from torch_to_nnef.torch_graph.torch_const import QUANTIZED_STARTID
 
 
 def _capture_op(name):
@@ -669,7 +670,7 @@ def normalize_call(builder, node):
         inputs = [resolve(x), constant(packed), constant(scale), constant(zero)]
     elif name == "native_binary":
         x, y, _, _, _, _, scale, zero, op = args
-        kind = "quantized::" + op
+        kind = QUANTIZED_STARTID + op
         inputs = [resolve(x), resolve(y), constant(scale), constant(zero)]
     elif name == "native_max_pool":
         x, scale, zero, kernel, stride, padding, dilation, ceil_mode = args

@@ -39,6 +39,7 @@ from torch_to_nnef.torch_graph.ir_naming import (
 )
 from torch_to_nnef.torch_graph.ir_op import TorchOp
 from torch_to_nnef.torch_graph.jit_utils import is_script_module
+from torch_to_nnef.torch_graph.torch_const import ATEN_STARTID
 from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)
@@ -285,7 +286,7 @@ class ExportIRBuilder:
             self.values[node] = value
             self.graph.op_nodes.append(
                 TorchOp(
-                    "aten::" + scalar_ops[node.target],
+                    ATEN_STARTID + scalar_ops[node.target],
                     "",
                     [self.resolve(x) for x in node.args],
                     [value],

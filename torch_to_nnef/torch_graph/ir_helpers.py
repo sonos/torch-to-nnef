@@ -54,6 +54,8 @@ from torch_to_nnef.torch_graph.torch_const import (
     MODULE_PATH_TORCHVISION,
     NUMTOTENSOR_KIND,
     PRIM_STARTID,
+    QUANTIZED_STARTID,
+    T2N_EXTRA_NAMESPACE,
     T2N_EXTRA_STARTID,
     TENSORTYPE_KIND,
     TORCHVISION_STARTID,
@@ -88,7 +90,7 @@ def aten_name_to_torch_fn(
 
 
 def quantized_name_to_torch_fn(aten_name):
-    name = aten_name.replace("quantized::", "")
+    name = aten_name.replace(QUANTIZED_STARTID, "")
     return getattr(torch.ops.quantized, name)
 
 
@@ -96,11 +98,11 @@ def t2n_extra_name_to_torch_fn(kind: str):
     """Resolve a `t2n_extra::<name>` op kind to its `torch.ops` entry."""
     # Guard against legacy torch where `torch.ops.t2n_extra` cannot exist
     # because `torch.library` is unavailable.
-    if torch_version() < "2.0.0" or not hasattr(torch.ops, "t2n_extra"):
+    if torch_version() < "2.0.0" or not hasattr(torch.ops, T2N_EXTRA_NAMESPACE):
         raise T2NErrorNotImplemented(
             "t2n_extra custom ops require torch >= 2.0.0 (torch.library)."
         )
-    name = kind.replace("t2n_extra::", "")
+    name = kind.replace(T2N_EXTRA_STARTID, "")
     return getattr(torch.ops.t2n_extra, name)
 
 
@@ -681,7 +683,7 @@ def _extract_op_infos(
             _extract_op_infos_call_kind(module, traced_module, node, inputs)
         )
 
-    elif kind.startswith("quantized::"):
+    elif kind.startswith(QUANTIZED_STARTID):
         module_getter_ref = MODULE_PATH_QUANTIZED
         op_ref = quantized_name_to_torch_fn(kind)
         for inp in inputs:

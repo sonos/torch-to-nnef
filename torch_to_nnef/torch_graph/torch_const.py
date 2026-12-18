@@ -1,5 +1,10 @@
 """Some Core PyTorch core naming, used to trace/parse their JIT."""
 
+ATEN_NAMESPACE = "aten"
+QUANTIZED_NAMESPACE = "quantized"
+T2N_EXTRA_NAMESPACE = "t2n_extra"
+TORCHVISION_NAMESPACE = "torchvision"
+
 PRIM_STARTID = "prim::"
 CALL_KIND = "prim::CallMethod"
 CONSTANT_KIND = "prim::Constant"
@@ -19,7 +24,7 @@ TUPLECONSTRUCT_KIND = "prim::TupleConstruct"
 TUPLEINDEX_KIND = "prim::TupleIndex"
 TUPLEUNPACK_KIND = "prim::TupleUnpack"
 
-ATEN_STARTID = "aten::"
+ATEN_STARTID = ATEN_NAMESPACE + "::"
 ATEN_ADD = "aten::add"
 ATEN_ADD_ = "aten::add_"
 ATEN_ALIAS = "aten::alias"
@@ -197,10 +202,11 @@ OPTIONALTYPE_KIND = "OptionalType"
 
 MODULE_PATH_ATEN = "TORCH_INTERNAL_ATEN"
 MODULE_PATH_QUANTIZED = "TORCH_INTERNAL_QUANTIZED"
+QUANTIZED_STARTID = QUANTIZED_NAMESPACE + "::"
 MODULE_PATH_T2N_EXTRA = "TORCH_INTERNAL_T2N_EXTRA"
-T2N_EXTRA_STARTID = "t2n_extra::"
+T2N_EXTRA_STARTID = T2N_EXTRA_NAMESPACE + "::"
 MODULE_PATH_TORCHVISION = "TORCH_INTERNAL_TORCHVISION"
-TORCHVISION_STARTID = "torchvision::"
+TORCHVISION_STARTID = TORCHVISION_NAMESPACE + "::"
 SPECIAL_ATEN_REMAP_PYTORCH = {"__and__": "bitwise_and", "__or__": "bitwise_or"}
 
 WIRED_CUSTOM_LSTM = "wired_custom::LSTM"

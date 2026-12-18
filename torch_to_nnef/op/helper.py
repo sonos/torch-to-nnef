@@ -34,6 +34,10 @@ from torch_to_nnef.torch_graph import (
 )
 from torch_to_nnef.torch_graph.ir_data import cleanup_data_name
 from torch_to_nnef.torch_graph.ir_op import TorchOp
+from torch_to_nnef.torch_graph.torch_const import (
+    ATEN_NAMESPACE,
+    QUANTIZED_NAMESPACE,
+)
 from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)
@@ -226,12 +230,12 @@ class OpRegistry:
 
 class AtenOpRegistry(OpRegistry):
     def __init__(self):
-        super().__init__(torch_mod_id="aten")
+        super().__init__(torch_mod_id=ATEN_NAMESPACE)
 
 
 class QuantizedOpRegistry(OpRegistry):
     def __init__(self):
-        super().__init__(torch_mod_id="quantized")
+        super().__init__(torch_mod_id=QUANTIZED_NAMESPACE)
 
 
 def add_nnef_operation(

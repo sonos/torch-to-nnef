@@ -5,8 +5,9 @@ import torch
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import OpHelper, OpRegistry
+from torch_to_nnef.torch_graph.torch_const import TORCHVISION_NAMESPACE
 
-OP_REGISTRY = OpRegistry(torch_mod_id="torchvision")
+OP_REGISTRY = OpRegistry(torch_mod_id=TORCHVISION_NAMESPACE)
 
 
 def torchvision_to_nnef_tensor_and_ops(

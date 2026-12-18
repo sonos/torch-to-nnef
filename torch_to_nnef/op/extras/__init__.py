@@ -16,8 +16,9 @@ import typing as T
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.op.helper import OpHelper, OpRegistry
+from torch_to_nnef.torch_graph.torch_const import T2N_EXTRA_NAMESPACE
 
-_T2N_EXTRA_REGISTRY = OpRegistry(torch_mod_id="t2n_extra")
+_T2N_EXTRA_REGISTRY = OpRegistry(torch_mod_id=T2N_EXTRA_NAMESPACE)
 
 
 def register(op_name: str):
@@ -30,7 +31,7 @@ def t2n_extra_to_nnef_tensor_and_ops(
 ) -> T.List[str]:
     """Dispatch a `t2n_extra::*` op node to its registered handler."""
     ops_family, op_name = node.kind.split("::")
-    assert ops_family == "t2n_extra"
+    assert ops_family == _T2N_EXTRA_REGISTRY.torch_mod_id
     try:
         handler = _T2N_EXTRA_REGISTRY.get(op_name)
     except T2NErrorNotImplemented as err:
