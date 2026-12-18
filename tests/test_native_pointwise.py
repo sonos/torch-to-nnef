@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from tests.utils import check_native_op
+from tests.utils import check_native_tract_op
 
 
 @pytest.mark.parametrize(
@@ -14,7 +14,7 @@ from tests.utils import check_native_op
     ],
 )
 def test_pointwise(model, op):
-    check_native_op(model, (torch.randn(3, 8),), "tract_core_" + op)
+    check_native_tract_op(model, (torch.randn(3, 8),), "tract_core_" + op)
 
 
 @pytest.mark.skipif(
@@ -39,7 +39,7 @@ def test_clamped_swiglu(version, dtype, expected):
             (up.float().clamp(-limit, limit) + 1) * g * torch.sigmoid(alpha * g)
         )
 
-    check_native_op(
+    check_native_tract_op(
         lambda g, u: activation(g, u, 1.702, 7.0),
         (
             torch.tensor(
@@ -63,8 +63,10 @@ def test_clamped_swiglu(version, dtype, expected):
     ],
 )
 def test_exact_gelu_version_gate(version, op):
-    check_native_op(torch.nn.GELU(), (torch.randn(2, 3),), op, version)
+    check_native_tract_op(torch.nn.GELU(), (torch.randn(2, 3),), op, version)
 
 
 def test_tensor_exponent():
-    check_native_op(torch.pow, (torch.rand(2, 3), torch.rand(2, 3)), "pow")
+    check_native_tract_op(
+        torch.pow, (torch.rand(2, 3), torch.rand(2, 3)), "pow"
+    )
