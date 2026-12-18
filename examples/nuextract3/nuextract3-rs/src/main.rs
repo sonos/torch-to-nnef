@@ -212,7 +212,7 @@ fn run_decoder(
     let outputs = SimpleState::new(decoder)?.run(cast_inputs(decoder, raw)?)?;
     // logits may come back f16 on a half-precision graph; read them as f32.
     let logits = to_dt(outputs[0].clone().into_tensor(), DatumType::F32)?
-        .try_as_plain()?
+        .try_as_plain_ram()?
         .as_slice::<f32>()?
         .to_vec();
     let new_states = outputs[1..]

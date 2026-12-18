@@ -432,9 +432,8 @@ def main() -> None:
     # ---- export vision encoder ----
     enc_path = args.out / "vision.nnef.tgz"
     enc_args = (s.pixel_values,)
-    # Match the Rust runner pinned to tract 0c771a4c7 (0.23.0-pre).
     tgt = TractNNEF(
-        version="0.23.0",
+        version=TractNNEF.latest_version(),
         check_io=not args.no_check_io,
         check_io_tolerance=tol,
     )
@@ -479,7 +478,7 @@ def main() -> None:
             dec_axes[name] = {2: "P"}
     dec_path = args.out / "decoder.nnef.tgz"
     tgt2 = TractNNEF(
-        version="0.23.0",
+        version=TractNNEF.latest_version(),
         check_io=not args.no_check_io,
         check_io_tolerance=tol,
     )

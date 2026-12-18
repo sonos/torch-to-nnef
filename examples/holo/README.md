@@ -84,7 +84,5 @@ model's tokenizer to read the grounding coordinates.
 
 ## Notes
 
-- `tract-nnef` is pinned to the same revision as the `mamba` examples (the last
-  main rev before the f32 AMX dispatch regression on M=1 matmuls).
 - The vision tower exports **once** and runs at any resolution; only the decoder
   needs the streaming treatment.
