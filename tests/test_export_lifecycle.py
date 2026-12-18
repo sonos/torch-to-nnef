@@ -196,6 +196,38 @@ def test_model_reusable_after_export(tmp_path, frontend, monkeypatch):
     assert not torch.equal(before, model[2].bias)
 
 
+class _BuildsCacheOnce(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("cache", torch.zeros(0))
+        self.ready = False
+
+    def forward(self, x):
+        if not self.ready:
+            self.cache = torch.ones(4)
+            self.ready = True
+        return x + self.cache
+
+
+@pytest.mark.parametrize("restore", ["on_write", "off"])
+def test_state_built_once_stays_consistent(tmp_path, restore):
+    model = _BuildsCacheOnce()
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        torch.ones(4),
+        tmp_path / "model.nnef",
+        target,
+        restore_buffers=restore,
+    )
+    # The cache the forward built stays next to its flag.
+    assert model.ready
+    assert type(model.cache) is torch.Tensor
+    assert tuple(model.cache.shape) == (4,)
+    assert torch.equal(model(torch.ones(4)), torch.full((4,), 2.0))
+
+
 def test_recurrent_cache_restored(tmp_path):
     model = nn.GRU(3, 3)
     weights = list(model._flat_weights)

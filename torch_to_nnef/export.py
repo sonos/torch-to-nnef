@@ -520,7 +520,8 @@ def _probe_outputs(
         # whose per-op clones keep their writes off the real buffers.
         with model_state.watch_writes():
             outs = infer_outputs_via_forward(model, args, skip_eager_forward)
-        # Eager execution may have registered trainable children.
+        # State the forward built stays, and so may new trainable children.
+        model_state.keep_probe_registrations()
         model_state.track_new_state()
         return model, outs
 

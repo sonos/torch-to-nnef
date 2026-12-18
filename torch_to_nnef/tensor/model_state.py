@@ -314,14 +314,38 @@ def _enable_buffer_updates(modules):
             for name, value in list(module._buffers.items()):
                 if id(value) in views:
                     module._buffers[name] = views[id(value)]
+    return {id(view) for view in views.values()}
+
+
+def _keep_probe_registrations(slots, aliases):
+    """Keep what the eager probe registered in place of a tensor.
+
+    A forward can build its state once: replace a placeholder buffer and
+    set a flag saying it did. Restoring the old tensor would leave the
+    flag pointing to an empty cache. As with new entries and None
+    placeholders, the forward's own registration stays; only the
+    exporter's wrappers, aliases and fake weights are taken off.
+    """
+    for mapping, original in slots:
+        for name, tensor in mapping.items():
+            if (
+                name in original
+                and tensor is not original[name]
+                # Exact types: NamedTensor and fake tensors are the exporter's.
+                and type(tensor) in (torch.Tensor, torch.nn.Parameter)
+                and id(tensor) not in aliases
+                and _has_data(tensor)
+            ):
+                original[name] = tensor
 
 
 class ModelState:
     """Track what an export may change on a model, to restore it on exit.
 
     Created by `preserve_model_state`. The exporter calls
-    `track_new_state` after a forward that may register new children, and
-    `watch_writes` around the eager probe.
+    `track_new_state` after a forward that may register new children,
+    `watch_writes` around the eager probe, and `keep_probe_registrations`
+    once the eager probe is done.
     """
 
     def __init__(self, model, buffer_restore, restore):
@@ -337,6 +361,8 @@ class ModelState:
         self._restore = restore
         self._seen = set()
         self._records = []
+        self._slots = []
+        self._aliases = set()
         self._tracker = (
             _make_write_tracker()
             if buffer_restore == BufferRestore.ON_WRITE
@@ -363,9 +389,15 @@ class ModelState:
         self._records.extend(snapshots)
         if self._tracker is not None:
             self._tracker.track(snapshots)
-        self._restore.enter_context(
+        slots, aliases = self._restore.enter_context(
             _preserve_modules(modules, trainable, snapshots)
         )
+        self._slots.extend(slots)
+        self._aliases.update(aliases)
+
+    def keep_probe_registrations(self):
+        """Keep tensors the eager probe registered over existing ones."""
+        _keep_probe_registrations(self._slots, self._aliases)
 
     @contextlib.contextmanager
     def watch_writes(self):
@@ -439,7 +471,7 @@ def _preserve_modules(modules, trainable, snapshots):
         restore.callback(guarded, restore_grads)
         restore.callback(guarded, _restore_slots, slots, recurrent_caches)
         restore.callback(guarded, _restore_buffer_values, snapshots)
-        _enable_buffer_updates(modules)
+        aliases = _enable_buffer_updates(modules)
         for param in trainable:
             param.requires_grad = False
-        yield
+        yield slots, aliases
