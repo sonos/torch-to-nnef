@@ -611,7 +611,8 @@ basepython = ["python3.14"]
 deps = [
     "--index-url=https://download.pytorch.org/whl/cpu",
     "--extra-index-url=https://pypi.org/simple",
-    "torch==2.11.*",
+    # 2.11 computes invalid FakeTensor strides for multi-axis irfftn.
+    "torch==2.14.*",
 ]
 set_env = { T2N_HYP_PROFILE = "ci", T2N_PROPTEST_THREADS = "1", OMP_NUM_THREADS = "1", MKL_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1" }
 commands = [
