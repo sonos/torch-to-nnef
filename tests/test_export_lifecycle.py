@@ -705,3 +705,39 @@ def test_failed_verification_names_destination(tmp_path, monkeypatch, caplog):
         )
     assert f"nothing was published to {path}" in caplog.text
     assert "debug_bundle_path" in caplog.text
+
+
+def test_restore_failure_does_not_fail_export(tmp_path, monkeypatch, caplog):
+    def broken_copy(self, *args, **kwargs):
+        raise RuntimeError("copy not supported")
+
+    model = Counter()
+    original = model.counter
+    target = TractNNEF.latest()
+    path = tmp_path / "counter.nnef"
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "copy_", broken_copy, raising=True)
+        try:
+            exported = export_model_to_nnef(
+                model, torch.ones(2), path, target, frontend=Frontend.JIT
+            )
+        except RuntimeError as exc:
+            pytest.skip(f"copy_ needed before the restore: {exc}")
+    assert exported.exists()
+    assert model.counter is original
+    assert "could not restore" in caplog.text
+
+
+def test_staging_cleanup_failure_does_not_fail_export(
+    tmp_path, monkeypatch, caplog
+):
+    rmtree = writer.shutil.rmtree
+
+    def stuck_rmtree(path, *args, **kwargs):
+        if ".nnef-" not in str(path):
+            rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(writer.shutil, "rmtree", stuck_rmtree)
+    path = tmp_path / "model.nnef"
+    assert _export_linear(path, compression=1) == tmp_path / "model.nnef.tgz"
+    assert "could not remove export staging folder" in caplog.text

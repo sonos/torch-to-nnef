@@ -494,6 +494,20 @@ def _place_file(source: Path, target: Path) -> None:
         raise
 
 
+@contextlib.contextmanager
+def _staging_folder(parent: Path):
+    """A staging folder whose removal never fails the export."""
+    tmp = tempfile.mkdtemp(dir=parent, prefix=_STAGING_PREFIX)
+    try:
+        yield tmp
+    finally:
+        # A reader or a Windows file lock can hold a file. After a publish
+        # the artifact is complete, and on failure the original error wins.
+        shutil.rmtree(tmp, ignore_errors=True)
+        if os.path.exists(tmp):
+            LOGGER.warning("could not remove export staging folder: %s", tmp)
+
+
 def _publish_new_directory(staged: Path, destination: Path) -> None:
     """Publish staged as destination in one rename, never replacing one."""
     try:
@@ -655,9 +669,7 @@ class Writer:
             parent = destination
         # A killed export leaves its staging folder; next to the
         # destination it stays outside the artifact and is never reused.
-        with tempfile.TemporaryDirectory(
-            dir=parent, prefix=_STAGING_PREFIX
-        ) as tmp:
+        with _staging_folder(parent) as tmp:
             staged = Path(tmp) / destination.name
             if kind is None:
                 staged.mkdir()

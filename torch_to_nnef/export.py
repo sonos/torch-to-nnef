@@ -220,16 +220,32 @@ def _restore_buffer_values(snapshots) -> None:
             if getattr(value, "is_inference", lambda: False)()
             else torch.no_grad()
         )
-        with mode:
-            if (
-                value.shape != saved.shape
-                or value.dtype != saved.dtype
-                or value.device != saved.device
-            ):
-                # The forward rebound the storage, e.g. through `.data`.
-                value.data = saved
-            elif not torch.equal(value, saved):
-                value.copy_(saved)
+        # The artifact may already be published: a buffer that cannot be
+        # restored is reported, not turned into a failed export.
+        try:
+            with mode:
+                if (
+                    value.shape != saved.shape
+                    or value.dtype != saved.dtype
+                    or value.device != saved.device
+                ):
+                    # The forward rebound the storage, e.g. through `.data`.
+                    value.data = saved
+                    continue
+                try:
+                    changed = not torch.equal(value, saved)
+                except (RuntimeError, NotImplementedError):
+                    # Some dtypes and devices lack eq; copying is still safe.
+                    changed = True
+                if changed:
+                    value.copy_(saved)
+        except (RuntimeError, NotImplementedError) as exc:
+            LOGGER.warning(
+                "could not restore a %s buffer of shape %s after export: %s",
+                value.dtype,
+                tuple(value.shape),
+                exc,
+            )
 
 
 @contextlib.contextmanager
