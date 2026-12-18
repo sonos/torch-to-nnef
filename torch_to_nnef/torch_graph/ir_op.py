@@ -29,6 +29,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorTorchOpTranslatedDifferently,
     T2NErrorTorchUnableToTraceData,
 )
+from torch_to_nnef.op.namespaces import ATEN_STARTID
 from torch_to_nnef.tensor import OpaqueTensorRef
 from torch_to_nnef.torch_graph.ir_data import (
     Data,
@@ -101,7 +102,6 @@ from torch_to_nnef.torch_graph.torch_const import (
     ATEN_SEARCHSORTED,
     ATEN_SELECT,
     ATEN_SIZE_KIND,
-    ATEN_STARTID,
     ATEN_SUB,
     ATEN_SUB_,
     ATEN_TO,
@@ -883,7 +883,7 @@ class TorchOp:
                     )
                     self.inputs[1].data.set_data(subargs[0])
                     subargs = tuple(subargs)
-                return getattr(tensor, self.kind.replace(ATEN_STARTID, ""))(
+                return getattr(tensor, self.kind.removeprefix(ATEN_STARTID))(
                     *subargs
                 )
 

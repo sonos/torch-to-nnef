@@ -21,6 +21,10 @@ from torch_to_nnef.op.helper import (
     resolve_attr_axis_size,
     unary_output_op_without_attr,
 )
+from torch_to_nnef.op.namespaces import (
+    ATEN_STARTID,
+    split_op_kind,
+)
 from torch_to_nnef.torch_graph import (
     MAP_TO_NOP,
     FixedTensorList,
@@ -28,7 +32,6 @@ from torch_to_nnef.torch_graph import (
 )
 from torch_to_nnef.torch_graph.dynamic_axes import size_query_is_dynamic
 from torch_to_nnef.torch_graph.ir_data import PythonConstant
-from torch_to_nnef.torch_graph.torch_const import ATEN_STARTID
 
 LOGGER = logging.getLogger(__name__)
 
@@ -751,7 +754,7 @@ def copy(
         )
     value_node = node.inputs[0]
     is_write_style_copy = (
-        node.kind.split("::")[1].startswith("copy") and len(node.inputs) >= 2
+        split_op_kind(node.kind)[1].startswith("copy") and len(node.inputs) >= 2
     )
     if is_write_style_copy:
         value_node = node.inputs[1]
@@ -774,7 +777,7 @@ def copy(
 
 
 @OP_REGISTRY.register(
-    torch_op_ids=[_.replace(ATEN_STARTID, "") for _ in MAP_TO_NOP]
+    torch_op_ids=[_.removeprefix(ATEN_STARTID) for _ in MAP_TO_NOP]
 )
 def _post_graph_creation_remap(g, node, name_to_tensor, torch_graph, **kwargs):
     """Map PyTorch: no-ops to NNEF.
@@ -1010,7 +1013,7 @@ def _emit_trilu_indices(g, node, name_to_tensor, torch_fn, op_name: str):
     for n, name in ((row_node, "row"), (col_node, "col")):
         if not (isinstance(n, PythonConstant) and isinstance(n.data, int)):
             raise T2NErrorNotImplemented(
-                f"aten::{op_name}: dynamic {name} not supported"
+                f"{ATEN_STARTID}{op_name}: dynamic {name} not supported"
             )
     offset = 0
     if isinstance(offset_node, PythonConstant) and isinstance(
@@ -1098,7 +1101,7 @@ def _emit_window_constant(g, node, name_to_tensor, torch_fn, op_name, **extra):
         and isinstance(length_node.data, int)
     ):
         raise T2NErrorNotImplemented(
-            f"aten::{op_name} with dynamic length not yet supported"
+            f"{ATEN_STARTID}{op_name} with dynamic length not yet supported"
         )
     periodic = True
     if (

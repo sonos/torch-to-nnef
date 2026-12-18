@@ -7,8 +7,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotFoundModuleExtractor,
     T2NErrorNotImplemented,
 )
-
-CUSTOMOP_KIND = "wired_custom::"
+from torch_to_nnef.op.namespaces import CUSTOMOP_KIND as CUSTOMOP_KIND
 
 
 class _ModuleInfoRegistery(type):
@@ -59,7 +58,7 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
     @classmethod
     def get_by_kind(cls, kind: str):
         """Get ModuleInfoExtractor by kind in torch_to_nnef internal IR."""
-        classname = kind.replace(CUSTOMOP_KIND, "")
+        classname = kind.removeprefix(CUSTOMOP_KIND)
         extractor_cls = {
             str(k.__name__): v for k, v in cls.get_registry().items()
         }.get(classname)

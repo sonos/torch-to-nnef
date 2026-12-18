@@ -6,6 +6,7 @@ from torch_to_nnef import TractNNEF
 from torch_to_nnef.exceptions import T2NErrorMissingOpEmitter
 from torch_to_nnef.op import torchvision as vision_ops
 from torch_to_nnef.op.helper import OpRegistry
+from torch_to_nnef.op.namespaces import TORCHVISION_NAMESPACE
 
 vision = pytest.importorskip("torchvision")
 
@@ -30,7 +31,9 @@ def test_nms(version, count):
 
 
 def test_nms_requires_torchvision_registration(monkeypatch):
-    monkeypatch.setattr(vision_ops, "OP_REGISTRY", OpRegistry("torchvision"))
+    monkeypatch.setattr(
+        vision_ops, "OP_REGISTRY", OpRegistry(TORCHVISION_NAMESPACE)
+    )
     with pytest.raises(T2NErrorMissingOpEmitter, match="nms"):
         check_model_io_test(
             lambda x, s: vision.ops.nms(x, s, 0.5),

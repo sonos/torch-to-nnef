@@ -29,6 +29,10 @@ from torch_to_nnef.op.helper import (
     add_nnef_operation,
     get_or_add_tensor_variable_in_nnef,
 )
+from torch_to_nnef.op.namespaces import (
+    PRIM_STARTID,
+    split_op_kind,
+)
 from torch_to_nnef.torch_graph import (
     MAP_TO_NOP,
     Data,
@@ -94,7 +98,7 @@ class TorchToNGraphExtractor:
         self.activated_custom_fragment_keys: T.Set[str] = set()
 
     def _op_nodes_to_nnef_operation(self, node, name_to_tensor, null_ref):
-        namespace = node.kind.partition("::")[0]
+        namespace, _ = split_op_kind(node.kind)
         dispatch = OP_DISPATCHERS.get(namespace)
         if dispatch is not None:
             return dispatch(
@@ -105,7 +109,7 @@ class TorchToNGraphExtractor:
                 torch_graph=self._torch_ir_graph,
                 inference_target=self._inference_target,
             )
-        if node.kind.startswith("prim::") and node.kind in MAP_TO_NOP:
+        if node.kind.startswith(PRIM_STARTID) and node.kind in MAP_TO_NOP:
             assert len(node.inputs) == 1 and len(node.outputs) == 1
             self._torch_ir_graph.remap_node(node.outputs[0], node.inputs[0])
             return []

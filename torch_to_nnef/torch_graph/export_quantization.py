@@ -13,16 +13,18 @@ import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.op.namespaces import (
+    EXPORT_FX_PREFIX,
+    EXPORT_STARTID,
+    QUANTIZED_STARTID,
+)
 from torch_to_nnef.torch_graph.ir_data import TensorVariable
 from torch_to_nnef.torch_graph.ir_op import TorchOp
-from torch_to_nnef.torch_graph.torch_const import QUANTIZED_STARTID
 
 
 def _capture_op(name):
     if hasattr(torch.library, "custom_op"):
-        return torch.library.custom_op(
-            "torch_to_nnef_export::" + name, mutates_args=()
-        )
+        return torch.library.custom_op(EXPORT_STARTID + name, mutates_args=())
     # Legacy JIT-only installs may import this module during doctest collection.
     return lambda fn: fn
 
@@ -623,9 +625,7 @@ class PackedParams:
 def normalize_call(builder, node):
     """Restore native semantics at the FX/IR boundary."""
     name = (
-        str(node.target)
-        .removeprefix("torch_to_nnef_export.")
-        .removesuffix(".default")
+        str(node.target).removeprefix(EXPORT_FX_PREFIX).removesuffix(".default")
     )
     if name not in {
         "native_quantize",

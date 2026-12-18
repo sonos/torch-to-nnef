@@ -24,6 +24,10 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.inference_target.tract import TractNNEF
+from torch_to_nnef.op.namespaces import (
+    ATEN_NAMESPACE,
+    QUANTIZED_NAMESPACE,
+)
 from torch_to_nnef.tensor import OpaqueTensorRef, QTensor
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.torch_graph import (
@@ -34,10 +38,6 @@ from torch_to_nnef.torch_graph import (
 )
 from torch_to_nnef.torch_graph.ir_data import cleanup_data_name
 from torch_to_nnef.torch_graph.ir_op import TorchOp
-from torch_to_nnef.torch_graph.torch_const import (
-    ATEN_NAMESPACE,
-    QUANTIZED_NAMESPACE,
-)
 from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)

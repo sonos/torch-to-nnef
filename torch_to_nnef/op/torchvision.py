@@ -5,7 +5,10 @@ import torch
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import OpHelper, OpRegistry
-from torch_to_nnef.torch_graph.torch_const import TORCHVISION_NAMESPACE
+from torch_to_nnef.op.namespaces import (
+    TORCHVISION_NAMESPACE,
+    split_op_kind,
+)
 
 OP_REGISTRY = OpRegistry(torch_mod_id=TORCHVISION_NAMESPACE)
 
@@ -14,7 +17,7 @@ def torchvision_to_nnef_tensor_and_ops(
     g, node, name_to_tensor, null_ref, *, torch_graph, inference_target
 ):
     """Dispatch a torchvision operator to its registered emitter."""
-    namespace, name = node.kind.split("::")
+    namespace, name = split_op_kind(node.kind)
     assert namespace == OP_REGISTRY.torch_mod_id
     return OP_REGISTRY.get(name)(
         g=g,
