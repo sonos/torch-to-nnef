@@ -53,7 +53,7 @@ def test_old_cache_target(tmp_path, version, bits):
 
 
 def test_unmatched_cache_keeps_destination(tmp_path):
-    cli = TractNNEF("0.23.11").tract_cli
+    cli = TractNNEF.latest().tract_cli
     src = tmp_path / "plain.nnef"
     src.mkdir()
     (src / "graph.nnef").write_text(
