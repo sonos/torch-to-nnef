@@ -7,14 +7,15 @@ from tests.utils import check_model_io_test
 from torch_to_nnef.inference_target import TractNNEF
 
 
-def _check(model, inputs, op, version="0.23.12"):
+def _check(model, inputs, op, version=None):
     def inspect_graph(_, path):
         with tarfile.open(path) as archive:
             graph = archive.extractfile("graph.nnef").read().decode()
-        assert op + "(" in graph
+        assert f" = {op}(" in graph
 
+    target = TractNNEF.latest() if version is None else TractNNEF(version)
     check_model_io_test(
-        model, inputs, TractNNEF(version), callback_post_export=inspect_graph
+        model, inputs, target, callback_post_export=inspect_graph
     )
 
 
@@ -80,10 +81,18 @@ def test_unbatched_gru_cell():
     )
 
 
-def test_older_gru_cell():
+@pytest.mark.parametrize(
+    "version,op",
+    [
+        ("0.22.1", "gru_cell"),
+        ("0.23.5", "gru_cell"),
+        ("0.23.6", "tract_core_gru_epilogue"),
+    ],
+)
+def test_gru_cell_version_gate(version, op):
     _check(
         torch.nn.Sequential(torch.nn.GRUCell(3, 5)),
         (torch.randn(2, 3),),
-        "gru_cell",
-        "0.22.1",
+        op,
+        version,
     )
