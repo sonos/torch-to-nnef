@@ -11,6 +11,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import typing as T
 import urllib.request
@@ -1056,94 +1057,91 @@ def assert_io_and_debug_bundle(
             "IO bit match between tract and PyTorch for %s", nnef_file_path
         )
     except (T2NErrorIOPytorchTractNotISO, T2NErrorTract) as exp:
-        if debug_bundle_path is None:
-            raise exp
-        nnef_file_path = nnef_file_path.absolute()
-        no_suffix_debug_bundle_path = debug_bundle_path.with_suffix(
-            ""
-        ).absolute()
-
-        idx = 0
-        free_debug_bundle_path = no_suffix_debug_bundle_path
-        while True:
+        if debug_bundle_path is not None:
             try:
-                free_debug_bundle_path.mkdir(parents=True)
-                no_suffix_debug_bundle_path = free_debug_bundle_path
-                break
-            except FileExistsError:
-                free_debug_bundle_path = free_debug_bundle_path.parent / (
-                    no_suffix_debug_bundle_path.name + "_" + str(idx)
+                _write_debug_bundle(
+                    model_info,
+                    nnef_file_path.absolute(),
+                    tract_cli,
+                    input_bundle_path.absolute(),
+                    output_bundle_path.absolute(),
+                    debug_bundle_path.absolute(),
+                    check_tolerance,
+                    exp,
                 )
-                idx += 1
-        no_suffix_debug_bundle_torch_to_nnef_path = (
-            no_suffix_debug_bundle_path / "torch_to_nnef"
-        )
-        no_suffix_debug_bundle_torch_to_nnef_path.mkdir(parents=True)
-        with (
-            no_suffix_debug_bundle_torch_to_nnef_path / "io_iso_error.log"
-        ).open("w", encoding="utf8") as fh:
-            fh.write(exp.args[0])
-        with cd(no_suffix_debug_bundle_torch_to_nnef_path):
-            # Use a filename that matches the original archive type
-            is_gz = str(nnef_file_path).endswith((".tgz", ".tar.gz"))
+            except Exception:  # pylint: disable=broad-exception-caught
+                LOGGER.exception(
+                    "Could not write debug bundle to %s", debug_bundle_path
+                )
+        raise
+
+
+def _write_debug_bundle(
+    model_info,
+    nnef_file_path: Path,
+    tract_cli: TractCli,
+    input_bundle_path: Path,
+    output_bundle_path: Path,
+    debug_bundle_path: Path,
+    check_tolerance: TractCheckTolerance,
+    error: T2NErrorTract,
+) -> None:
+    """Save a replayable copy before the staged artifact is removed."""
+    bundle_dir = debug_bundle_path.with_suffix("").absolute()
+
+    idx = 0
+    candidate = bundle_dir
+    while True:
+        try:
+            candidate.mkdir(parents=True)
+            bundle_dir = candidate
+            break
+        except FileExistsError:
+            candidate = candidate.parent / (bundle_dir.name + "_" + str(idx))
+            idx += 1
+    replay_dir = bundle_dir / "torch_to_nnef"
+    replay_dir.mkdir(parents=True)
+    with (replay_dir / "io_iso_error.log").open("w", encoding="utf8") as fh:
+        fh.write(str(error))
+    with cd(replay_dir):
+        if nnef_file_path.is_dir():
+            # Match the archive layout expected by the replay script.
+            model_archive_name = "model.nnef.tar"
+            shutil.make_archive("model.nnef", "tar", root_dir=nnef_file_path)
+        else:
+            is_gz = nnef_file_path.name.endswith((".tgz", ".tar.gz"))
             model_archive_name = "model.nnef.tgz" if is_gz else "model.nnef.tar"
-            shutil.copy(
-                nnef_file_path,
-                no_suffix_debug_bundle_torch_to_nnef_path / model_archive_name,
-            )
-            _extract_tar_archive(nnef_file_path)
-            shutil.copy(
-                input_bundle_path,
-                no_suffix_debug_bundle_torch_to_nnef_path / "inputs.npz",
-            )
-            shutil.copy(
-                output_bundle_path,
-                no_suffix_debug_bundle_torch_to_nnef_path / "outputs.npz",
-            )
-        dump_environment_versions(
-            no_suffix_debug_bundle_path, tract_cli.tract_path
+            shutil.copy(nnef_file_path, model_archive_name)
+        _extract_tar_archive(Path(model_archive_name))
+        shutil.copy(input_bundle_path, replay_dir / "inputs.npz")
+        shutil.copy(output_bundle_path, replay_dir / "outputs.npz")
+    run_sh_path = replay_dir / "run.sh"
+    with run_sh_path.open("w") as fh:
+        cmd = tract_cli.assert_io_cmd_str(
+            nnef_path=Path(model_archive_name),
+            input_bundle_path=Path("./inputs.npz"),
+            output_bundle_path=Path("./outputs.npz"),
+            check_tolerance=check_tolerance,
         )
+        fh.write("${1:-%s} " % cmd[0])
+        fh.write(" ".join(cmd[1:]))
+    subprocess.check_call(["chmod", "+x", run_sh_path])
 
-        debug_dumper_pytorch_to_onnx_to_nnef(
-            model_info,
-            target_folder=no_suffix_debug_bundle_path
-            / "tract_onnx_converted_model",
-            input_bundle_path=input_bundle_path,
-            raise_export_error=False,
-            tract_cli=tract_cli,
-        )
-        run_sh_path = no_suffix_debug_bundle_torch_to_nnef_path / "run.sh"
-        with run_sh_path.open("w") as fh:
-            cmd = tract_cli.assert_io_cmd_str(
-                nnef_path=Path(
-                    "./model.nnef.tgz" if is_gz else "./model.nnef.tar"
-                ),
-                input_bundle_path=Path("./inputs.npz"),
-                output_bundle_path=Path("./outputs.npz"),
-                check_tolerance=check_tolerance,
-            )
-            fh.write("${1:-%s} " % cmd[0])
-            fh.write(" ".join(cmd[1:]))
-        subprocess.check_call(["chmod", "+x", run_sh_path])
-        if any(
-            extension in debug_bundle_path.suffix
-            for extension in ["tgz", "tar.gz"]
-        ):
-            with cd(no_suffix_debug_bundle_path.parent):
-                subprocess.check_output(
-                    [
-                        "tar",
-                        "-cvf",
-                        str(debug_bundle_path.absolute()),
-                        str(no_suffix_debug_bundle_path.name),
-                    ]
-                )
-            # rm acceptable since dir created ensured empty before use
-            shutil.rmtree(no_suffix_debug_bundle_path)
+    # Save the replay script before collecting optional diagnostics.
+    dump_environment_versions(bundle_dir, tract_cli.tract_path)
+
+    debug_dumper_pytorch_to_onnx_to_nnef(
+        model_info,
+        target_folder=bundle_dir / "tract_onnx_converted_model",
+        input_bundle_path=input_bundle_path,
+        raise_export_error=False,
+        tract_cli=tract_cli,
+    )
+    if debug_bundle_path.name.endswith((".tgz", ".tar.gz")):
+        # Never overwrite an existing artifact on the verification error path.
+        with tarfile.open(debug_bundle_path, "x:gz") as archive:
+            archive.add(bundle_dir, arcname=bundle_dir.name)
+        shutil.rmtree(bundle_dir)
         LOGGER.info("debug bundle built at %s", debug_bundle_path)
-
-        exp.args = tuple(
-            [f"test with model: {model_info.model}\n" + exp.args[0]]
-            + list(exp.args)[1:]
-        )
-        raise exp
+    else:
+        LOGGER.info("debug bundle built at %s", bundle_dir)

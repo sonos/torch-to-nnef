@@ -108,12 +108,33 @@ def _restore_slots(slots, recurrent_caches):
         # The forward may register a cache once and remember it did, so
         # keep new entries; only take off the exporter's name wrapper.
         for name, tensor in list(mapping.items()):
-            if name not in original and isinstance(tensor, NamedTensor):
+            if original.get(name) is None and isinstance(tensor, NamedTensor):
                 mapping[name] = tensor._fp_tensor
         for name, tensor in original.items():
-            mapping[name] = tensor
+            # A None placeholder can be initialized alongside a built flag.
+            if tensor is not None or name not in mapping:
+                mapping[name] = tensor
     for module, name, cache in recurrent_caches:
         setattr(module, name, cache)
+
+
+def _enable_buffer_updates(modules, snapshots):
+    # A normal eager forward cannot update an inference tensor in place.
+    # Give it a writable alias with the same storage, offset and strides.
+    with torch.inference_mode(False), torch.no_grad():
+        views = {
+            id(value): torch.empty(
+                0, dtype=value.dtype, device=value.device
+            ).set_(value)
+            for value, _, _ in snapshots
+            if getattr(value, "is_inference", lambda: False)()
+            and not value.is_quantized
+        }
+    if views:
+        for module in modules:
+            for name, value in list(module._buffers.items()):
+                if id(value) in views:
+                    module._buffers[name] = views[id(value)]
 
 
 @contextlib.contextmanager
@@ -175,6 +196,7 @@ def preserve_model_state(model, snapshot_buffers: bool = True):
         restore.callback(guarded, restore_grads)
         restore.callback(guarded, _restore_slots, slots, recurrent_caches)
         restore.callback(guarded, _restore_buffer_values, snapshots)
+        _enable_buffer_updates((module for module, _ in modes), snapshots)
         for param in trainable:
             param.requires_grad = False
         yield

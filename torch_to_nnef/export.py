@@ -385,13 +385,16 @@ def export_model_to_nnef(
             # pylint: disable-next=import-outside-toplevel
             from torch_to_nnef.torch_graph.export_weights import (
                 fake_model_weights,
+                isolated_module_view,
             )
 
-            with fake_model_weights(model, ensure_tuple_io(args)) as (
-                fake_args,
-                _,
-            ):
-                outs = infer_outputs_via_forward(model, fake_args, False)
+            # Neither the probe nor capture may retain fake registrations
+            # or initialization flags on the caller or on the other pass.
+            probe = isolated_module_view(model)
+            with fake_model_weights(probe, args) as (fake_args, _):
+                outs = infer_outputs_via_forward(probe, fake_args, False)
+            del probe
+            model = isolated_module_view(model)
         else:
             outs = infer_outputs_via_forward(model, args, skip_eager_forward)
         # Normalize and validate IO names and shapes

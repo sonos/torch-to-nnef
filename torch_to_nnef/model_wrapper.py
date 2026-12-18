@@ -393,18 +393,12 @@ def infer_outputs_via_forward(
     """Infer the output structure with eager or metadata-only inputs."""
     args = ensure_tuple_io(args)
 
-    # Lazy parameters materialize in this forward. Under inference mode they
-    # would become inference tensors that can never be trained again.
-    lazy = getattr(torch.nn.modules.lazy, "LazyModuleMixin", None)
-    materializes = lazy is not None and any(
-        isinstance(m, lazy) and m.has_uninitialized_params()
-        for m in model.modules()
-    )
-
+    # Forward can create persistent buffers and lazy weights. They must
+    # remain usable by autograd even when the caller enabled inference mode.
     def _try_forward(_model, _args):
         with (
             select_model_mode_for_export(_model, TrainingMode.EVAL),
-            torch.inference_mode(not materializes),
+            torch.inference_mode(False),
             torch.no_grad(),
         ):
             return _model(*_args)

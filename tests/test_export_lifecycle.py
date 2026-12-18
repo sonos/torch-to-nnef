@@ -2,6 +2,7 @@
 
 import errno
 import os
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -940,3 +941,187 @@ def test_failed_grad_restore_does_not_skip_other_parameters(caplog):
         _fail()
     assert model.bias.requires_grad
     assert "gradient flag is locked" in caplog.text
+
+
+class LateScale(nn.Module):
+    def __init__(self, placeholder, fail=False):
+        super().__init__()
+        self.built = False
+        self.fail = fail
+        if placeholder:
+            self.register_buffer("scale", None)
+
+    def forward(self, x):
+        if not self.built:
+            self.register_buffer("scale", torch.ones(4))
+            self.built = True
+        if self.fail:
+            _fail()
+        return x * self.scale
+
+
+@pytest.mark.parametrize("placeholder", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
+def test_materialized_buffer_supports_backward(
+    tmp_path, monkeypatch, placeholder, fail, frontend
+):
+    if frontend == Frontend.TORCH_EXPORT and torch_version() < "2.6.0":
+        pytest.skip("requires torch.export")
+    model = LateScale(placeholder)
+    target = TractNNEF.latest()
+
+    def export():
+        export_model_to_nnef(
+            model,
+            torch.ones(2, 4),
+            tmp_path / "scale.nnef",
+            target,
+            frontend=frontend,
+        )
+
+    if fail:
+        monkeypatch.setattr(target, "post_export", _fail)
+        with pytest.raises(RuntimeError, match="injected failure"):
+            export()
+    else:
+        export()
+    assert model.built and type(model.scale) is torch.Tensor
+    x = torch.ones(2, 4, requires_grad=True)
+    model(x).sum().backward()
+    assert torch.equal(x.grad, torch.ones_like(x))
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+@pytest.mark.parametrize("placeholder", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+def test_fake_execution_keeps_caller_uninitialized(tmp_path, placeholder, fail):
+    layer = LateScale(placeholder, fail=fail)
+    model = nn.Sequential(layer)
+    target = TractNNEF.latest()
+    target.check_io = False
+
+    def export():
+        export_model_to_nnef(
+            model,
+            torch.ones(2, 4),
+            tmp_path / "fake.nnef",
+            target,
+            frontend=Frontend.TORCH_EXPORT,
+            skip_eager_forward=True,
+        )
+
+    if fail:
+        with pytest.raises(RuntimeError, match="injected failure"):
+            export()
+    else:
+        export()
+    assert not layer.built and getattr(layer, "scale", None) is None
+    assert ("scale" in layer._buffers) == placeholder
+    layer.fail = False
+    x = torch.ones(2, 4, requires_grad=True)
+    model(x).sum().backward()
+    assert torch.equal(x.grad, torch.ones_like(x))
+
+
+@pytest.mark.parametrize("compression", [None, 0, 1])
+@pytest.mark.parametrize("packed", [False, True])
+def test_tract_debug_bundle_preserves_artifact(
+    tmp_path, monkeypatch, compression, packed
+):
+    from torch_to_nnef.inference_target import tract
+
+    target = TractNNEF.latest()
+    error = tract.T2NErrorTract("verification failed")
+
+    def mismatch(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(type(target.tract_cli), "assert_io", mismatch)
+    monkeypatch.setattr(tract, "dump_environment_versions", lambda *args: None)
+    monkeypatch.setattr(
+        tract,
+        "debug_dumper_pytorch_to_onnx_to_nnef",
+        lambda *args, **kwargs: False,
+    )
+    debug = tmp_path / ("debug.tgz" if packed else "debug")
+    with pytest.raises(tract.T2NErrorTract) as caught:
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.ones(2, 4),
+            tmp_path / "model.nnef",
+            target,
+            compression_level=compression,
+            debug_bundle_path=debug,
+        )
+    assert caught.value is error
+    bundle = debug / "torch_to_nnef"
+    archive = "model.nnef.tgz" if compression else "model.nnef.tar"
+    if packed:
+        with tarfile.open(debug, "r:gz") as saved:
+            names = saved.getnames()
+            assert f"debug/torch_to_nnef/{archive}" in names
+            assert "debug/torch_to_nnef/graph.nnef" in names
+        assert list(tmp_path.iterdir()) == [debug]
+        return
+    assert (bundle / archive).is_file()
+    assert (bundle / "graph.nnef").is_file()
+    assert (bundle / "weight.dat").is_file()
+    assert archive in (bundle / "run.sh").read_text()
+    assert list(tmp_path.iterdir()) == [debug]
+
+
+def test_debug_bundle_failure_preserves_tract_error(
+    tmp_path, monkeypatch, caplog
+):
+    from torch_to_nnef.inference_target import tract
+
+    target = TractNNEF.latest()
+    error = tract.T2NErrorTract("verification failed")
+
+    def mismatch(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(type(target.tract_cli), "assert_io", mismatch)
+    monkeypatch.setattr(tract, "dump_environment_versions", _fail)
+    with pytest.raises(tract.T2NErrorTract) as caught:
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.ones(2, 4),
+            tmp_path / "model.nnef",
+            target,
+            debug_bundle_path=tmp_path / "debug",
+        )
+    assert caught.value is error
+    assert "injected failure" in caplog.text
+    assert (tmp_path / "debug" / "torch_to_nnef" / "run.sh").is_file()
+    assert not (tmp_path / "model.nnef.tar").exists()
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+def test_fake_probe_uses_private_shared_caches(tmp_path):
+    class Cached(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.cache = {"values": []}
+            self.values = self.cache["values"]
+
+        def forward(self, x):
+            self.values.append(x)
+            assert self.values is self.cache["values"]
+            _fail()
+
+    layer = Cached()
+    model = nn.Sequential(layer, layer)
+    target = TractNNEF.latest()
+    target.check_io = False
+    with pytest.raises(RuntimeError, match="injected failure"):
+        export_model_to_nnef(
+            model,
+            torch.ones(2, 4),
+            tmp_path / "cache.nnef",
+            target,
+            frontend=Frontend.TORCH_EXPORT,
+            skip_eager_forward=True,
+        )
+    assert layer.cache == {"values": []}
