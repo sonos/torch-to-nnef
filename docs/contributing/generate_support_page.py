@@ -49,6 +49,11 @@ from tests.proptest.op_specs.untranslated import (  # noqa: E402
     EXCLUDED as PROPTEST_EXCLUDED,
 )
 from torch_to_nnef.op.aten import aten_ops_registry  # noqa: E402
+from torch_to_nnef.op.namespaces import (  # noqa: E402
+    ATEN_NAMESPACE,
+    ATEN_STARTID,
+    PRIM_NAMESPACE,
+)
 
 #: Floor for the `aten::` source grep. torch 2.13 yields 1159 raw names
 #: (581 page rows after pruning), and no supported release is anywhere
@@ -888,11 +893,15 @@ class FetchFromTorchVersion:
         official_aten_names = {
             r.text.split(".")[1]
             for r in res
-            if r.text.startswith("aten")
+            if r.text.startswith(ATEN_NAMESPACE + ".")
             if "backward" not in r.text
         }
         official_prim_names = sorted(
-            [r.text.split(".")[1] for r in res if r.text.startswith("prim")]
+            [
+                r.text.split(".")[1]
+                for r in res
+                if r.text.startswith(PRIM_NAMESPACE + ".")
+            ]
         )
         return official_aten_names, official_prim_names
 
@@ -922,14 +931,14 @@ class FetchFromTorchVersion:
     def _parse_onnx_page(html: bytes) -> tuple[Set[str], Set[str]]:
         soup = bs4.BeautifulSoup(html, "html.parser")
         supported_ops = {
-            _.text.replace("aten::", "")
+            _.text.replace(ATEN_STARTID, "")
             for _ in soup.find(id="id1").find_all("span", {"class": "pre"})
-            if "aten::" in _.text
+            if ATEN_STARTID in _.text
         }
         unsupported_ops = {
-            _.text.replace("aten::", "")
+            _.text.replace(ATEN_STARTID, "")
             for _ in soup.find(id="id2").find_all("span", {"class": "pre"})
-            if "aten::" in _.text
+            if ATEN_STARTID in _.text
         }
         return supported_ops, unsupported_ops
 
@@ -972,8 +981,9 @@ class FetchFromTorchVersion:
                 "git -C 'pytorch' pull; "
                 "cd /tmp/pytorch ;"
                 f"git checkout v{self.torch_version}.0; "
-                'rg "aten::" | '
-                'sed "s|.*aten::\\([a-zA-Z0-9_]*\\).*|\\1|g"|sort|uniq',
+                f'rg "{ATEN_STARTID}" | '
+                f'sed "s|.*{ATEN_STARTID}\\([a-zA-Z0-9_]*\\).*|\\1|g"'
+                "|sort|uniq",
                 shell=True,
             )
             .decode("utf8")
@@ -1012,10 +1022,11 @@ class FetchFromTorchVersion:
         return AliasManager(
             {
                 tuple(
-                    x.replace("aten::", "") for x in a.strip()[1:-2].split(", ")
+                    x.replace(ATEN_STARTID, "")
+                    for x in a.strip()[1:-2].split(", ")
                 )
                 for a in aliases
-                if "{" in a and "}" in a and "aten::" in a
+                if "{" in a and "}" in a and ATEN_STARTID in a
             }
         )
 

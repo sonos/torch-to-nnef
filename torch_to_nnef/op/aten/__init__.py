@@ -37,6 +37,7 @@ from torch_to_nnef.op.aten import (
     unary,
 )
 from torch_to_nnef.op.helper import OpHelper
+from torch_to_nnef.op.namespaces import split_op_kind
 
 aten_ops_registry = reduce(
     operator.add,
@@ -89,8 +90,8 @@ def aten_to_nnef_tensor_and_ops(
     node attribute.
 
     """
-    ops_family, aten_op_id = node.kind.split("::")
-    assert ops_family == "aten"
+    ops_family, aten_op_id = split_op_kind(node.kind)
+    assert ops_family == aten_ops_registry.torch_mod_id
 
     # remap
     if aten_op_id.endswith("_") and not aten_op_id.endswith("__"):

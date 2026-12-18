@@ -15,6 +15,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.op.namespaces import ATEN_STARTID, T2N_EXPORT_STARTID
 from torch_to_nnef.tensor import OpaqueTensorRef
 from torch_to_nnef.torch_graph.export_capture import (
     SkipFullSlices,
@@ -42,6 +43,11 @@ from torch_to_nnef.torch_graph.jit_utils import is_script_module
 from torch_to_nnef.utils import torch_version
 
 LOGGER = logging.getLogger(__name__)
+
+_EXPORT_TO_ATEN = {
+    T2N_EXPORT_STARTID + name: ATEN_STARTID + name
+    for name in ("bincount", "quantile", "gru", "lstm", "rnn_relu", "rnn_tanh")
+}
 _DTYPE_IDS = {
     value: key for key, value in enumerate(SCALAR_TYPE_TO_PYTORCH_TYPE)
 }
@@ -285,7 +291,7 @@ class ExportIRBuilder:
             self.values[node] = value
             self.graph.op_nodes.append(
                 TorchOp(
-                    "aten::" + scalar_ops[node.target],
+                    ATEN_STARTID + scalar_ops[node.target],
                     "",
                     [self.resolve(x) for x in node.args],
                     [value],
@@ -320,14 +326,8 @@ class ExportIRBuilder:
         schema = getattr(node.target, "_schema", None)
         if schema is None:
             raise T2NErrorNotImplemented(f"torch_export target {node.target}")
-        kind = schema.name
+        kind = _EXPORT_TO_ATEN.get(schema.name, schema.name)
         kind = {
-            "torch_to_nnef_export::bincount": "aten::bincount",
-            "torch_to_nnef_export::quantile": "aten::quantile",
-            "torch_to_nnef_export::gru": "aten::gru",
-            "torch_to_nnef_export::lstm": "aten::lstm",
-            "torch_to_nnef_export::rnn_relu": "aten::rnn_relu",
-            "torch_to_nnef_export::rnn_tanh": "aten::rnn_tanh",
             "aten::_unsafe_view": "aten::view",
             "aten::lift_fresh_copy": "aten::clone",
             # Both extract a single tensor element as a scalar. Keep its

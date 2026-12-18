@@ -5,6 +5,7 @@ import typing as T
 from collections import Counter, defaultdict
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.op.namespaces import split_op_kind
 from torch_to_nnef.torch_graph.ir_data import (
     BlobTorchScriptObject,
     Data,
@@ -87,7 +88,7 @@ def rename_natural_verbose(torch_ir_graph, lower: bool = True) -> None:
         if dn.name[-1] in string.digits:
             producers = out_data_to_ops_node.get(dn)
             if len(producers) > 0:
-                kind = producers[0].kind.split("::")[-1]
+                kind = split_op_kind(producers[0].kind)[1]
 
                 new_name = get_data_node_name_with_suffix_auto_inc(
                     torch_ir_graph.data_nodes,
