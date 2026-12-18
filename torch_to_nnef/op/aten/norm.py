@@ -34,6 +34,14 @@ from torch_to_nnef.torch_graph.torch_const import (
 OP_REGISTRY = AtenOpRegistry()
 
 
+def _upcast_norm(target, dtype):
+    # A composed norm would round its mean to BF16 before centering.
+    return isinstance(target, TractNNEF) and (
+        target.uses_bf16(dtype)
+        or (target.force_norm_in_f32 and dtype in HALF_PRECISION_DTYPES)
+    )
+
+
 def _downcast_dtype_str(node, input_node) -> str:
     """Tract dtype a norm computed in f32 casts back to."""
     return TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype or input_node.dtype]
@@ -83,11 +91,7 @@ def batch_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
                 )
     # }
 
-    upcast_f32 = (
-        isinstance(inference_target, TractNNEF)
-        and input_node.dtype in HALF_PRECISION_DTYPES
-        and inference_target.force_norm_in_f32
-    )
+    upcast_f32 = _upcast_norm(inference_target, input_node.dtype)
     if upcast_f32:
         running_mean_node.set_data(
             running_mean_node.data.float(), force_dtype=True
@@ -307,12 +311,7 @@ def norm(g, node, name_to_tensor, inference_target, **kwargs):
     if input_node.dtype.is_complex:
         raise T2NErrorNotImplemented("complex norm is not supported")
     custom_fragments = []
-    upcast_f32 = (
-        order != 1
-        and isinstance(inference_target, TractNNEF)
-        and inference_target.force_norm_in_f32
-        and dtype in HALF_PRECISION_DTYPES
-    )
+    upcast_f32 = order != 1 and _upcast_norm(inference_target, dtype)
     compute_dtype = torch.float32 if upcast_f32 else dtype
     if compute_dtype != input_node.dtype:
         if not isinstance(inference_target, TractNNEF):
@@ -377,8 +376,8 @@ def norm(g, node, name_to_tensor, inference_target, **kwargs):
 def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     """Map PyTorch: 'aten:layer_norm', 'aten:native_layer_norm' to NNEF.
 
-    When the input is fp16 and ``inference_target.force_norm_in_f32`` is
-    set, sandwich the fragment between an upcast to f32 and a downcast
+    For BF16 or explicitly promoted FP16, sandwich the fragment
+    between an upcast to f32 and a downcast
     back to the traced output dtype: keeps the variance/rsqrt and the
     affine ``(x - mean) * weight + bias`` in f32 for stability, and
     aligns dtypes when an f32-attention residual flows in (which would
@@ -436,11 +435,7 @@ def layer_norm(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
         and (weight_node.data == 1).all().tolist()
     )
 
-    upcast_f32 = (
-        isinstance(inference_target, TractNNEF)
-        and input_tensor_node.dtype in HALF_PRECISION_DTYPES
-        and inference_target.force_norm_in_f32
-    )
+    upcast_f32 = _upcast_norm(inference_target, input_tensor_node.dtype)
 
     custom_fragments = []
 
@@ -651,11 +646,7 @@ def group_norm(
                 )
             nd.set_data(nd.data.unsqueeze(-1), force_shape=True)
 
-    upcast_f32 = (
-        isinstance(inference_target, TractNNEF)
-        and input_node.dtype in HALF_PRECISION_DTYPES
-        and inference_target.force_norm_in_f32
-    )
+    upcast_f32 = _upcast_norm(inference_target, input_node.dtype)
     if upcast_f32:
         offset_node.set_data(offset_node.data.float(), force_dtype=True)
         scale_node.set_data(scale_node.data.float(), force_dtype=True)
@@ -823,11 +814,7 @@ def _weight_norm(g, node, name_to_tensor, inference_target, **kwargs):
 
     assert isinstance(dim_node.data, int)
 
-    upcast_f32 = (
-        isinstance(inference_target, TractNNEF)
-        and vin_node.dtype in HALF_PRECISION_DTYPES
-        and inference_target.force_norm_in_f32
-    )
+    upcast_f32 = _upcast_norm(inference_target, vin_node.dtype)
     custom_fragments = ["weight_norm"]
     inp_ref = get_or_add_tensor_variable_in_nnef(g, vin_node, name_to_tensor)
     if upcast_f32:

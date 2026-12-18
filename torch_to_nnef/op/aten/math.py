@@ -285,7 +285,7 @@ def pow_(node, op_helper, **kwargs):
         isinstance(target, TractNNEF)
         and target.version >= "0.23.6"
         and supported
-        and input_node.dtype in (torch.float32, torch.float16)
+        and target.supports_pointwise_dtype(input_node.dtype)
         and input_node.dtype == node.outputs[0].dtype
     ):
         op_helper.add_single_output_op_from_nnef_tensors(
