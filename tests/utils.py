@@ -4,6 +4,7 @@ import inspect
 import os
 import random
 import shutil
+import tarfile
 import tempfile
 import typing as T
 from copy import deepcopy
@@ -316,6 +317,20 @@ def check_model_io_test(
             )
         if callback_post_export is not None:
             callback_post_export(inference_target, export_path)
+
+
+def check_native_op(model, inputs, op: str, version: T.Optional[str] = None):
+    """Check model I/O and the expected native or fallback operator in NNEF."""
+
+    def inspect_graph(_, path):
+        with tarfile.open(path) as archive:
+            graph = archive.extractfile("graph.nnef").read().decode()
+        assert f" = {op}(" in graph, f"Expected {op} in graph.nnef"
+
+    target = TractNNEF.latest() if version is None else TractNNEF(version)
+    check_model_io_test(
+        model, inputs, target, callback_post_export=inspect_graph
+    )
 
 
 def remove_weight_norm(module):
