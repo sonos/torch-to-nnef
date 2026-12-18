@@ -279,13 +279,12 @@ def pow_(node, op_helper, **kwargs):
     # tensor-valued exponents (which would raise "ambiguous").
     exp_data = exponent_node.data
     target = op_helper.inference_target
+    scalar = isinstance(exp_data, (int, float)) and exp_data not in (2, -2)
+    supported = scalar and abs(exp_data) <= 2**24 and math.isfinite(exp_data)
     if (
         isinstance(target, TractNNEF)
         and target.version >= "0.23.6"
-        and isinstance(exp_data, (int, float))
-        and exp_data not in (2, -2)
-        and math.isfinite(exp_data)
-        and abs(exp_data) <= 2**24
+        and supported
         and input_node.dtype in (torch.float32, torch.float16)
         and input_node.dtype == node.outputs[0].dtype
     ):
@@ -307,6 +306,7 @@ def pow_(node, op_helper, **kwargs):
         op_type,
         inputs=inputs,
     )
+    return []
 
 
 @OP_REGISTRY.register(torch_op_ids=["round"])

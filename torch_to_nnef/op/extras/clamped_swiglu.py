@@ -15,7 +15,6 @@ def clamped_swiglu(node, op_helper, inference_target, **kwargs):
     gate, up, alpha, limit = node.inputs
     if not (
         isinstance(inference_target, TractNNEF)
-        and inference_target.version >= "0.23.9"
         and gate.shape == up.shape
         and all(
             x.dtype in (torch.float32, torch.float16, torch.bfloat16)
@@ -29,15 +28,16 @@ def clamped_swiglu(node, op_helper, inference_target, **kwargs):
         and limit.data > 0
     ):
         raise T2NErrorNotImplemented(
-            "clamped_swiglu requires tract >= 0.23.9, equal floating shapes, "
+            "clamped_swiglu requires tract, equal floating shapes, "
             "finite alpha, positive limit and f32 output"
         )
+    native = inference_target.version >= "0.23.9"
     op_helper.add_single_output_op_from_nnef_tensors(
         node,
-        "tract_core_clamped_swiglu",
+        "tract_core_clamped_swiglu" if native else "clamped_swiglu",
         inputs=[
             op_helper.get_or_add_tensor_variable_in_nnef(x) for x in (gate, up)
         ],
         attrs={"alpha": float(alpha.data), "limit": float(limit.data)},
     )
-    return ["tract_core"]
+    return ["tract_core"] if native else ["clamped_swiglu"]

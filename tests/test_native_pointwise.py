@@ -35,7 +35,11 @@ def test_pointwise(model, op):
     not hasattr(torch.library, "custom_op"),
     reason="requires torch.library.custom_op",
 )
-def test_clamped_swiglu():
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [("0.23.9", "tract_core_clamped_swiglu"), ("0.23.8", "clamped_swiglu")],
+)
+def test_clamped_swiglu(version, expected):
     @torch.library.custom_op("t2n_extra::clamped_swiglu", mutates_args=())
     def activation(
         gate: torch.Tensor, up: torch.Tensor, alpha: float, limit: float
@@ -46,8 +50,8 @@ def test_clamped_swiglu():
     _check(
         lambda g, u: activation(g, u, 1.702, 7.0),
         (torch.randn(3, 8) * 10, torch.randn(3, 8) * 10),
-        "tract_core_clamped_swiglu",
-        "0.23.11",
+        expected,
+        version,
     )
 
 

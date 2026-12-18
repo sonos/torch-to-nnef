@@ -1,0 +1,9 @@
+extension tract_registry tract_core;
+
+fragment clamped_swiglu(gate: tensor<scalar>, up: tensor<scalar>, alpha: scalar, limit: scalar)
+-> (output: tensor<scalar>)
+{
+    g = min(tract_core_cast(gate, to="f32"), limit);
+    u = clamp(tract_core_cast(up, to="f32"), 0.0 - limit, limit);
+    output = (u + 1.0) * g * sigmoid(alpha * g);
+}
