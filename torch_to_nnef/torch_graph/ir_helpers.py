@@ -688,6 +688,10 @@ def _extract_op_infos(
                 _find_data_node(data_nodes, in_name)
             except T2NErrorTorchNotFoundDataNode:
                 _parse_getattr_script_obj(inp.node(), module, data_nodes)
+    elif kind == "torchvision::nms":
+        module_getter_ref = MODULE_PATH_T2N_EXTRA
+        op_ref = torch.ops.torchvision.nms
+        inputs = _prepare_arguments(kind, inputs, data_nodes)
     elif kind.startswith(T2N_EXTRA_STARTID):
         # User-registered custom ops (see `torch_to_nnef.op.extras`).
         # We resolve a `torch.ops.t2n_extra.<name>` callable for the IR

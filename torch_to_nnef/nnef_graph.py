@@ -29,6 +29,7 @@ from torch_to_nnef.op.helper import (
     add_nnef_operation,
     get_or_add_tensor_variable_in_nnef,
 )
+from torch_to_nnef.op.nms import emit_nms
 from torch_to_nnef.op.quantized import quantized_node_to_nnef_tensor_and_ops
 from torch_to_nnef.torch_graph import (
     MAP_TO_NOP,
@@ -95,6 +96,10 @@ class TorchToNGraphExtractor:
         self.activated_custom_fragment_keys: T.Set[str] = set()
 
     def _op_nodes_to_nnef_operation(self, node, name_to_tensor, null_ref):
+        if node.kind == "torchvision::nms":
+            return emit_nms(
+                self.g, node, name_to_tensor, self._inference_target
+            )
         if node.kind.startswith("aten::"):
             return aten_to_nnef_tensor_and_ops(
                 self.g,
