@@ -19,7 +19,11 @@ from torch_to_nnef.op.aten.order_statistics import (
 )
 from torch_to_nnef.op.aten.quantile import emit_quantile
 from torch_to_nnef.op.aten.scatter_reduce import emit_scatter_reduce
-from torch_to_nnef.op.aten.scatter_slabs import emit_head_before_negative
+from torch_to_nnef.op.aten.scatter_slabs import (
+    emit_head_before_negative,
+    emit_scatter_nd,
+    is_downsample,
+)
 from torch_to_nnef.op.aten.select_cast import (
     compares_range_to_literal,
     should_cast_for_select,
@@ -200,14 +204,31 @@ def slice_(
         and end >= input_node.shape[dim]
         and not inference_target.has_dynamic_axes
     )
-    if (
-        begin == 0
-        and stride_node.data == 1
-        and (end == np.iinfo(np.int64).max or fixed_dims_and_higher_end_slice)
-    ):
+    full_tail = end == np.iinfo(np.int64).max or fixed_dims_and_higher_end_slice
+    if begin == 0 and stride_node.data == 1 and full_tail:
         LOGGER.debug("Slice is not needed since it have not effect")
         torch_graph.remap_node(from_node=node.outputs[0], to_node=input_node)
         return []
+
+    step = stride_node.data
+    if (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.version >= "0.21.7"
+        and full_tail
+        and is_downsample(begin, step)
+    ):
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_core_downsample",
+            inputs=op_helper.get_or_add_tensor_variable_in_nnef(input_node),
+            attrs={
+                "axis": pick_axis(input_node, dim),
+                "stride": stride_node.data,
+                "modulo": begin,
+            },
+            pass_quantization_params=True,
+        )
+        return ["tract_core"]
 
     if has_concrete_values:
         assert begin < end
@@ -2319,12 +2340,8 @@ def index_put(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:index_put' (and `_`) to NNEF.
 
     `index_put(self, indices: Tensor?[], values, accumulate)` writes
-    `values` into `self` at the positions indexed by `indices`. Only
-    the `len(indices) == 1` case with a single 1-D int index along
-    axis 0 is supported -- that's the `out[idx] = values` pattern that
-    covers most realistic usage. Lowered to
-    `tract_core_scatter_elements` with reduction `'add'` (when
-    `accumulate=True`) or `'none'` (overwrite).
+    `values` into `self`. Stack matching leading coordinate tensors for
+    ScatterND. Single-axis updates retain the ScatterElements path.
     """
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented(inference_target)
@@ -2347,10 +2364,12 @@ def index_put(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
         for idx in indices_node.data
         if not (isinstance(idx, PythonConstant) and idx.data is None)
     ]
+    if len(real_indices) > 1:
+        return emit_scatter_nd(node, op_helper, real_indices)
     if len(real_indices) != 1:
         raise T2NErrorNotImplemented(
             f"index_put with {len(real_indices)} non-None indices "
-            "not supported (only single-axis form covered)"
+            "requires matching leading integer indices and update shape"
         )
     (index_node,) = real_indices
     if index_node.dtype not in (torch.int32, torch.int64):
