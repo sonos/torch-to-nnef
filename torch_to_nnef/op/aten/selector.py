@@ -209,6 +209,28 @@ def slice_(
         torch_graph.remap_node(from_node=node.outputs[0], to_node=input_node)
         return []
 
+    if (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.version >= "0.23.0"
+        and isinstance(begin, int)
+        and isinstance(stride_node.data, int)
+        and stride_node.data > 1
+        and 0 <= begin < stride_node.data
+        and (end == np.iinfo(np.int64).max or fixed_dims_and_higher_end_slice)
+    ):
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_core_downsample",
+            inputs=op_helper.get_or_add_tensor_variable_in_nnef(input_node),
+            attrs={
+                "axis": pick_axis(input_node, dim),
+                "stride": stride_node.data,
+                "modulo": begin,
+            },
+            pass_quantization_params=True,
+        )
+        return ["tract_core"]
+
     if has_concrete_values:
         assert begin < end
 
@@ -2319,12 +2341,8 @@ def index_put(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
     """Map PyTorch: 'aten:index_put' (and `_`) to NNEF.
 
     `index_put(self, indices: Tensor?[], values, accumulate)` writes
-    `values` into `self` at the positions indexed by `indices`. Only
-    the `len(indices) == 1` case with a single 1-D int index along
-    axis 0 is supported -- that's the `out[idx] = values` pattern that
-    covers most realistic usage. Lowered to
-    `tract_core_scatter_elements` with reduction `'add'` (when
-    `accumulate=True`) or `'none'` (overwrite).
+    `values` into `self`. Stack matching leading coordinate tensors for
+    ScatterND. Single-axis updates retain the ScatterElements path.
     """
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented(inference_target)
@@ -2347,10 +2365,51 @@ def index_put(g, node, name_to_tensor, op_helper, inference_target, **kwargs):
         for idx in indices_node.data
         if not (isinstance(idx, PythonConstant) and idx.data is None)
     ]
+    if (
+        len(real_indices) > 1
+        and len(real_indices) == len(indices_node.data)
+        and inference_target.version >= "0.23.0"
+        and all(
+            idx.dtype == real_indices[0].dtype
+            and idx.dtype in (torch.int32, torch.int64)
+            and idx.shape == real_indices[0].shape
+            for idx in real_indices
+        )
+        and tuple(values_node.shape)
+        == tuple(real_indices[0].shape)
+        + tuple(input_node.shape[len(real_indices) :])
+    ):
+        coords = op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "stack",
+            inputs=[
+                op_helper.get_or_add_tensor_variable_in_nnef(idx)
+                for idx in real_indices
+            ],
+            attrs={"axis": real_indices[0].rank},
+            ensure_tuple=False,
+            maybe_cast_align_tract=False,
+            output_tensor_name_suffix="coordinates",
+        )
+        coords.shape = (*real_indices[0].shape, len(real_indices))
+        coords.dtype = real_indices[0].np_dtype
+        op_helper.add_single_output_op_from_nnef_tensors(
+            node,
+            "tract_core_scatter_nd",
+            inputs=[
+                op_helper.get_or_add_tensor_variable_in_nnef(input_node),
+                coords,
+                op_helper.get_or_add_tensor_variable_in_nnef(values_node),
+            ],
+            attrs={"reduction": "add" if accumulate_node.data else "none"},
+            force_consistent_inputs_shapes=False,
+            maybe_cast_align_tract=False,
+        )
+        return ["tract_core"]
     if len(real_indices) != 1:
         raise T2NErrorNotImplemented(
             f"index_put with {len(real_indices)} non-None indices "
-            "not supported (only single-axis form covered)"
+            "requires matching leading integer indices and update shape"
         )
     (index_node,) = real_indices
     if index_node.dtype not in (torch.int32, torch.int64):
