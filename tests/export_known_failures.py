@@ -38,28 +38,28 @@ CAPTURE_FAILURES = {
         "export-<TractNNEF 0.22.1>__UnfoldOverStreamMiddle()(torch.fl"
         "oat32[2, 12, 4])]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__LambdaOp()(torch.float32[1, 2, 1"
+        "export-<TractNNEF 0.23.12>__LambdaOp()(torch.float32[1, 2, 1"
         ", 4])0]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__LambdaOp()(torch.float32[1, 2, 1"
+        "export-<TractNNEF 0.23.12>__LambdaOp()(torch.float32[1, 2, 1"
         ", 4])1]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__LambdaOp()(torch.float32[2, 1])0"
+        "export-<TractNNEF 0.23.12>__LambdaOp()(torch.float32[2, 1])0"
         "]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__LambdaOp()(torch.float32[2, 1])1"
+        "export-<TractNNEF 0.23.12>__LambdaOp()(torch.float32[2, 1])1"
         "]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__LambdaOp()(torch.float32[2, 1])2"
+        "export-<TractNNEF 0.23.12>__LambdaOp()(torch.float32[2, 1])2"
         "]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__LambdaOp()(torch.float32[2, 1])3"
+        "export-<TractNNEF 0.23.12>__LambdaOp()(torch.float32[2, 1])3"
         "]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__UnfoldOverStreamLast()(torch.flo"
+        "export-<TractNNEF 0.23.12>__UnfoldOverStreamLast()(torch.flo"
         "at32[2, 12])]",
         "tests/test_dynamic_axes.py::test_dynamic_axes_exports[torch_"
-        "export-<TractNNEF 0.23.11>__UnfoldOverStreamMiddle()(torch.f"
+        "export-<TractNNEF 0.23.12>__UnfoldOverStreamMiddle()(torch.f"
         "loat32[2, 12, 4])]",
     ),
     "torch_export capture failed (no JIT fallback): aten._fft_r2c.default": (
@@ -78,7 +78,7 @@ CAPTURE_FAILURES = {
         "tests/test_fft.py::test_complex_and_fft_export[torch_export-"
         "<TractNNEF 0.22.1>__MyISTFT()(torch.float32[1, 64])3]",
         "tests/test_fft.py::test_complex_and_fft_export[torch_export-"
-        "<TractNNEF 0.23.11>__MyISTFT()(torch.float32[1, 64])3]",
+        "<TractNNEF 0.23.12>__MyISTFT()(torch.float32[1, 64])3]",
     ),
     (
         "torch_export capture failed (no JIT fallback): view_as_real "
@@ -92,7 +92,7 @@ CAPTURE_FAILURES = {
         "<TractNNEF 0.22.1>__FilterbankFeatures()(torch.float32[1, 16"
         "000], torch.int64[1], )]",
         "tests/test_mod.py::test_complex_and_fft_export[torch_export-"
-        "<TractNNEF 0.23.11>__FilterbankFeatures()(torch.float32[1, 1"
+        "<TractNNEF 0.23.12>__FilterbankFeatures()(torch.float32[1, 1"
         "6000], torch.int64[1], )]",
     ),
 }

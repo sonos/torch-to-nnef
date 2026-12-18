@@ -155,9 +155,7 @@ def test_old_target_rejected(tmp_path):
     from torch_to_nnef import export_model_to_nnef
     from torch_to_nnef.exceptions import T2NErrorNotImplemented
 
-    with pytest.raises(
-        T2NErrorNotImplemented, match="require Tract >= 0.23.11"
-    ):
+    with pytest.raises(T2NErrorNotImplemented, match="require Tract >= 0.23.5"):
         export_model_to_nnef(
             Selection("nonzero"),
             (torch.ones(2),),
@@ -237,4 +235,12 @@ def test_masked_select_runtime_broadcast(tmp_path):
         cases,
         {"input_0": {1: "N"}, "input_1": {0: "B"}},
         TractNNEF.latest(),
+    )
+
+
+def test_nonzero_first_release():
+    assert_outputs_close_nan_aware(
+        Selection("nonzero"),
+        (torch.tensor([0.0, 1.0, 0.0]),),
+        TractNNEF("0.23.5"),
     )

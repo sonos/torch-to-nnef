@@ -157,6 +157,14 @@ def selu(**kwargs):
 @OP_REGISTRY.register()
 def silu(**kwargs):
     """Map PyTorch: 'aten:silu' to NNEF."""
+    target = kwargs["inference_target"]
+    if (
+        isinstance(target, TractNNEF)
+        and target.version >= "0.23.0"
+        and kwargs["node"].inputs[0].dtype in (torch.float16, torch.float32)
+    ):
+        unary_input_output_op_with_constant("tract_core_silu", **kwargs)
+        return ["tract_core"]
     unary_input_output_op_with_constant("silu", **kwargs)
     return ["silu"]
 
@@ -226,7 +234,27 @@ def hardswish(inference_target, **kwargs):
 @OP_REGISTRY.register()
 def gelu(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
     """Map PyTorch: 'aten:gelu' to NNEF."""
-    if len(node.inputs) == 2 and node.inputs[1].data == "tanh":
+    approximate = len(node.inputs) == 2 and node.inputs[1].data == "tanh"
+    if (
+        isinstance(inference_target, TractNNEF)
+        and inference_target.version >= ("0.23.0" if approximate else "0.23.10")
+        and node.inputs[0].dtype in (torch.float16, torch.float32)
+    ):
+        x = get_or_add_tensor_variable_in_nnef(
+            g, node.inputs[0], name_to_tensor
+        )
+        add_single_output_op(
+            g,
+            node,
+            name_to_tensor,
+            "tract_core_gelu_approx"
+            if approximate
+            else "tract_core_gelu_exact",
+            inputs=x,
+            attrs={"fast_impl": False} if approximate else {},
+        )
+        return ["tract_core"]
+    if approximate:
         node.inputs = node.inputs[:1]
         unary_output_op_without_attr(
             "gelu_fast_approx",

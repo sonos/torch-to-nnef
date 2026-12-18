@@ -647,15 +647,17 @@ def conv_tbc(
 
 
 def _check_matmul_weight_support(weight_data, inference_target):
-    """Reject tract formats whose matmul kernels the target predates."""
-    if not isinstance(inference_target, TractNNEF):
-        return
+    """Require a compatible tract target before lowering packed weights."""
     if isinstance(weight_data, OpaqueTensorRef):
         weight_data = weight_data.opaque_tensor
     weight_type = type(weight_data)
     if isinstance(weight_data, OffloadedTensor):
         weight_type = weight_data.offloaded_tensor_type
     if issubclass(weight_type, QTensorTractDat):
+        if not isinstance(inference_target, TractNNEF):
+            raise T2NErrorNotImplemented(
+                f"{weight_type.FORMAT_NAME} matmul weights require TractNNEF"
+            )
         weight_type.check_matmul_weight_support(inference_target)
 
 
@@ -966,6 +968,46 @@ def linear(g, node, name_to_tensor, null_ref, inference_target, **kwargs):
                 attribs={"to": TORCH_DTYPE_TO_TRACT_STR[input_node.dtype]},
             )
             return ["tract_core"]
+
+    if input_node.rank > 2 and _block_weight_of(weight_ref) is not None:
+        # Broadcasting linear would unsqueeze the packed weight.
+        lead = _einsum_letters(input_node.rank - 1, "nk")
+        product = output_tensor
+        if bias_ref is not null_ref:
+            product = NTensor(
+                g,
+                f"{output_tensor.name}_product",
+                shape=output_tensor.shape,
+                dtype=output_tensor.dtype,
+            )
+        cast_and_add_nnef_operation(
+            name_to_tensor=name_to_tensor,
+            graph=g,
+            type="tract_core_einsum",
+            inputs=[
+                get_or_add_tensor_variable_in_nnef(
+                    g, input_node, name_to_tensor
+                ),
+                weight_ref,
+            ],
+            outputs=(product,),
+            force_consistent_inputs_shapes=False,
+            attribs={
+                "expr": f"{lead}k,nk->{lead}n",
+                "acc": TORCH_DTYPE_TO_TRACT_STR[node.outputs[0].dtype],
+                "output": "",
+            },
+        )
+        if bias_ref is not null_ref:
+            cast_and_add_nnef_operation(
+                name_to_tensor=name_to_tensor,
+                graph=g,
+                type="add",
+                inputs=(product, bias_ref),
+                outputs=output_tensor,
+                attribs={},
+            )
+        return ["tract_core"]
 
     cast_and_add_nnef_operation(
         name_to_tensor=name_to_tensor,
