@@ -1894,3 +1894,17 @@ def test_block_weight_matmul_uses_with_tract(
             test_input=torch.randn(*input_shape),
             inference_target=inference_target,
         )
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_batched_q8_linear(bias):
+    model = nn.Linear(32, 8, bias=bias).eval()
+    model.weight = nn.Parameter(
+        fp_to_tract_q8_0_with_min_max_calibration(torch.randn(8, 32)),
+        requires_grad=False,
+    )
+    check_model_io_test(
+        model=model,
+        test_input=torch.randn(1, 5, 32),
+        inference_target=TractNNEF("0.23.12"),
+    )
