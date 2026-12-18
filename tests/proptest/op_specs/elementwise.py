@@ -685,7 +685,10 @@ def _binary_arith_specs() -> T.List[OpSpec]:
             name="floor_divide-xfail",
             regression_samples=(
                 OpSample(
-                    inputs=(torch.tensor([107.0]), torch.tensor([107.0])),
+                    inputs=(
+                        torch.tensor([107.0, 0.859375]),
+                        torch.tensor([107.0, 0.859375]),
+                    ),
                     module=BinaryPrimitive(torch.floor_divide),
                 ),
             ),

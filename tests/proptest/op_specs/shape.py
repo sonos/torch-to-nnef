@@ -5,6 +5,7 @@ from functools import partial
 
 import torch
 import torch.nn.functional as F
+from hypothesis import assume
 from hypothesis import strategies as st
 
 from torch_to_nnef.inference_target.tract import TractCheckTolerance
@@ -733,6 +734,10 @@ def _floor_divide_sample_st() -> st.SearchStrategy[OpSample]:
             )
         )
         b = torch.where(sign >= 0, b_pos, -b_pos)
+        # Tract may rewrite division as multiplication by a reciprocal.
+        # Keep rounding-boundary failures in floor_divide-xfail, and
+        # require exact results for the remaining static and dynamic cases.
+        assume(torch.equal(torch.floor(a * b.reciprocal()), a.floor_divide(b)))
         return OpSample(
             inputs=(a, b),
             module=BinaryPrimitive(torch.floor_divide),

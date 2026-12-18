@@ -9,8 +9,6 @@ from .op_specs import NnefGap, NnefGapStage
 
 # FX capture reaches emitter lookup where JIT fails during graph construction.
 _EXPORT_NO_EMITTER = (
-    "fractional_max_pool2d",
-    "fractional_max_pool3d",
     "chalf",
     "histogramdd",
     "nonzero_static",
