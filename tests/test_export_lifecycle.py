@@ -9,12 +9,12 @@ import torch
 from torch import nn
 
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
-from torch_to_nnef import export as export_module
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
-from torch_to_nnef.nnef_io import writer
+from torch_to_nnef.nnef_io import publication, writer
+from torch_to_nnef.tensor import model_state
 from torch_to_nnef.utils import torch_version
 
 
@@ -242,7 +242,7 @@ def test_directory_publication_rollback(tmp_path, monkeypatch, failure):
     path = tmp_path / "model.nnef"
     path.mkdir()
     target = TractNNEF.latest()
-    link = writer.os.link
+    link = publication.os.link
     entries = []
 
     def interrupted_link(source, dest):
@@ -258,7 +258,7 @@ def test_directory_publication_rollback(tmp_path, monkeypatch, failure):
         link(source, dest)
 
     with monkeypatch.context() as patch:
-        patch.setattr(writer.os, "link", interrupted_link)
+        patch.setattr(publication.os, "link", interrupted_link)
         with pytest.raises(
             FileExistsError if failure == "collision" else OSError
         ):
@@ -376,7 +376,7 @@ def test_stale_staging_inside_destination_is_named(tmp_path):
 def test_directory_publication_without_hard_links(tmp_path, monkeypatch, fail):
     path = tmp_path / "model.nnef"
     path.mkdir()
-    replace = writer.os.replace
+    replace = publication.os.replace
 
     def no_link(source, dest):
         raise OSError(errno.EPERM, "Operation not permitted")
@@ -386,9 +386,9 @@ def test_directory_publication_without_hard_links(tmp_path, monkeypatch, fail):
             raise OSError("disk full")
         replace(source, dest)
 
-    monkeypatch.setattr(writer.os, "link", no_link)
+    monkeypatch.setattr(publication.os, "link", no_link)
     if fail:
-        monkeypatch.setattr(writer.os, "replace", failing_replace)
+        monkeypatch.setattr(publication.os, "replace", failing_replace)
         with pytest.raises(OSError, match="disk full"):
             _export_linear(path)
         assert not list(path.iterdir())
@@ -440,7 +440,7 @@ def test_lazy_module_exports(tmp_path):
 
 @pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
 def test_fake_weight_export_does_not_copy_buffers(tmp_path, monkeypatch):
-    monkeypatch.setattr(export_module, "_snapshot_buffer_values", _fail)
+    monkeypatch.setattr(model_state, "_snapshot_buffer_values", _fail)
     model = nn.BatchNorm1d(4).eval()
     target = TractNNEF.latest()
     target.check_io = False  # no eager reference outputs to compare
@@ -494,10 +494,10 @@ def test_view_buffer_snapshot_copies_only_the_view(monkeypatch):
         return clone(tensor, *args, **kwargs)
 
     monkeypatch.setattr(torch.Tensor, "clone", counting_clone)
-    snapshots = export_module._snapshot_buffer_values([module])
+    snapshots = model_state._snapshot_buffer_values([module])
     assert clones == [2]
     big[:2] = 5
-    export_module._restore_buffer_values(snapshots)
+    model_state._restore_buffer_values(snapshots)
     assert not big.any()
 
 
@@ -562,7 +562,7 @@ def test_new_directory_never_replaces_concurrent_one(tmp_path, monkeypatch):
 def test_cross_mount_rename_falls_back_to_copy(tmp_path, monkeypatch):
     path = tmp_path / "model.nnef"
     path.mkdir()
-    replace = writer.os.replace
+    replace = publication.os.replace
 
     def no_link(source, dest):
         raise OSError(errno.EINVAL, "Invalid argument")
@@ -572,8 +572,8 @@ def test_cross_mount_rename_falls_back_to_copy(tmp_path, monkeypatch):
             raise OSError(errno.EXDEV, "Cross-device link")
         replace(source, dest)
 
-    monkeypatch.setattr(writer.os, "link", no_link)
-    monkeypatch.setattr(writer.os, "replace", cross_device)
+    monkeypatch.setattr(publication.os, "link", no_link)
+    monkeypatch.setattr(publication.os, "replace", cross_device)
     assert _export_linear(path) == path
     assert {p.name for p in path.iterdir()} == {
         "bias.dat",
@@ -595,9 +595,9 @@ def test_sparse_buffer_does_not_break_restore():
     module = nn.Module()
     module.register_buffer("adj", torch.eye(3).to_sparse())
     module.register_buffer("dense", torch.zeros(3))
-    snapshots = export_module._snapshot_buffer_values([module])
+    snapshots = model_state._snapshot_buffer_values([module])
     module.dense.add_(1)
-    export_module._restore_buffer_values(snapshots)
+    model_state._restore_buffer_values(snapshots)
     assert module.adj.is_sparse and not module.dense.any()
 
 
@@ -629,9 +629,9 @@ class EmptyCache(nn.Module):
 
 def test_empty_buffer_grown_by_forward_is_restored():
     module = EmptyCache()
-    snapshots = export_module._snapshot_buffer_values([module])
+    snapshots = model_state._snapshot_buffer_values([module])
     module(torch.ones(4))
-    export_module._restore_buffer_values(snapshots)
+    model_state._restore_buffer_values(snapshots)
     assert module.cache.shape == (0,)
 
 
@@ -671,7 +671,7 @@ def test_lazy_module_stays_trainable(tmp_path):
 @pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
 def test_check_io_forward_keeps_buffer_snapshots(tmp_path, monkeypatch):
     """The output check may run the real model, even without eager forward."""
-    monkeypatch.setattr(export_module, "_snapshot_buffer_values", _fail)
+    monkeypatch.setattr(model_state, "_snapshot_buffer_values", _fail)
     with pytest.raises(RuntimeError, match="injected failure"):
         export_model_to_nnef(
             Counter(),
@@ -734,13 +734,13 @@ def test_restore_failure_does_not_fail_export(tmp_path, monkeypatch, caplog):
 def test_staging_cleanup_failure_does_not_fail_export(
     tmp_path, monkeypatch, caplog
 ):
-    rmtree = writer.shutil.rmtree
+    rmtree = publication.shutil.rmtree
 
     def stuck_rmtree(path, *args, **kwargs):
         if ".nnef-" not in str(path):
             rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(writer.shutil, "rmtree", stuck_rmtree)
+    monkeypatch.setattr(publication.shutil, "rmtree", stuck_rmtree)
     path = tmp_path / "model.nnef"
     assert _export_linear(path, compression=1) == tmp_path / "model.nnef.tgz"
     assert "could not remove export staging folder" in caplog.text

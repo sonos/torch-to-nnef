@@ -1,0 +1,164 @@
+"""Preserve PyTorch module state across export and verification."""
+
+import contextlib
+import logging
+
+import torch
+
+from torch_to_nnef.tensor.named import NamedTensor
+from torch_to_nnef.tensor.opaque import OpaqueTensor, OpaqueTensorRef
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _has_data(tensor) -> bool:
+    if isinstance(tensor, (OpaqueTensor, OpaqueTensorRef)):
+        return False
+    uninitialized = getattr(torch.nn.parameter, "UninitializedTensorMixin", ())
+    if uninitialized and isinstance(tensor, uninitialized):
+        return False
+    if tensor.device.type == "meta":
+        return False
+    # Sparse and other layouts lack the comparison the restore relies on.
+    if tensor.layout != torch.strided:
+        return False
+    try:
+        # pylint: disable-next=import-outside-toplevel
+        from torch._subclasses.fake_tensor import FakeTensor
+    except ImportError:
+        return True
+    return not isinstance(tensor, FakeTensor)
+
+
+def _snapshot_buffer_values(modules):
+    """Copy each registered buffer once, before a forward may mutate it.
+
+    The registered tensors stay in place, so attributes, views and parameters
+    sharing them keep seeing one tensor. Only the buffer itself is copied,
+    never the larger tensor it may be a view of. This holds one extra copy of
+    the buffers for the duration of the export.
+    """
+    snapshots = {}
+    with torch.no_grad():
+        for module in modules:
+            for value in module._buffers.values():
+                if value is None or not _has_data(value):
+                    continue
+                if id(value) not in snapshots:
+                    snapshots[id(value)] = (value, value.clone())
+    return list(snapshots.values())
+
+
+def _restore_buffer_values(snapshots) -> None:
+    # Compare values rather than version counters: an update through
+    # `.data` bypasses the counter, and inference tensors have none.
+    for value, saved in snapshots:
+        mode = (
+            torch.inference_mode()
+            if getattr(value, "is_inference", lambda: False)()
+            else torch.no_grad()
+        )
+        # The artifact may already be published: a buffer that cannot be
+        # restored is reported, not turned into a failed export.
+        try:
+            with mode:
+                if (
+                    value.shape != saved.shape
+                    or value.dtype != saved.dtype
+                    or value.device != saved.device
+                ):
+                    # The forward rebound the storage, e.g. through `.data`.
+                    value.data = saved
+                    continue
+                try:
+                    changed = not torch.equal(value, saved)
+                except (RuntimeError, NotImplementedError):
+                    # Some dtypes and devices lack eq; copying is still safe.
+                    changed = True
+                if changed:
+                    value.copy_(saved)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            LOGGER.warning(
+                "could not restore a %s buffer of shape %s after export: %s",
+                value.dtype,
+                tuple(value.shape),
+                exc,
+            )
+
+
+def _restore_slots(slots, recurrent_caches):
+    for mapping, original in slots:
+        # The forward may register a cache once and remember it did, so
+        # keep new entries; only take off the exporter's name wrapper.
+        for name, tensor in list(mapping.items()):
+            if name not in original and isinstance(tensor, NamedTensor):
+                mapping[name] = tensor._fp_tensor
+        for name, tensor in original.items():
+            mapping[name] = tensor
+    for module, name, cache in recurrent_caches:
+        setattr(module, name, cache)
+
+
+@contextlib.contextmanager
+def preserve_model_state(model, snapshot_buffers: bool = True):
+    """Keep original bindings, including aliases, without copying weights."""
+    # Frozen ScriptModules can have no training attribute.
+    modes = [
+        (module, getattr(module, "training", None))
+        for module in model.modules()
+    ]
+    mappings = [
+        mapping
+        for module, _ in modes
+        for mapping in (module._parameters, module._buffers)
+    ]
+    slots = [(mapping, dict(mapping.items())) for mapping in mappings]
+    # RNNBase caches parameter references outside the registration maps.
+    # A forward with named weights can rebuild both lists during tracing.
+    recurrent_caches = [
+        (module, name, getattr(module, name))
+        for module, _ in modes
+        if isinstance(module, torch.nn.RNNBase)
+        for name in ("_flat_weights", "_flat_weight_refs")
+        if hasattr(module, name)
+    ]
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    # The eager forward can update buffers even when capture later fails.
+    snapshots = (
+        _snapshot_buffer_values(module for module, _ in modes)
+        if snapshot_buffers
+        else []
+    )
+
+    def restore_grads():
+        for param in trainable:
+            # A lazy parameter materializes in the eager forward, under
+            # inference mode, and an inference tensor cannot require grad.
+            if not getattr(param, "is_inference", lambda: False)():
+                param.requires_grad = True
+
+    def restore_modes():
+        # train() recurses and would overwrite mixed train/eval modes.
+        for module, training in modes:
+            if training is not None:
+                module.training = training
+
+    # ExitStack runs every step even when one raises, last registered first.
+    def guarded(step, *args):
+        # The artifact may already be published: report a step that fails
+        # instead of turning a good export into an error.
+        try:
+            step(*args)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            LOGGER.warning(
+                "could not restore model state after export: %s", exc
+            )
+
+    with contextlib.ExitStack() as restore:
+        restore.callback(guarded, restore_modes)
+        restore.callback(guarded, restore_grads)
+        restore.callback(guarded, _restore_slots, slots, recurrent_caches)
+        restore.callback(guarded, _restore_buffer_values, snapshots)
+        for param in trainable:
+            param.requires_grad = False
+        yield

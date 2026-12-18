@@ -1,11 +1,8 @@
 import contextlib
-import importlib
 import logging as log
-import os
 import typing as T
 from collections.abc import KeysView, ValuesView
 from copy import copy
-from importlib import metadata as importlib_metadata
 from pathlib import Path
 
 import numpy as np
@@ -25,24 +22,25 @@ from torch_to_nnef.inference_target.tract import BF16_MIN_VERSION, TractNNEF
 from torch_to_nnef.log import set_lib_log_level
 from torch_to_nnef.model_wrapper import unfold_model_io
 from torch_to_nnef.nnef_graph import TorchToNGraphExtractor
+from torch_to_nnef.nnef_io.publication import check_export_destination
 from torch_to_nnef.nnef_io.writer import Writer as NNEFWriter
 from torch_to_nnef.nnef_io.writer import (
-    check_export_destination,
+    compute_archive_settings,
     export_destination,
     write_nnef_tensor,
     write_tensor_quantization_infos,
 )
 from torch_to_nnef.op.fragment import FRAGMENTS, Fragment
+from torch_to_nnef.op.loader import load_extra_ops
 from torch_to_nnef.op.quantized import torch_qtensor_to_ntensor
 from torch_to_nnef.tensor import (
-    NamedTensor,
     OpaqueTensorRef,
     QTensor,
     apply_name_to_tensor_in_module,
     set_opaque_tensor_in_params_as_ref,
 )
+from torch_to_nnef.tensor.model_state import preserve_model_state
 from torch_to_nnef.tensor.offload import OffloadedTensor
-from torch_to_nnef.tensor.opaque import OpaqueTensor
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.torch_graph.ir_naming import (
     DEFAULT_VARNAME_SCHEME,
@@ -57,50 +55,6 @@ from torch_to_nnef.utils import (
 )
 
 LOGGER = log.getLogger(__name__)
-
-
-def _gather_extra_modules(
-    load_extra_op_modules: T.Optional[T.List[str]],
-    discover_extra_entrypoints: bool,
-):
-    mods: T.List[str] = []
-    if load_extra_op_modules:
-        mods.extend(load_extra_op_modules)
-    env_mods = os.environ.get("TORCH_TO_NNEF_EXTRA_MODULES")
-    if env_mods:
-        mods.extend([m.strip() for m in env_mods.split(",") if m.strip()])
-    if discover_extra_entrypoints:
-        eps = importlib_metadata.entry_points()
-        group: T.Iterable[T.Any]
-        if hasattr(eps, "select"):
-            group = eps.select(group="torch_to_nnef.extras")
-        else:
-            # importlib.metadata before 3.10 returned a plain dict.
-            group = eps.get(  # type: ignore[attr-defined]
-                "torch_to_nnef.extras", []
-            )
-        for ep in group:
-            val: str = (
-                getattr(ep, "value", None) or getattr(ep, "module", "") or ""
-            )
-            mod_path = val.split(":", 1)[0]
-            if mod_path:
-                mods.append(mod_path)
-    return dedup_list(mods)
-
-
-def _import_extra_modules(mods_to_import: T.List[str], strict: bool) -> None:
-    if mods_to_import:
-        LOGGER.debug("Extra-op handler modules to import: %s", mods_to_import)
-    for mod in mods_to_import:
-        try:
-            importlib.import_module(mod)
-            LOGGER.info("Loaded extra op module: %s", mod)
-        except (ImportError, ModuleNotFoundError) as err:  # pragma: no cover
-            msg = f"Failed to import extra op module '{mod}': {err}"
-            if strict:
-                raise T2NErrorInvalidArgument(msg) from err
-            LOGGER.warning(msg)
 
 
 def _infer_outputs_via_forward(
@@ -172,187 +126,6 @@ def _infer_outputs_via_forward(
             NotImplementedError,
         ) as meta_err:
             raise eager_err from meta_err
-
-
-def _has_data(tensor) -> bool:
-    if isinstance(tensor, (OpaqueTensor, OpaqueTensorRef)):
-        return False
-    uninitialized = getattr(torch.nn.parameter, "UninitializedTensorMixin", ())
-    if uninitialized and isinstance(tensor, uninitialized):
-        return False
-    if tensor.device.type == "meta":
-        return False
-    # Sparse and other layouts lack the comparison the restore relies on.
-    if tensor.layout != torch.strided:
-        return False
-    try:
-        # pylint: disable-next=import-outside-toplevel
-        from torch._subclasses.fake_tensor import FakeTensor
-    except ImportError:
-        return True
-    return not isinstance(tensor, FakeTensor)
-
-
-def _snapshot_buffer_values(modules):
-    """Copy each registered buffer once, before a forward may mutate it.
-
-    The registered tensors stay in place, so attributes, views and parameters
-    sharing them keep seeing one tensor. Only the buffer itself is copied,
-    never the larger tensor it may be a view of. This holds one extra copy of
-    the buffers for the duration of the export.
-    """
-    snapshots = {}
-    with torch.no_grad():
-        for module in modules:
-            for value in module._buffers.values():
-                if value is None or not _has_data(value):
-                    continue
-                if id(value) not in snapshots:
-                    snapshots[id(value)] = (value, value.clone())
-    return list(snapshots.values())
-
-
-def _restore_buffer_values(snapshots) -> None:
-    # Compare values rather than version counters: an update through
-    # `.data` bypasses the counter, and inference tensors have none.
-    for value, saved in snapshots:
-        mode = (
-            torch.inference_mode()
-            if getattr(value, "is_inference", lambda: False)()
-            else torch.no_grad()
-        )
-        # The artifact may already be published: a buffer that cannot be
-        # restored is reported, not turned into a failed export.
-        try:
-            with mode:
-                if (
-                    value.shape != saved.shape
-                    or value.dtype != saved.dtype
-                    or value.device != saved.device
-                ):
-                    # The forward rebound the storage, e.g. through `.data`.
-                    value.data = saved
-                    continue
-                try:
-                    changed = not torch.equal(value, saved)
-                except (RuntimeError, NotImplementedError):
-                    # Some dtypes and devices lack eq; copying is still safe.
-                    changed = True
-                if changed:
-                    value.copy_(saved)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            LOGGER.warning(
-                "could not restore a %s buffer of shape %s after export: %s",
-                value.dtype,
-                tuple(value.shape),
-                exc,
-            )
-
-
-def _restore_slots(slots, recurrent_caches):
-    for mapping, original in slots:
-        # The forward may register a cache once and remember it did, so
-        # keep new entries; only take off the exporter's name wrapper.
-        for name, tensor in list(mapping.items()):
-            if name not in original and isinstance(tensor, NamedTensor):
-                mapping[name] = tensor._fp_tensor
-        for name, tensor in original.items():
-            mapping[name] = tensor
-    for module, name, cache in recurrent_caches:
-        setattr(module, name, cache)
-
-
-@contextlib.contextmanager
-def _preserve_model_state(model, snapshot_buffers: bool = True):
-    """Keep original bindings, including aliases, without copying weights."""
-    # Frozen ScriptModules can have no training attribute.
-    modes = [
-        (module, getattr(module, "training", None))
-        for module in model.modules()
-    ]
-    mappings = [
-        mapping
-        for module, _ in modes
-        for mapping in (module._parameters, module._buffers)
-    ]
-    slots = [(mapping, dict(mapping.items())) for mapping in mappings]
-    # RNNBase caches parameter references outside the registration maps.
-    # A forward with named weights can rebuild both lists during tracing.
-    recurrent_caches = [
-        (module, name, getattr(module, name))
-        for module, _ in modes
-        if isinstance(module, torch.nn.RNNBase)
-        for name in ("_flat_weights", "_flat_weight_refs")
-        if hasattr(module, name)
-    ]
-    trainable = [p for p in model.parameters() if p.requires_grad]
-    # The eager forward can update buffers even when capture later fails.
-    snapshots = (
-        _snapshot_buffer_values(module for module, _ in modes)
-        if snapshot_buffers
-        else []
-    )
-
-    def restore_grads():
-        for param in trainable:
-            # A lazy parameter materializes in the eager forward, under
-            # inference mode, and an inference tensor cannot require grad.
-            if not getattr(param, "is_inference", lambda: False)():
-                param.requires_grad = True
-
-    def restore_modes():
-        # train() recurses and would overwrite mixed train/eval modes.
-        for module, training in modes:
-            if training is not None:
-                module.training = training
-
-    # ExitStack runs every step even when one raises, last registered first.
-    def guarded(step, *args):
-        # The artifact may already be published: report a step that fails
-        # instead of turning a good export into an error.
-        try:
-            step(*args)
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            LOGGER.warning(
-                "could not restore model state after export: %s", exc
-            )
-
-    with contextlib.ExitStack() as restore:
-        restore.callback(guarded, restore_modes)
-        restore.callback(guarded, restore_grads)
-        restore.callback(guarded, _restore_slots, slots, recurrent_caches)
-        restore.callback(guarded, _restore_buffer_values, snapshots)
-        for param in trainable:
-            param.requires_grad = False
-        yield
-
-
-def _load_extra_ops(
-    load_extra_op_modules, discover_extra_entrypoints, strict_extra_imports
-):
-    # Disallow custom-op module usage on legacy torch versions that don't
-    # expose the `torch.library` surface (authors often define ops at import).
-    supports_t2n_custom = (
-        torch_version() >= "2.0.0"
-        and hasattr(torch, "library")
-        and hasattr(torch.library, "Library")
-    )
-    if not supports_t2n_custom:
-        requested = (
-            bool(load_extra_op_modules)
-            or bool(os.environ.get("TORCH_TO_NNEF_EXTRA_MODULES"))
-            or bool(discover_extra_entrypoints)
-        )
-        if requested:
-            raise T2NErrorInvalidArgument(
-                "Custom-op handler modules requested but torch < 2.0.0 or "
-                "missing torch.library API. Upgrade torch or run without "
-                "custom-op modules."
-            )
-    mods_to_import = _gather_extra_modules(
-        load_extra_op_modules, discover_extra_entrypoints
-    )
-    _import_extra_modules(mods_to_import, strict_extra_imports)
 
 
 def export_model_to_nnef(
@@ -633,7 +406,7 @@ def export_model_to_nnef(
             f" compression_level={compression_level} was requested: use"
             " '.nnef.tgz' to compress, or compression_level=0"
         )
-    nnef_exp_file_path, archive_format = _compute_archive_settings(
+    nnef_exp_file_path, archive_format = compute_archive_settings(
         file_path_export, compression_level
     )
     # Fail before tracing, which can take minutes on large models.
@@ -645,14 +418,14 @@ def export_model_to_nnef(
 
     _check_io_names(input_names, output_names, allow_same_io_names)
 
-    _load_extra_ops(
+    load_extra_ops(
         load_extra_op_modules, discover_extra_entrypoints, strict_extra_imports
     )
 
     # torch.export traces on fake tensors, so with no eager forward nothing
     # touches the real buffers and copying them would only cost memory. An
     # output check may still run the real model to get reference outputs.
-    with _preserve_model_state(
+    with preserve_model_state(
         model,
         snapshot_buffers=not (
             frontend == Frontend.TORCH_EXPORT
@@ -857,29 +630,6 @@ def _build_nnef_graph_and_fragments(
     return nnef_graph, active_custom_extensions, active_custom_fragments
 
 
-def _compute_archive_settings(
-    file_path_export: Path, compression_level: T.Optional[int]
-) -> T.Tuple[Path, T.Optional[str]]:
-    """Decide writer path and archive format."""
-    nnef_exp_file_path = _real_export_path(file_path_export, compression_level)
-    original_suffixes = file_path_export.suffixes
-    wants_tgz = any(s == ".tgz" for s in original_suffixes)
-    wants_tar = file_path_export.suffix == ".tar"
-    archive_format = None
-    if compression_level is not None:
-        if wants_tgz:
-            archive_format = "tgz"
-        elif wants_tar:
-            archive_format = "tar"
-        else:
-            archive_format = (
-                "tgz"
-                if (compression_level and compression_level > 0)
-                else "tar"
-            )
-    return nnef_exp_file_path, archive_format
-
-
 def _log_extensions_and_success(
     active_custom_extensions, inference_target, nnef_exp_file_path: Path
 ) -> None:
@@ -940,26 +690,6 @@ def _check_io_names(
                 "input_names and output_names must be different "
                 "(else it could lead to wrong simplification of the graph)"
             )
-
-
-def _real_export_path(
-    file_path_export: Path, compression_level: T.Optional[int] = None
-) -> Path:
-    """Canonicalize the working export path used by the NNEF writer.
-
-    If the target path ends with `.tgz` or `.tar` (i.e., a user passed
-    `.../model.nnef.tgz` or `.../model.nnef.tar`),
-    always treat it as the base `.../model.nnef` path for the writer, regardless
-    of `compression_level`. This lets callers use the suffix to express intent
-    for the final artifact format, while the writer always receives the base
-    directory path (it appends the archive extension itself).
-    """
-    nnef_exp_file_path = Path(file_path_export)
-    # Strip only the last suffix if it's an archive extension
-    # (e.g., model.nnef.tgz -> model.nnef, model.nnef.tar -> model.nnef)
-    if nnef_exp_file_path.suffix in (".tgz", ".tar"):
-        nnef_exp_file_path = nnef_exp_file_path.with_suffix("")
-    return nnef_exp_file_path
 
 
 def _get_active_custom_extensions(graph_extractor):
