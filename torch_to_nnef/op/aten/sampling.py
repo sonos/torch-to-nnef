@@ -6,8 +6,22 @@ from torch_to_nnef.dtypes import TORCH_DTYPE_TO_TRACT_STR
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op.helper import AtenOpRegistry
+from torch_to_nnef.torch_graph.torch_const import (
+    ATEN_RAND,
+    ATEN_RAND_LIKE,
+    ATEN_RANDN,
+    ATEN_RANDN_LIKE,
+    ATEN_STARTID,
+)
 
 OP_REGISTRY = AtenOpRegistry()
+
+_RANDOM_DISTRIBUTIONS = {
+    ATEN_RAND: "uniform",
+    ATEN_RAND_LIKE: "uniform",
+    ATEN_RANDN: "normal",
+    ATEN_RANDN_LIKE: "normal",
+}
 
 
 def _validate(node, target, minimum):
@@ -19,7 +33,11 @@ def _validate(node, target, minimum):
         raise T2NErrorNotImplemented("Custom generators cannot be exported")
 
 
-@OP_REGISTRY.register(torch_op_ids=["rand", "randn", "rand_like", "randn_like"])
+@OP_REGISTRY.register(
+    torch_op_ids=[
+        kind.removeprefix(ATEN_STARTID) for kind in _RANDOM_DISTRIBUTIONS
+    ]
+)
 def random_tensor(node, op_helper, inference_target, **kwargs):
     _validate(node, inference_target, "0.19.0")
     output = node.outputs[0]
@@ -33,9 +51,7 @@ def random_tensor(node, op_helper, inference_target, **kwargs):
         attrs={
             "shape": list(output.shape),
             "datum_type": TORCH_DTYPE_TO_TRACT_STR[output.dtype],
-            "dist": "normal"
-            if node.kind.startswith("aten::randn")
-            else "uniform",
+            "dist": _RANDOM_DISTRIBUTIONS[node.kind],
             "parameters": [0.0, 1.0],
         },
         force_consistent_inputs_shapes=False,
