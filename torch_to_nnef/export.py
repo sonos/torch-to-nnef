@@ -109,11 +109,21 @@ def _infer_outputs_via_forward(
 ):
     args = ensure_tuple_io(args)
 
+    # Lazy parameters materialize in this forward. Under inference mode they
+    # would become inference tensors that can never be trained again.
+    lazy = getattr(torch.nn.modules.lazy, "LazyModuleMixin", None)
+    materializes = lazy is not None and any(
+        isinstance(m, lazy) and m.has_uninitialized_params()
+        for m in model.modules()
+    )
+
     def _try_forward(_model, _args):
         with (
             select_model_mode_for_export(_model, TrainingMode.EVAL),
             torch.no_grad(),
-            torch.inference_mode(),
+            contextlib.nullcontext()
+            if materializes
+            else torch.inference_mode(),
         ):
             return _model(*_args)
 
@@ -169,7 +179,7 @@ def _has_data(tensor) -> bool:
     uninitialized = getattr(torch.nn.parameter, "UninitializedTensorMixin", ())
     if uninitialized and isinstance(tensor, uninitialized):
         return False
-    if tensor.device.type == "meta" or tensor.numel() == 0:
+    if tensor.device.type == "meta":
         return False
     # Sparse and other layouts lack the comparison the restore relies on.
     if tensor.layout != torch.strided:
@@ -230,12 +240,12 @@ def _preserve_model_state(model, snapshot_buffers: bool = True):
         (module, getattr(module, "training", None))
         for module in model.modules()
     ]
-    slots = [
-        (mapping, name, tensor)
+    mappings = [
+        mapping
         for module, _ in modes
         for mapping in (module._parameters, module._buffers)
-        for name, tensor in mapping.items()
     ]
+    slots = [(mapping, dict(mapping.items())) for mapping in mappings]
     # RNNBase caches parameter references outside the registration maps.
     # A forward with named weights can rebuild both lists during tracing.
     recurrent_caches = [
@@ -254,8 +264,12 @@ def _preserve_model_state(model, snapshot_buffers: bool = True):
     )
 
     def restore_slots():
-        for mapping, name, tensor in slots:
-            mapping[name] = tensor
+        for mapping, original in slots:
+            # Drop what the forward registered, e.g. a lazily built cache.
+            for name in [n for n, _ in mapping.items() if n not in original]:
+                del mapping[name]
+            for name, tensor in original.items():
+                mapping[name] = tensor
         for module, name, cache in recurrent_caches:
             setattr(module, name, cache)
 
@@ -604,11 +618,14 @@ def export_model_to_nnef(
     _import_extra_modules(mods_to_import, strict_extra_imports)
 
     # torch.export traces on fake tensors, so with no eager forward nothing
-    # touches the real buffers and copying them would only cost memory.
+    # touches the real buffers and copying them would only cost memory. An
+    # output check may still run the real model to get reference outputs.
     with _preserve_model_state(
         model,
         snapshot_buffers=not (
-            frontend == Frontend.TORCH_EXPORT and skip_eager_forward
+            frontend == Frontend.TORCH_EXPORT
+            and skip_eager_forward
+            and not getattr(inference_target, "check_io", False)
         ),
     ):
         # Auto-apply the JIT-only export hardening chain when the input is

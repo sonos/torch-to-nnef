@@ -615,3 +615,66 @@ def test_unwritable_parent_stages_inside_destination(tmp_path):
         assert not [p for p in path.iterdir() if p.name.startswith(".nnef-")]
     finally:
         parent.chmod(0o755)
+
+
+class EmptyCache(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("cache", torch.zeros(0))
+
+    def forward(self, x):
+        self.cache.data = torch.cat([self.cache, x])
+        return x + 1
+
+
+def test_empty_buffer_grown_by_forward_is_restored():
+    module = EmptyCache()
+    snapshots = export_module._snapshot_buffer_values([module])
+    module(torch.ones(4))
+    export_module._restore_buffer_values(snapshots)
+    assert module.cache.shape == (0,)
+
+
+class LateBuffer(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear = nn.Linear(4, 4)
+
+    def forward(self, x):
+        if "table" not in self._buffers:
+            self.register_buffer("table", torch.ones(4))
+        return self.linear(x) + self.table
+
+
+def test_registrations_added_by_forward_are_dropped(tmp_path):
+    model = LateBuffer()
+    export_model_to_nnef(
+        model, torch.randn(2, 4), tmp_path / "late.nnef", TractNNEF.latest()
+    )
+    assert "table" not in model._buffers
+
+
+def test_lazy_module_stays_trainable(tmp_path):
+    model = nn.Sequential(nn.LazyLinear(3))
+    export_model_to_nnef(
+        model, torch.randn(2, 4), tmp_path / "lazy.nnef", TractNNEF.latest()
+    )
+    weight = model[0].weight
+    assert not weight.is_inference() and weight.requires_grad
+    model(torch.randn(2, 4)).sum().backward()
+    assert weight.grad is not None
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+def test_check_io_forward_keeps_buffer_snapshots(tmp_path, monkeypatch):
+    """The output check may run the real model, even without eager forward."""
+    monkeypatch.setattr(export_module, "_snapshot_buffer_values", _fail)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        export_model_to_nnef(
+            Counter(),
+            torch.ones(2),
+            tmp_path / "counter.nnef",
+            TractNNEF.latest(),
+            frontend=Frontend.TORCH_EXPORT,
+            skip_eager_forward=True,
+        )
