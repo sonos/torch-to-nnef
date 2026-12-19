@@ -27,6 +27,7 @@ from torch_to_nnef.op.helper import (
     get_or_add_tensor_variable_in_nnef,
     pick_axis,
 )
+from torch_to_nnef.op.namespaces import split_op_kind
 from torch_to_nnef.torch_graph import (
     FixedTensorList,
     PythonConstant,
@@ -425,63 +426,44 @@ def _to_copy(node, inference_target, op_helper, **kwargs):
     return ["tract_core"]
 
 
-@OP_REGISTRY.register()
-def isnan(node, inference_target, op_helper, **kwargs):
-    """Map PyTorch: 'aten:isnan' to NNEF."""
+@OP_REGISTRY.register(["isnan", "isinf", "isposinf", "isneginf"])
+def nonfinite_predicate(node, inference_target, op_helper, **kwargs):
+    """Use native floating-point predicates from tract 0.23.0."""
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented("need special NNEF operator")
-    assert len(node.inputs) == 1
-    val_node = node.inputs[0]
-    op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "tract_core_is_nan",
-        inputs=op_helper.get_or_add_tensor_variable_in_nnef(val_node),
+    arg = node.inputs[0]
+    x = op_helper.get_or_add_tensor_variable_in_nnef(arg)
+    emit = op_helper.add_single_output_op_from_nnef_tensors
+    _, kind = split_op_kind(node.kind)
+    if not arg.dtype.is_floating_point:
+        if arg.dtype.is_complex:
+            raise T2NErrorNotImplemented("Complex nonfinite predicates")
+        emit(node, "ne", inputs=[x, x])
+        return []
+    if inference_target.version >= "0.23.0":
+        attrs = {
+            "isposinf": {"detect_negative": False},
+            "isneginf": {"detect_positive": False},
+        }.get(kind, {})
+        emit(
+            node,
+            "tract_core_is_nan" if kind == "isnan" else "tract_core_is_inf",
+            inputs=x,
+            attrs=attrs,
+        )
+        return ["tract_core"]
+    if kind == "isnan":
+        emit(node, "ne", inputs=[x, x])
+        return []
+    limit = torch.finfo(arg.dtype).max
+    if kind == "isneginf":
+        limit = -limit
+    bound = op_helper.get_or_add_tensor_variable_in_nnef(
+        PythonConstant(
+            name=f"{node.outputs[0].name}_limit",
+            data=torch.tensor(limit, dtype=arg.dtype),
+        )
     )
-    return ["tract_core"]
-
-
-@OP_REGISTRY.register()
-def isinf(node, inference_target, op_helper, **kwargs):
-    """Map PyTorch: 'aten:isinf' to NNEF."""
-    if not isinstance(inference_target, TractNNEF):
-        raise T2NErrorNotImplemented("need special NNEF operator")
-    assert len(node.inputs) == 1
-    val_node = node.inputs[0]
-    op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "tract_core_is_inf",
-        inputs=op_helper.get_or_add_tensor_variable_in_nnef(val_node),
-    )
-    return ["tract_core"]
-
-
-@OP_REGISTRY.register()
-def isposinf(node, inference_target, op_helper, **kwargs):
-    """Map PyTorch: 'aten:isposinf' to NNEF."""
-    if not isinstance(inference_target, TractNNEF):
-        raise T2NErrorNotImplemented("need special NNEF operator")
-    assert len(node.inputs) == 1
-    val_node = node.inputs[0]
-    op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "tract_core_is_inf",
-        inputs=op_helper.get_or_add_tensor_variable_in_nnef(val_node),
-        attrs={"detect_negative": False},
-    )
-    return ["tract_core"]
-
-
-@OP_REGISTRY.register()
-def isneginf(node, inference_target, op_helper, **kwargs):
-    """Map PyTorch: 'aten:isneginf' to NNEF."""
-    if not isinstance(inference_target, TractNNEF):
-        raise T2NErrorNotImplemented("need special NNEF operator")
-    assert len(node.inputs) == 1
-    val_node = node.inputs[0]
-    op_helper.add_single_output_op_from_nnef_tensors(
-        node,
-        "tract_core_is_inf",
-        inputs=op_helper.get_or_add_tensor_variable_in_nnef(val_node),
-        attrs={"detect_positive": False},
-    )
-    return ["tract_core"]
+    op = {"isposinf": "gt", "isneginf": "lt", "isinf": "is_infinite"}[kind]
+    emit(node, op, inputs=[x, bound])
+    return ["is_infinite"] if kind == "isinf" else []
