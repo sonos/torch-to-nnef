@@ -43,10 +43,17 @@ def _reference(
 
 
 # Import this module explicitly to preserve the call through both frontends.
-quantized_kv_sdpa = torch.library.custom_op(
-    T2N_EXTRA_STARTID + _NAME, mutates_args=()
-)(_reference)
-quantized_kv_sdpa.register_fake(_reference)
+if hasattr(torch.library, "custom_op"):
+    quantized_kv_sdpa = torch.library.custom_op(
+        T2N_EXTRA_STARTID + _NAME, mutates_args=()
+    )(_reference)
+    quantized_kv_sdpa.register_fake(_reference)
+else:
+
+    def quantized_kv_sdpa(*args, **kwargs):
+        raise T2NErrorNotImplemented(
+            "Stateful attention requires torch.library.custom_op"
+        )
 
 
 @register(_NAME)
