@@ -5,17 +5,31 @@ ie: Cases where inputs or outputs of a model contains:
 
 """
 
+import contextlib
+import functools
 import logging as log
 import typing as T
+from collections import OrderedDict
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
+from types import FunctionType, MethodType
 
 import numpy as np
 import torch
 from torch import nn
+from torch.onnx import TrainingMode  # type: ignore
+from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 
-from torch_to_nnef.exceptions import T2NErrorNotImplemented
-from torch_to_nnef.utils import blank_from_init, flatten_dict_tuple_or_list
+from torch_to_nnef.exceptions import (
+    T2NErrorInvalidArgument,
+    T2NErrorNotImplemented,
+)
+from torch_to_nnef.utils import (
+    blank_from_init,
+    ensure_tuple_io,
+    flatten_dict_tuple_or_list,
+)
 
 LOGGER = log.getLogger(__name__)
 
@@ -374,3 +388,288 @@ def unfold_model_io(model, args, outs, input_names, output_names):
         input_names=input_names,
         output_names=output_names,
     )
+
+
+class ModuleViewEscapeError(RuntimeError):
+    """A module holds a callable the isolated view cannot rebind."""
+
+
+def _blank_module(module):
+    """Create an instance of module's class without running any constructor.
+
+    `copy()` goes through `__reduce_ex__`, which parametrized modules (such
+    as `nn.utils.parametrizations.weight_norm`) refuse on purpose so that
+    pickling them must use `state_dict()`. The view only needs an empty
+    instance of the same class: the caller fills its `__dict__` with private
+    containers, and that dictionary is all `copy()` would have restored for
+    a regular module. Slots live outside `__dict__`, so they are copied here.
+    """
+    view = object.__new__(type(module))
+    for cls in type(module).__mro__:
+        slots = cls.__dict__.get("__slots__", ())
+        for slot in (slots,) if isinstance(slots, str) else slots:
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            with contextlib.suppress(AttributeError):
+                object.__setattr__(
+                    view, slot, object.__getattribute__(module, slot)
+                )
+    return view
+
+
+def _closure_refs(func: FunctionType):
+    """Yield what a function captured: cells, defaults and named globals.
+
+    Globals count too: a script-level `orig = model.forward` used inside a
+    replacement forward reaches the module just like a closure cell. Only
+    names the code itself reads are looked up; a name that is not a global
+    there is skipped. A false positive only turns isolation off, which is
+    the safe fallback.
+    """
+    for cell in func.__closure__ or ():
+        try:
+            yield cell.cell_contents
+        except ValueError:  # an empty cell, not yet assigned
+            continue
+    yield from func.__defaults__ or ()
+    yield from (func.__kwdefaults__ or {}).values()
+    for name in func.__code__.co_names:
+        if name in func.__globals__:
+            yield func.__globals__[name]
+
+
+def _reaches_module(value, module_ids, seen) -> bool:
+    """Tell whether calling or reading value can reach a module by identity.
+
+    A closure rarely holds the module itself: a wrapper typically saves
+    `orig = module.forward` and captures that bound method, or a partial,
+    or a list of them. Follow those references, including nested closures,
+    so such a wrapper is not mistaken for one the view isolates. Arbitrary
+    objects are not searched: their attributes are not part of the view.
+    """
+    if id(value) in seen:
+        return False
+    seen.add(id(value))
+    if id(value) in module_ids:
+        return True
+    if isinstance(value, MethodType):
+        refs = (value.__self__, value.__func__)
+    elif isinstance(value, functools.partial):
+        refs = (value.func, *value.args, *value.keywords.values())
+    elif isinstance(value, FunctionType):
+        refs = tuple(_closure_refs(value))
+    elif isinstance(value, dict):
+        refs = tuple(value.values())
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        refs = tuple(value)
+    else:
+        return False
+    return any(_reaches_module(ref, module_ids, seen) for ref in refs)
+
+
+def isolated_module_view(model):
+    """Isolate metadata-only execution without copying weights.
+
+    Raises:
+        ModuleViewEscapeError: if a module stores a function that closes
+            over a module of the tree. Running it would reach the caller's
+            module instead of the view, so the caller must not rely on the
+            view for isolation (see `module_view_isolates`).
+    """
+    # pylint: disable-next=import-outside-toplevel
+    from torch_to_nnef.torch_graph.jit_utils import is_script_module
+
+    # ScriptModule's native copy owns its attribute slots. Reassigning its
+    # Python wrappers would reconnect those slots to the original module.
+    modules = list(model.modules())
+    module_ids = {id(module) for module in modules}
+    memo = {
+        id(module): copy(getattr(module, "_actual_script_module", module))
+        if is_script_module(module)
+        else _blank_module(module)
+        for module in modules
+    }
+
+    def private(value):
+        if id(value) in memo:
+            return memo[id(value)]
+        # Only rebuild built-in containers. Subclasses such as named tuples
+        # can have custom constructors and must retain their type.
+        kind = type(value)
+        if kind is MethodType and id(value.__self__) in memo:
+            # Hooks and cached methods can be bound to a different module
+            # in this tree. Leave external callback owners untouched.
+            memo[id(value)] = MethodType(
+                value.__func__, memo[id(value.__self__)]
+            )
+        elif kind is functools.partial:
+            # accelerate's add_hook_to_module replaces `forward` with
+            # `partial(new_forward, module)`: without rebinding, the view
+            # would run the caller's module with its real weights.
+            memo[id(value)] = functools.partial(
+                private(value.func),
+                *private(value.args),
+                **private(value.keywords),
+            )
+        elif kind is FunctionType and any(
+            _reaches_module(ref, module_ids, set())
+            for ref in _closure_refs(value)
+        ):
+            # A closure cannot be rebound to the view without rewriting
+            # its cells, which other references to the function share.
+            raise ModuleViewEscapeError(
+                f"{value.__qualname__} closes over a module of the exported"
+                " model"
+            )
+        elif kind in (dict, OrderedDict):
+            result = kind()
+            memo[id(value)] = result
+            result.update((key, private(item)) for key, item in value.items())
+        elif kind is list:
+            result = []
+            memo[id(value)] = result
+            result.extend(private(item) for item in value)
+        elif kind is set:
+            memo[id(value)] = value.copy()
+        elif kind is tuple:
+            memo[id(value)] = tuple(private(item) for item in value)
+        else:
+            # Tensor payloads (including offloaded weights) stay shared.
+            return value
+        return memo[id(value)]
+
+    for module in modules:
+        if is_script_module(module):
+            continue
+        view = memo[id(module)]
+        for name, value in vars(module).items():
+            vars(view)[name] = private(value)
+    return memo[id(model)]
+
+
+def module_view_isolates(model) -> bool:
+    """Tell whether `isolated_module_view` can isolate this model.
+
+    When it cannot, metadata-only passes run on the model itself, as they
+    did before views existed, and buffer snapshots must stay on so that the
+    model state is restored afterwards. Building the view costs one shallow
+    copy per module and no tensor data.
+    """
+    try:
+        isolated_module_view(model)
+    except ModuleViewEscapeError as exc:
+        LOGGER.info("metadata-only forward runs on the model itself: %s", exc)
+        return False
+    return True
+
+
+def infer_outputs_via_forward(
+    model: torch.nn.Module,
+    args: T.Tuple[T.Any, ...],
+    skip_eager_forward: bool,
+):
+    """Infer the output structure with eager or metadata-only inputs."""
+    args = ensure_tuple_io(args)
+
+    # Forward can create persistent buffers and lazy weights. They must
+    # remain usable by autograd even when the caller enabled inference mode.
+    def _try_forward(_model, _args):
+        with (
+            select_model_mode_for_export(_model, TrainingMode.EVAL),
+            torch.inference_mode(False),
+            torch.no_grad(),
+        ):
+            return _model(*_args)
+
+    def _to_meta(a):
+        if isinstance(a, torch.Tensor):
+            return torch.empty_like(a, device="meta")
+        return a
+
+    def _meta_forward():
+        try:
+            view = isolated_module_view(model)
+        except ModuleViewEscapeError:
+            # Same as before views existed: meta inputs cannot update real
+            # tensors in place, and the exporter restores registrations.
+            view = model
+        return _try_forward(view, tuple(_to_meta(a) for a in args))
+
+    if skip_eager_forward:
+        try:
+            return _meta_forward()
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            NotImplementedError,
+        ) as err:
+            raise T2NErrorInvalidArgument(
+                "skip_eager_forward requested but meta forward failed; "
+                "provide CPU/meta kernels for custom ops or disable "
+                "the flag."
+            ) from err
+
+    try:
+        return _try_forward(model, args)
+    except (
+        RuntimeError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        NotImplementedError,
+    ) as eager_err:
+        try:
+            outs = _meta_forward()
+            LOGGER.info(
+                "Eager forward failed; fell back to meta forward: %s", eager_err
+            )
+            return outs
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            NotImplementedError,
+        ) as meta_err:
+            raise eager_err from meta_err
+
+
+def check_io_names(
+    input_names: T.Optional[T.List[str]],
+    output_names: T.Optional[T.List[str]],
+    allow_same_io_names: bool = False,
+):
+    """Validate name uniqueness and handle overlapping inputs and outputs."""
+    if input_names and len(set(input_names)) != len(input_names):
+        raise T2NErrorInvalidArgument(
+            "Each str in input_names must be different"
+        )
+
+    if output_names and len(set(output_names)) != len(output_names):
+        raise T2NErrorInvalidArgument(
+            "Each str in output_names must be different"
+        )
+
+    if (
+        input_names
+        and output_names
+        and len(set(output_names + input_names))
+        != len(input_names + output_names)
+    ):
+        collisions = sorted(set(input_names).intersection(set(output_names)))
+        if allow_same_io_names:
+            LOGGER.warning(
+                "Input and output names overlap: %s. This may cause variable "
+                "shadowing in inference engines, leading to misbinding, "
+                "incorrect dynamic-shape facts, or optimizer "
+                "mis-simplification. "
+                "Prefer distinct IO names or rename outputs at export.",
+                collisions,
+            )
+        else:
+            raise T2NErrorInvalidArgument(
+                "input_names and output_names must be different "
+                "(else it could lead to wrong simplification of the graph)"
+            )

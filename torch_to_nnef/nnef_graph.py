@@ -25,6 +25,7 @@ from torch_to_nnef.op.custom_extractors import (
 )
 from torch_to_nnef.op.custom_extractors.moe import MoEFFNExtractor
 from torch_to_nnef.op.dispatch import OP_DISPATCHERS
+from torch_to_nnef.op.fragment import FRAGMENTS, Fragment
 from torch_to_nnef.op.helper import (
     add_nnef_operation,
     get_or_add_tensor_variable_in_nnef,
@@ -54,6 +55,7 @@ from torch_to_nnef.torch_graph.ir_op import (
     CacheDataToOpsNode,
 )
 from torch_to_nnef.torch_graph.torch_const import ATEN_SIZE_KIND
+from torch_to_nnef.utils import dedup_list
 
 LOGGER = logging.getLogger(__name__)
 
@@ -95,7 +97,20 @@ class TorchToNGraphExtractor:
         self._check_io_names_qte_match = check_io_names_qte_match
         self._inference_target = inference_target
         self.g = NGraph("network")
-        self.activated_custom_fragment_keys: T.Set[str] = set()
+        self.activated_custom_fragment_keys: T.Set[T.Union[str, Fragment]] = (
+            set()
+        )
+
+    def active_fragments(self) -> T.Tuple[T.List[str], T.Dict[str, str]]:
+        """Resolve the extensions and definitions used by the parsed graph."""
+        extensions: T.List[str] = []
+        definitions: T.Dict[str, str] = {}
+        for key in self.activated_custom_fragment_keys:
+            fragment = FRAGMENTS[key] if isinstance(key, str) else key
+            name = key if isinstance(key, str) else fragment.name
+            extensions.extend(fragment.extensions)
+            definitions[name] = fragment.definition
+        return dedup_list(extensions), definitions
 
     def _op_nodes_to_nnef_operation(self, node, name_to_tensor, null_ref):
         namespace, _ = split_op_kind(node.kind)

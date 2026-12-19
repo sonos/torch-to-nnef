@@ -41,7 +41,7 @@ Accepted path forms for `file_path_export`:
 
 Export results by `compression_level`:
 
-- `compression_level is None` → writes a `.nnef` directory; returns its path.
+- `compression_level is None` → writes a new or empty `.nnef` directory and returns its path.
 - `compression_level == 0` →
   - If path ends with `.nnef.tgz`, writes `model.nnef.tgz` (gzip store) to honor suffix.
   - Otherwise writes `model.nnef.tar` (uncompressed tar).
@@ -49,7 +49,38 @@ Export results by `compression_level`:
   - If path ends with `.nnef.tar`, raises `T2NErrorInvalidArgument`: an uncompressed tar cannot honor a gzip level.
   - Otherwise writes a gzip tar `model.nnef.tgz` with the given level.
 
-export_model_to_nnef returns the path of the created artifact (directory, `.tar`, or `.tgz`).
+`export_model_to_nnef` returns the path of the created artifact (directory, `.tar`, or `.tgz`).
+An existing archive is replaced only after serialization and any requested
+output checks succeed. Directory exports reject nonempty destinations to keep
+old weights and metadata from being mixed with a new graph. Use a fresh path
+for each directory export.
+
+For a new directory, the exporter publishes the staged contents in one
+rename. On POSIX, the destination may briefly appear empty before the rename.
+An existing empty directory keeps its identity, including when accessed
+through a symlink or mount point. Files appear individually, with
+`graph.nnef` last. The exporter creates each file exclusively. On filesystems
+without hard links, such as exFAT or some network mounts, readers can see
+partial files while the exporter copies them. Wait for export to return
+before reading the directory. If publication fails, the exporter checks
+file identities before rolling back its entries. Staging happens
+in a hidden `.nnef-*` folder next to the destination, or inside it when it is
+on another device or its parent is read-only. A killed export can leave that
+folder behind; delete it by hand. Inside a destination, it makes the next
+export fail with an error naming it.
+Use an archive when readers need the entire artifact to appear atomically.
+
+When the inference target's output check (`check_io`) fails, the export raises
+and leaves the destination untouched. By default
+(`on_check_failure=OnCheckFailure.KEEP`, or `"keep"`), the unverified artifact
+is kept beside it with a `.check-failed` marker, for example
+`model.check-failed.nnef.tgz`, so a long export is not lost to a tolerance
+drift. An earlier failed archive is replaced; an earlier nonempty failed
+directory is left alone and the next one is named `model.check-failed_1.nnef`.
+Pass `on_check_failure=OnCheckFailure.DISCARD` (`"discard"`) to remove it
+instead. A failure while writing the artifact always removes it.
+See [`OnCheckFailure`](../../reference/torch_to_nnef/nnef_io/publication/#torch_to_nnef.nnef_io.publication.OnCheckFailure)
+for the naming rules of the kept artifact.
 
 !!! info
 

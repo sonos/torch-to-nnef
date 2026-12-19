@@ -7,6 +7,7 @@ Usage:
     cd /path/to/t2n_main
     .venv/bin/python scripts/export_moe_test_asset.py /path/to/output_dir
 """
+
 import logging
 import os
 import shutil
@@ -57,9 +58,8 @@ class Qwen3TinyMoE(nn.Module):
 
 
 def _inference_target() -> TractNNEF:
-    # Prefer a tract build that has tract_moe_ffn (the op is unreleased); fall
-    # back to the latest official version (export still writes the asset even
-    # if the post-export IO check then fails).
+    # An asset is published only once tract verified it, which needs a build
+    # with tract_moe_ffn; the latest release works once it ships the op.
     tract_path = os.environ.get("T2N_TEST_TRACT_PATH")
     if tract_path:
         cli = TractCli(Path(tract_path))
@@ -102,11 +102,11 @@ def main():
                 compression_level=None,
                 log_level=logging.INFO,
             )
-        except T2NError as e:
-            exported = export_path
-            if not exported.exists():
-                raise RuntimeError(f"Export failed: {e}") from e
-            print(f"WARNING: post-export validation failed (expected): {e}")
+        except T2NError as exc:
+            raise SystemExit(
+                f"Export failed verification: {exc}\nSet T2N_TEST_TRACT_PATH"
+                " to a tract build that provides tract_moe_ffn."
+            ) from exc
 
         nnef_dir = Path(exported)
         for item in nnef_dir.iterdir():
