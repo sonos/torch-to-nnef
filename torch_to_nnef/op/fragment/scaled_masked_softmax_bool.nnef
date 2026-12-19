@@ -1,0 +1,5 @@
+fragment scaled_masked_softmax_bool(x: tensor<scalar>, mask: tensor<logical>, excluded: tensor<scalar>, scale: scalar, axis: integer)
+-> (output: tensor<scalar>)
+{
+    output = softmax(select(mask, mul(x, scale), excluded), axes=[axis]);
+}
