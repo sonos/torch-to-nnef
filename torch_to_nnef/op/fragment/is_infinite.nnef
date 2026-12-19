@@ -1,0 +1,4 @@
+fragment is_infinite(x: tensor<scalar>, limit: tensor<scalar>) -> (output: tensor<logical>)
+{
+    output = gt(abs(x), limit);
+}
