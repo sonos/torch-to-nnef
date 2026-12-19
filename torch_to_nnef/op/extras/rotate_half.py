@@ -25,10 +25,13 @@ def _reference(x: torch.Tensor) -> torch.Tensor:
 
 
 # Import this module explicitly to preserve the call through both frontends.
-rotate_half = torch.library.custom_op(
-    T2N_EXTRA_STARTID + _NAME, mutates_args=()
-)(_reference)
-rotate_half.register_fake(_reference)
+if hasattr(torch.library, "custom_op"):
+    rotate_half = torch.library.custom_op(
+        T2N_EXTRA_STARTID + _NAME, mutates_args=()
+    )(_reference)
+    rotate_half.register_fake(_reference)
+else:
+    rotate_half = _reference
 
 
 @register(_NAME)
