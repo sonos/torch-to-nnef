@@ -28,10 +28,13 @@ def _reference(
 
 
 # Import this module explicitly to preserve the call through both frontends.
-apply_rope = torch.library.custom_op(
-    T2N_EXTRA_STARTID + _NAME, mutates_args=()
-)(_reference)
-apply_rope.register_fake(_reference)
+if hasattr(torch.library, "custom_op"):
+    apply_rope = torch.library.custom_op(
+        T2N_EXTRA_STARTID + _NAME, mutates_args=()
+    )(_reference)
+    apply_rope.register_fake(_reference)
+else:
+    apply_rope = _reference
 
 
 @register(_NAME)
