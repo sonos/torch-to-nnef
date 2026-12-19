@@ -1,0 +1,8 @@
+fragment rotate_half(x: tensor<scalar>, axis: integer, width: integer)
+-> (output: tensor<scalar>)
+{
+    left = slice(x, axes=[axis], begin=[0], end=[width / 2]);
+    right = slice(x, axes=[axis], begin=[width / 2], end=[width]);
+    rotated = concat([neg(right), left], axis=axis);
+    output = rotated;
+}
