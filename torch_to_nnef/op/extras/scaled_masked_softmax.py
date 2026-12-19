@@ -32,10 +32,13 @@ def _reference(
 
 
 # Import this module explicitly to preserve the call through both frontends.
-scaled_masked_softmax = torch.library.custom_op(
-    T2N_EXTRA_STARTID + _NAME, mutates_args=()
-)(_reference)
-scaled_masked_softmax.register_fake(_reference)
+if hasattr(torch.library, "custom_op"):
+    scaled_masked_softmax = torch.library.custom_op(
+        T2N_EXTRA_STARTID + _NAME, mutates_args=()
+    )(_reference)
+    scaled_masked_softmax.register_fake(_reference)
+else:
+    scaled_masked_softmax = _reference
 
 
 @register(_NAME)
