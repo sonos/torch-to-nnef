@@ -332,7 +332,7 @@ def log_softmax(inference_target, **kwargs):
     assert isinstance(axis_node.data, int)
     if (
         isinstance(inference_target, TractNNEF)
-        and inference_target.version >= "0.21.14"
+        and inference_target.version >= "0.21.15"
     ):
         unary_input_output_op_with_constant("tract_core_log_softmax", **kwargs)
         return ["tract_core"]
