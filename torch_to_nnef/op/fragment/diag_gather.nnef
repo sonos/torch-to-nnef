@@ -1,0 +1,9 @@
+fragment diag_gather(x: tensor<scalar>, axis: integer, length: integer, padding: (integer, integer)[])
+-> (output: tensor<scalar>)
+{
+    padded = pad(x, padding=padding, border='constant');
+    flipped = reshape(padded, shape=[2*length, length], axis_start=axis, axis_count=2);
+    tail = slice(flipped, axes=[axis], begin=[1], end=[2*length]);
+    skew = reshape(tail, shape=[length, 2*length-1], axis_start=axis, axis_count=2);
+    output = slice(skew, axes=[axis+1], begin=[0], end=[length]);
+}
