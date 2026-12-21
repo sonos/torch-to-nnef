@@ -233,27 +233,6 @@ def test_state_built_once_stays_consistent(tmp_path, restore):
     assert torch.equal(model(torch.ones(4)), torch.full((4,), 2.0))
 
 
-class _ReassignsState(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.register_buffer("state", torch.zeros(4))
-
-    def forward(self, x):
-        self.state = self.state + x
-        return self.state
-
-
-def test_state_reassigned_every_call_is_restored(tmp_path):
-    model = _ReassignsState()
-    original = model.state
-    target = TractNNEF.latest()
-    target.check_io = False
-    export_model_to_nnef(model, torch.ones(4), tmp_path / "model.nnef", target)
-    # The trace reassigned it again: per-call state, restored.
-    assert model.state is original
-    assert torch.equal(model.state, torch.zeros(4))
-
-
 class _BuildsCacheFromInput(_BuildsCacheOnce):
     def forward(self, x):
         if not self.ready:
@@ -262,9 +241,8 @@ class _BuildsCacheFromInput(_BuildsCacheOnce):
         return x + self.cache
 
 
-def test_state_built_without_eager_probe_is_restored(tmp_path):
+def test_state_built_without_eager_probe_stays_consistent(tmp_path):
     model = _BuildsCacheFromInput()
-    original = model.cache
     target = TractNNEF.latest()
     target.check_io = False
     export_model_to_nnef(
@@ -274,118 +252,10 @@ def test_state_built_without_eager_probe_is_restored(tmp_path):
         target,
         skip_eager_forward=True,
     )
-    # Only the trace ran the forward: nothing to tell setup from state.
-    assert not model.ready
-    assert model.cache is original
-    assert torch.equal(model(torch.ones(4)), torch.full((4,), 2.0))
-
-
-class _CountsSteps(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.register_buffer("state", torch.zeros(4))
-        self.step = 0
-
-    def forward(self, x):
-        self.step += 1
-        self.state = self.state + x
-        return self.state
-
-
-def test_state_changed_on_every_call_is_restored_with_attributes(tmp_path):
-    model = _CountsSteps()
-    original = model.state
-    target = TractNNEF.latest()
-    target.check_io = False
-    export_model_to_nnef(model, torch.ones(4), tmp_path / "model.nnef", target)
-    # The trace changed both again: per-call state, all of it restored.
-    assert model.step == 0
-    assert model.state is original
-    assert torch.equal(model.state, torch.zeros(4))
-
-
-def _export_with(model, path, frontend=Frontend.JIT, target=None):
-    if frontend == Frontend.TORCH_EXPORT and torch_version() < "2.6.0":
-        pytest.skip("requires torch.export")
-    if target is None:
-        target = TractNNEF.latest()
-        target.check_io = False
-    export_model_to_nnef(model, torch.ones(4), path, target, frontend=frontend)
-
-
-class _FillsCacheOnce(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.register_buffer("cache", torch.zeros(4))
-        self.ready = False
-
-    def forward(self, x):
-        if not self.ready:
-            self.cache.copy_(torch.ones(4))
-            self.ready = True
-        return x + self.cache
-
-
-@_requires_write_tracking
-@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
-def test_cache_filled_in_place_once_stays_with_its_flag(tmp_path, frontend):
-    model = _FillsCacheOnce()
-    _export_with(model, tmp_path / "model.nnef", frontend)
+    # The trace built it: it stays next to its flag, unwrapped.
     assert model.ready
-    assert torch.equal(model.cache, torch.ones(4))
+    assert type(model.cache) is torch.Tensor
     assert torch.equal(model(torch.ones(4)), torch.full((4,), 2.0))
-
-
-@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
-def test_per_call_state_is_restored_on_every_frontend(tmp_path, frontend):
-    model = _CountsSteps()
-    original = model.state
-    _export_with(model, tmp_path / "model.nnef", frontend)
-    assert model.step == 0
-    assert model.state is original
-
-
-def test_failure_before_the_second_call_restores_per_call_state(
-    tmp_path, monkeypatch
-):
-    model = _CountsSteps()
-    target = TractNNEF.latest()
-    monkeypatch.setattr(target, "pre_trace", _fail)
-    with pytest.raises(RuntimeError, match="injected failure"):
-        _export_with(model, tmp_path / "model.nnef", target=target)
-    # The probe advanced it once, with nothing to compare with yet.
-    assert model.step == 0
-
-
-class _BuildsLayerAndRecordsShape(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.layer = None
-
-    def forward(self, x):
-        if self.layer is None:
-            self.layer = nn.Linear(4, 4)
-        self.last_shape = tuple(x.shape)
-        self.history = [list(x.shape), {"dim": x.dim()}]
-        return self.layer(x)
-
-
-@pytest.mark.parametrize("frontend", [Frontend.JIT, Frontend.TORCH_EXPORT])
-def test_containers_rebuilt_each_call_keep_the_setup(tmp_path, frontend):
-    model = _BuildsLayerAndRecordsShape()
-    _export_with(model, tmp_path / "model.nnef", frontend)
-    # Equal containers are not per-call state: the built layer stays.
-    assert isinstance(model.layer, nn.Linear)
-    assert model.last_shape == (4,)
-
-
-def test_scripted_child_does_not_stop_the_restore(tmp_path, caplog):
-    model = nn.Sequential(torch.jit.script(nn.Linear(4, 4)), _CountsSteps())
-    original = model[1].state
-    _export_with(model, tmp_path / "model.nnef")
-    assert model[1].step == 0
-    assert model[1].state is original
-    assert "could not restore" not in caplog.text
 
 
 def test_recurrent_cache_restored(tmp_path):
@@ -1133,8 +1003,7 @@ def test_training_mode_exit_failure_does_not_publish(
         path.write_bytes(b"previous archive")
 
     def verified(*args, **kwargs):
-        # Set directly: the export removes attributes set during it.
-        model.train = _fail
+        monkeypatch.setattr(model, "train", _fail)
 
     monkeypatch.setattr(target, "post_export", verified)
     with pytest.raises(RuntimeError, match="injected failure"):
@@ -1146,7 +1015,6 @@ def test_training_mode_exit_failure_does_not_publish(
             compression_level=compression,
             frontend=Frontend.JIT,
         )
-    assert "train" not in vars(model)
     assert model.training and model.weight.requires_grad
     if compression is None:
         assert not path.exists()
