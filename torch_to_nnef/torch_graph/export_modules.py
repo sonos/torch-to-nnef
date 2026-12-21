@@ -9,6 +9,9 @@ from torch_to_nnef.op.custom_extractors import ModuleInfoExtractor
 
 def extractable_modules(wrapper):
     """Match the JIT registry by exact class, preferring outer boundaries."""
+    hooks = torch.nn.modules.module
+    if hooks._global_forward_hooks or hooks._global_forward_pre_hooks:
+        return {}
     registry = ModuleInfoExtractor.get_registry()
     result = {}
     for path, module in wrapper.named_modules():
@@ -19,7 +22,9 @@ def extractable_modules(wrapper):
             continue
         # A hook can change what crosses the registered boundary.
         if any(
-            child._forward_hooks or child._forward_pre_hooks
+            "forward" in vars(child)
+            or child._forward_hooks
+            or child._forward_pre_hooks
             for child in module.modules()
         ):
             continue
@@ -77,18 +82,38 @@ def detach_unused_outputs(program, modules):
     PyTorch 2.6 verifies the preserved signatures after dead code elimination.
     A stale TensorArgument there makes even a valid program fail verification.
     """
+    if not modules:
+        return {}
+
+    # A user can itself be dead. Walk backward from outputs and effects
+    # without changing the FX graph that PyTorch still needs to decompose.
+    live = set()
+    for node in reversed(program.graph.nodes):
+        if node in live or node.op == "output" or node.is_impure():
+            live.add(node)
+            live.update(node.all_input_nodes)
+
     unused = {}
-    if modules:
-        nodes = {node.name: node for node in program.graph.nodes}
-        for entry in program.module_call_graph:
-            signature = entry.signature
-            if not entry.fqn or not signature:
-                continue
-            outputs = _tensor_args(signature.outputs, nodes)
-            for i, node in reversed(list(enumerate(outputs))):
-                if not node.users:
-                    unused.setdefault(entry.fqn, {})[i] = node
-                    signature.outputs.pop(i)
+    nodes = {node.name: node for node in program.graph.nodes}
+    for entry in program.module_call_graph:
+        signature = entry.signature
+        if not entry.fqn or not signature:
+            continue
+        inputs = _tensor_args(signature.inputs, nodes)
+        outputs = _tensor_args(signature.outputs, nodes)
+        # Discard the whole signature if decomposition would leave dangling
+        # inputs or no usable result. The traced ATen graph remains intact.
+        if (
+            not inputs
+            or not live.issuperset(inputs)
+            or live.isdisjoint(outputs)
+        ):
+            entry.signature = None
+            continue
+        for i, node in reversed(list(enumerate(outputs))):
+            if node not in live:
+                unused.setdefault(entry.fqn, {})[i] = node
+                signature.outputs.pop(i)
     return unused
 
 

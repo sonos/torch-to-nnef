@@ -240,3 +240,53 @@ def test_tuple_input_keeps_aten_graph():
 
     args = (torch.randn(2, 5, 4), torch.randn(2, 5, 4))
     _check_calls(Model(), args, "tract_onnx_lrn", 0)
+
+
+def test_instance_forward_override():
+    norm = torch.nn.LocalResponseNorm(3)
+    original = norm.forward
+    norm.forward = lambda x: original(x) * 2
+    _check_calls(norm, (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_global_hook(before):
+    norm = torch.nn.LocalResponseNorm(3)
+    hooks = torch.nn.modules.module
+
+    def change_input(module, args):
+        if isinstance(module, torch.nn.LocalResponseNorm):
+            return (args[0] * 2,)
+        return None
+
+    def change_output(module, args, output):
+        if isinstance(module, torch.nn.LocalResponseNorm):
+            return output * 2
+        return None
+
+    handle = (
+        hooks.register_module_forward_pre_hook(change_input)
+        if before
+        else hooks.register_module_forward_hook(change_output)
+    )
+    with handle:
+        _check_calls(norm, (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
+
+
+@pytest.mark.parametrize("mode", ["consumer", "chain", "input"])
+def test_dead_branch(mode):
+    class Branch(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = torch.nn.LocalResponseNorm(3)
+
+        def forward(self, x):
+            if mode == "consumer":
+                self.norm(x).sin()
+            elif mode == "chain":
+                self.norm(self.norm(x))
+            else:
+                self.norm(x.sin())
+            return x + 1
+
+    _check_calls(Branch(), (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
