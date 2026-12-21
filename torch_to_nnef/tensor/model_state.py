@@ -23,8 +23,8 @@ class BufferRestore(str, Enum):
     according to this setting. Gradient flags and training modes are
     restored in every case, as that costs no copy, and so are each module's
     registrations and plain attributes, except setup the forward does once
-    (building a layer or a cache with a flag saying so), which stays so the
-    model keeps matching the export.
+    (building or filling a layer or a cache with a flag saying so), which
+    stays with its buffer values so the model keeps matching the export.
     """
 
     ON_WRITE = "on_write"
@@ -363,9 +363,27 @@ def _same_value(value, other) -> bool:
     value = _unwrapped(value)
     if value is other:
         return True
-    if type(value) is not type(other) or not isinstance(value, _VALUE_TYPES):
+    if (
+        isinstance(value, torch.Tensor)
+        and type(other) in (bool, int, float)
+        and _has_data(value)
+        and value.dim() == 0
+    ):
+        # JIT tracing reads sizes, such as x.shape[0], as 0-dim tensors.
+        return bool(value.item() == other)
+    if type(value) is not type(other):
         return False
-    return bool(value == other)
+    # Containers a forward rebuilds each call, such as a shape it records.
+    if isinstance(value, (tuple, list)):
+        return len(value) == len(other) and all(
+            _same_value(item, other_item)
+            for item, other_item in zip(value, other)  # noqa: B905
+        )
+    if isinstance(value, dict):
+        return value.keys() == other.keys() and all(
+            _same_value(item, other[key]) for key, item in value.items()
+        )
+    return isinstance(value, _VALUE_TYPES) and bool(value == other)
 
 
 def _same_state(state, other) -> bool:
@@ -406,29 +424,67 @@ def _apply_state(module, state, originals):
 _MISSING = object()
 
 
-def _restore_module_states(records, originals):
+def _did_setup(module, before, after_probe) -> bool:
+    """Tell whether the eager probe did setup that the module keeps.
+
+    The eager probe is the first real call, and the second call is the JIT
+    trace, or a second eager forward for torch.export, which runs no Python
+    side effect on the module. A module the probe changed and the second
+    call left as the probe made it did setup there, such as building a
+    layer or a cache with a flag saying so. A module whose state changed
+    again keeps per-call state, such as a step counter or a reassigned
+    buffer. With no second call, after_probe is None and nothing is setup.
+    """
+    return (
+        after_probe is not None
+        and not _same_state(after_probe, before)
+        and _same_state(_module_state(module), after_probe)
+    )
+
+
+def _restore(records, snapshots, recurrent_caches, originals):
     """Put each module back as before the export, or as the probe left it.
 
-    The eager probe is the first real call, and the trace calls the same
-    forward again. A module the trace left as the probe made it did setup
-    there, such as building a layer or a cache with a flag saying so: it
-    keeps that setup, so it still matches the exported graph and does not
-    rebuild it with new random weights. A module whose state changed again
-    keeps per-call state, such as a step counter or a reassigned buffer:
-    it goes back to its state before the export, attributes and
-    registrations together. With no eager probe there is no second call
-    to compare with, and every module goes back. Either way the exporter's
-    own wrappers come off. Values are rebound, not copied: an attribute's
-    object that a forward mutates in place, such as a list, keeps the
-    change.
+    A module that did setup keeps it, buffer values included, as a forward
+    can fill a cache in place: the model still matches the exported graph
+    and does not rebuild it with new random weights. Any other module goes
+    back to its state before the export: buffer values, attributes and
+    registrations together. Either way the exporter's own wrappers come
+    off. Values are rebound, not copied: an attribute's object that a
+    forward mutates in place, such as a list, keeps the change. A child
+    the probe created has no state from before its first call: it stays
+    as the probe left it.
     """
+    targets = []
     for module, before, after_probe in records:
-        if after_probe is not None and _same_state(
-            _module_state(module), after_probe
-        ):
-            _apply_state(module, after_probe, originals)
-        else:
-            _apply_state(module, before, originals)
+        try:
+            setup = _did_setup(module, before, after_probe)
+        except Exception:  # pylint: disable=broad-exception-caught
+            setup = False
+        targets.append((module, after_probe if setup else before, setup))
+    kept = {
+        id(value)
+        for _, state, setup in targets
+        if setup
+        for value in state[2].values()
+    }
+    _restore_buffer_values(
+        [record for record in snapshots if id(record[0]) not in kept]
+    )
+    try:
+        _restore_recurrent_caches(recurrent_caches)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        LOGGER.warning("could not restore RNN weight caches: %s", exc)
+    for module, state, _ in targets:
+        # One module failing to restore must not stop the others.
+        try:
+            _apply_state(module, state, originals)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            LOGGER.warning(
+                "could not restore the state of a %s after export: %s",
+                type(module).__name__,
+                exc,
+            )
 
 
 class ModelState:
@@ -436,7 +492,9 @@ class ModelState:
 
     Created by `preserve_model_state`. The exporter calls
     `track_new_state` after a forward that may register new children,
-    `watch_writes` around the eager probe, and `probe_done` right after it.
+    `watch_writes` around eager forwards, `probe_done` right after the
+    eager probe, and `forward_repeated` once a second call ran the forward
+    on the same modules.
     """
 
     def __init__(self, model, buffer_restore, restore):
@@ -458,6 +516,7 @@ class ModelState:
         self._seen = set()
         self._records = []
         self._module_records = []
+        self._after_probe = []
         self._tracker = (
             _make_write_tracker()
             if buffer_restore == BufferRestore.ON_WRITE
@@ -490,14 +549,29 @@ class ModelState:
             )
         )
 
-    def probe_done(self):
+    def probe_done(self) -> bool:
         """Record each module as the eager probe left it.
 
-        At exit, a module still in that state keeps it: see
-        `_restore_module_states`.
+        Returns whether the probe changed any module: only then can the
+        second call tell setup from per-call state.
         """
-        for record in self._module_records:
-            record[2] = _module_state(record[0])
+        self._after_probe = [
+            (record, _module_state(record[0]))
+            for record in self._module_records
+        ]
+        return any(
+            not _same_state(state, record[1])
+            for record, state in self._after_probe
+        )
+
+    def forward_repeated(self):
+        """Compare with the probe at exit: see `_did_setup`.
+
+        Without this call, such as when the export fails before the second
+        call, every module goes back to its state before the export.
+        """
+        for record, state in self._after_probe:
+            record[2] = state
 
     @contextlib.contextmanager
     def watch_writes(self):
@@ -528,7 +602,12 @@ def _preserve_modules(modules, trainable, snapshots):
     # Frozen ScriptModules can have no training attribute.
     modes = [(module, getattr(module, "training", None)) for module in modules]
     # Per module: its state before any forward, then after the eager probe.
-    records = [[module, _module_state(module), None] for module, _ in modes]
+    # Scripted modules keep compiled state that no forward rebinds.
+    records = [
+        [module, _module_state(module), None]
+        for module, _ in modes
+        if not isinstance(module, torch.jit.ScriptModule)
+    ]
     # RNNBase caches parameter references outside the registration maps.
     # A forward with named weights can rebuild both lists during tracing.
     recurrent_caches = [
@@ -566,9 +645,9 @@ def _preserve_modules(modules, trainable, snapshots):
         restore.callback(guarded, restore_modes)
         restore.callback(guarded, restore_grads)
         originals = {}
-        restore.callback(guarded, _restore_module_states, records, originals)
-        restore.callback(guarded, _restore_recurrent_caches, recurrent_caches)
-        restore.callback(guarded, _restore_buffer_values, snapshots)
+        restore.callback(
+            guarded, _restore, records, snapshots, recurrent_caches, originals
+        )
         _enable_buffer_updates(modules, originals)
         for param in trainable:
             param.requires_grad = False

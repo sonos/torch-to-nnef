@@ -280,7 +280,10 @@ def export_model_to_nnef(
             training modes, registrations and module attributes are
             restored in every case, except setup the forward does on its
             first call and leaves alone on the next, such as a layer or a
-            cache built once, which stays.
+            cache built once, which stays with its buffer values. With
+            the torch_export frontend, telling them apart costs one more
+            eager forward, only for a model whose first forward changed
+            its modules.
 
         on_check_failure: OnCheckFailure or str (default: OnCheckFailure.KEEP)
             What happens to the artifact when the inference target's output
@@ -435,6 +438,7 @@ def export_model_to_nnef(
             isolate=isolate,
             skip_eager_forward=skip_eager_forward,
             model_state=model_state,
+            traced_by_jit=frontend == Frontend.JIT,
         )
         apply_name_to_tensor_in_module(model)
         outs = ensure_tuple_io(outs)
@@ -466,6 +470,9 @@ def export_model_to_nnef(
                 frontend=frontend,
                 export_dynamic_shapes=export_dynamic_shapes,
             )
+            if frontend == Frontend.JIT:
+                # The trace ran the forward again on the same modules.
+                model_state.forward_repeated()
 
             writer = NNEFWriter(
                 compression=compression_level,
@@ -510,6 +517,7 @@ def _probe_outputs(
     isolate: bool,
     skip_eager_forward: bool,
     model_state,
+    traced_by_jit: bool,
 ):
     """Run forward once to capture outputs under safe modes.
 
@@ -517,15 +525,20 @@ def _probe_outputs(
     probe ran on fake weights through one, and the probe outputs.
     """
     if not fake_weights:
-        # The eager probe is the only forward on plain buffers: copy them
-        # on their first write there. Later passes run on NamedTensors,
-        # whose per-op clones keep their writes off the real buffers.
+        # Eager forwards are the only ones on plain buffers: copy them on
+        # their first write there. Later passes run on NamedTensors, whose
+        # per-op clones keep their writes off the real buffers.
         with model_state.watch_writes():
             outs = infer_outputs_via_forward(model, args, skip_eager_forward)
-        # With an eager probe, the trace is a second call to compare with.
-        if not skip_eager_forward:
-            model_state.probe_done()
+        # A second call tells setup from per-call state. The JIT trace is
+        # one; torch.export runs no Python side effect on the module, so
+        # repeat the forward, only for a model the probe changed.
+        changed = not skip_eager_forward and model_state.probe_done()
         model_state.track_new_state()
+        if changed and not traced_by_jit:
+            with model_state.watch_writes():
+                infer_outputs_via_forward(model, args, False)
+            model_state.forward_repeated()
         return model, outs
 
     # Fake weights write nothing real, and the capture and the output
