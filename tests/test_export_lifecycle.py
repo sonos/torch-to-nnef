@@ -226,7 +226,7 @@ def test_state_built_once_stays_consistent(tmp_path, restore):
         target,
         restore_buffers=restore,
     )
-    # The cache the forward built stays next to its flag.
+    # The trace left the cache and its flag as the probe built them: setup.
     assert model.ready
     assert type(model.cache) is torch.Tensor
     assert tuple(model.cache.shape) == (4,)
@@ -249,7 +249,57 @@ def test_state_reassigned_every_call_is_restored(tmp_path):
     target = TractNNEF.latest()
     target.check_io = False
     export_model_to_nnef(model, torch.ones(4), tmp_path / "model.nnef", target)
-    # No flag changed with it: this is state, not something built once.
+    # The trace reassigned it again: per-call state, restored.
+    assert model.state is original
+    assert torch.equal(model.state, torch.zeros(4))
+
+
+class _BuildsCacheFromInput(_BuildsCacheOnce):
+    def forward(self, x):
+        if not self.ready:
+            self.cache = torch.ones_like(x)
+            self.ready = True
+        return x + self.cache
+
+
+def test_state_built_without_eager_probe_is_restored(tmp_path):
+    model = _BuildsCacheFromInput()
+    original = model.cache
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(
+        model,
+        torch.ones(4),
+        tmp_path / "model.nnef",
+        target,
+        skip_eager_forward=True,
+    )
+    # Only the trace ran the forward: nothing to tell setup from state.
+    assert not model.ready
+    assert model.cache is original
+    assert torch.equal(model(torch.ones(4)), torch.full((4,), 2.0))
+
+
+class _CountsSteps(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.zeros(4))
+        self.step = 0
+
+    def forward(self, x):
+        self.step += 1
+        self.state = self.state + x
+        return self.state
+
+
+def test_state_changed_on_every_call_is_restored_with_attributes(tmp_path):
+    model = _CountsSteps()
+    original = model.state
+    target = TractNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(model, torch.ones(4), tmp_path / "model.nnef", target)
+    # The trace changed both again: per-call state, all of it restored.
+    assert model.step == 0
     assert model.state is original
     assert torch.equal(model.state, torch.zeros(4))
 
@@ -999,7 +1049,8 @@ def test_training_mode_exit_failure_does_not_publish(
         path.write_bytes(b"previous archive")
 
     def verified(*args, **kwargs):
-        monkeypatch.setattr(model, "train", _fail)
+        # Set directly: the export removes attributes set during it.
+        model.train = _fail
 
     monkeypatch.setattr(target, "post_export", verified)
     with pytest.raises(RuntimeError, match="injected failure"):
@@ -1011,6 +1062,7 @@ def test_training_mode_exit_failure_does_not_publish(
             compression_level=compression,
             frontend=Frontend.JIT,
         )
+    assert "train" not in vars(model)
     assert model.training and model.weight.requires_grad
     if compression is None:
         assert not path.exists()

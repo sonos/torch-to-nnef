@@ -20,9 +20,11 @@ class BufferRestore(str, Enum):
     JIT trace, and the reference outputs of an output check. A forward can
     update registered buffers in place (step counters, streaming state,
     caches). These values are restored after export, successful or not,
-    according to this setting. Parameter and buffer registrations, gradient
-    flags and training modes are restored in every case, as that costs no
-    copy.
+    according to this setting. Gradient flags and training modes are
+    restored in every case, as that costs no copy, and so are each module's
+    registrations and plain attributes, except setup the forward does once
+    (building a layer or a cache with a flag saying so), which stays so the
+    model keeps matching the export.
     """
 
     ON_WRITE = "on_write"
@@ -280,26 +282,17 @@ def _restore_buffer_values(snapshots) -> None:
             )
 
 
-def _restore_slots(slots, recurrent_caches):
-    for mapping, original in slots:
-        # The forward may register a cache once and remember it did, so
-        # keep new entries; only take off the exporter's name wrapper.
-        for name, tensor in list(mapping.items()):
-            if original.get(name) is None and isinstance(tensor, NamedTensor):
-                mapping[name] = tensor._fp_tensor
-        for name, tensor in original.items():
-            # A None placeholder can be initialized alongside a built flag.
-            if tensor is not None or name not in mapping:
-                mapping[name] = tensor
+def _restore_recurrent_caches(recurrent_caches):
     for module, name, cache in recurrent_caches:
         setattr(module, name, cache)
 
 
-def _enable_buffer_updates(modules):
+def _enable_buffer_updates(modules, originals):
     # A normal eager forward cannot update an inference tensor in place.
     # Give it a writable alias with the same storage, offset and strides.
     # Every restore mode needs it, OFF included: the probe runs outside
-    # inference mode even when the model was built inside it.
+    # inference mode even when the model was built inside it. Fills
+    # `originals` with each view's buffer, by the view's id.
     with torch.inference_mode(False), torch.no_grad():
         views = {
             id(value): torch.empty(
@@ -312,63 +305,130 @@ def _enable_buffer_updates(modules):
             and getattr(value, "is_inference", lambda: False)()
             and not value.is_quantized
         }
-    if views:
-        for module in modules:
-            for name, value in list(module._buffers.items()):
-                if id(value) in views:
-                    module._buffers[name] = views[id(value)]
-    return {id(view) for view in views.values()}
+    for module in modules:
+        for name, value in list(module._buffers.items()):
+            if id(value) in views:
+                view = views[id(value)]
+                originals[id(view)] = value
+                module._buffers[name] = view
 
 
-# Attributes the exporter itself changes around the probe.
-_EXPORTER_ATTRIBUTES = frozenset(("training", "_flat_weights"))
+# Attributes restored on their own: modes and RNN weight caches.
+_EXPORTER_ATTRIBUTES = frozenset(
+    ("training", "_flat_weights", "_flat_weight_refs")
+)
+
+# Values compared by equality: a forward may rebuild them on every call.
+_VALUE_TYPES = (
+    bool,
+    int,
+    float,
+    complex,
+    str,
+    bytes,
+    type(None),
+    torch.Size,
+    torch.dtype,
+    torch.device,
+)
 
 
-def _plain_attributes(module):
-    return {
+def _module_state(module):
+    """A module's plain attributes and registrations, by name."""
+    attributes = {
         name: value
         for name, value in vars(module).items()
         if name not in _EXPORTER_ATTRIBUTES
     }
-
-
-def _attributes_changed(module, before) -> bool:
-    after = _plain_attributes(module)
-    return after.keys() != before.keys() or any(
-        after[name] is not value for name, value in before.items()
+    return (
+        attributes,
+        dict(module._parameters),
+        dict(module._buffers),
+        dict(module._modules),
     )
 
 
-def _keep_probe_registrations(modules, aliases):
-    """Keep what the eager probe built in place of a registered tensor.
+def _unwrapped(value):
+    # The exporter wraps tensors in place after the probe: see through it.
+    while True:
+        if isinstance(value, NamedTensor):
+            value = value._fp_tensor
+        elif isinstance(value, OpaqueTensorRef):
+            value = value.opaque_tensor
+        else:
+            return value
 
-    A forward can build its state once: replace a placeholder buffer and
-    set a flag saying it did. Restoring the old tensor would leave the
-    flag pointing to an empty cache, so the tensor stays when the forward
-    also changed a plain attribute of that module. A forward that only
-    reassigns its state (`self.state = self.state + x`) changes no such
-    attribute, and its original buffer is restored. Only the forward's
-    own tensors are kept, never the exporter's wrappers, aliases or fake
-    weights.
+
+def _same_value(value, other) -> bool:
+    value = _unwrapped(value)
+    if value is other:
+        return True
+    if type(value) is not type(other) or not isinstance(value, _VALUE_TYPES):
+        return False
+    return bool(value == other)
+
+
+def _same_state(state, other) -> bool:
+    return all(
+        mapping.keys() == other_mapping.keys()
+        and all(
+            _same_value(value, other_mapping[name])
+            for name, value in mapping.items()
+        )
+        # Both are the four mappings of `_module_state`.
+        for mapping, other_mapping in zip(state, other)  # noqa: B905
+    )
+
+
+def _apply_state(module, state, originals):
+    attributes, parameters, buffers, modules = state
+    # Writable views of inference buffers go back to the buffers.
+    buffers = {
+        name: originals.get(id(value), value) for name, value in buffers.items()
+    }
+    current = vars(module)
+    for name in [name for name in current if name not in attributes]:
+        if name not in _EXPORTER_ATTRIBUTES:
+            del current[name]
+    for name, value in attributes.items():
+        if current.get(name, _MISSING) is not value:
+            current[name] = value
+    for mapping, saved in (
+        (module._parameters, parameters),
+        (module._buffers, buffers),
+        (module._modules, modules),
+    ):
+        for name in [name for name in mapping if name not in saved]:
+            del mapping[name]
+        mapping.update(saved)
+
+
+_MISSING = object()
+
+
+def _restore_module_states(records, originals):
+    """Put each module back as before the export, or as the probe left it.
+
+    The eager probe is the first real call, and the trace calls the same
+    forward again. A module the trace left as the probe made it did setup
+    there, such as building a layer or a cache with a flag saying so: it
+    keeps that setup, so it still matches the exported graph and does not
+    rebuild it with new random weights. A module whose state changed again
+    keeps per-call state, such as a step counter or a reassigned buffer:
+    it goes back to its state before the export, attributes and
+    registrations together. With no eager probe there is no second call
+    to compare with, and every module goes back. Either way the exporter's
+    own wrappers come off. Values are rebound, not copied: an attribute's
+    object that a forward mutates in place, such as a list, keeps the
+    change.
     """
-    for module, before, slots in modules:
-        if not _attributes_changed(module, before):
-            continue
-        _keep_registrations(slots, aliases)
-
-
-def _keep_registrations(slots, aliases):
-    for mapping, original in slots:
-        for name, tensor in mapping.items():
-            if (
-                name in original
-                and tensor is not original[name]
-                # Exact types: NamedTensor and fake tensors are the exporter's.
-                and type(tensor) in (torch.Tensor, torch.nn.Parameter)
-                and id(tensor) not in aliases
-                and _has_data(tensor)
-            ):
-                original[name] = tensor
+    for module, before, after_probe in records:
+        if after_probe is not None and _same_state(
+            _module_state(module), after_probe
+        ):
+            _apply_state(module, after_probe, originals)
+        else:
+            _apply_state(module, before, originals)
 
 
 class ModelState:
@@ -376,8 +436,7 @@ class ModelState:
 
     Created by `preserve_model_state`. The exporter calls
     `track_new_state` after a forward that may register new children,
-    `watch_writes` around the eager probe, and `keep_probe_registrations`
-    once the eager probe is done.
+    `watch_writes` around the eager probe, and `probe_done` right after it.
     """
 
     def __init__(self, model, buffer_restore, restore):
@@ -398,8 +457,7 @@ class ModelState:
         self._restore = restore
         self._seen = set()
         self._records = []
-        self._module_slots = []
-        self._aliases = set()
+        self._module_records = []
         self._tracker = (
             _make_write_tracker()
             if buffer_restore == BufferRestore.ON_WRITE
@@ -426,15 +484,20 @@ class ModelState:
         self._records.extend(snapshots)
         if self._tracker is not None:
             self._tracker.track(snapshots)
-        module_slots, aliases = self._restore.enter_context(
-            _preserve_modules(modules, trainable, snapshots)
+        self._module_records.extend(
+            self._restore.enter_context(
+                _preserve_modules(modules, trainable, snapshots)
+            )
         )
-        self._module_slots.extend(module_slots)
-        self._aliases.update(aliases)
 
-    def keep_probe_registrations(self):
-        """Keep tensors the eager probe built over existing ones."""
-        _keep_probe_registrations(self._module_slots, self._aliases)
+    def probe_done(self):
+        """Record each module as the eager probe left it.
+
+        At exit, a module still in that state keeps it: see
+        `_restore_module_states`.
+        """
+        for record in self._module_records:
+            record[2] = _module_state(record[0])
 
     @contextlib.contextmanager
     def watch_writes(self):
@@ -464,17 +527,8 @@ def preserve_model_state(
 def _preserve_modules(modules, trainable, snapshots):
     # Frozen ScriptModules can have no training attribute.
     modes = [(module, getattr(module, "training", None)) for module in modules]
-    mappings = [
-        mapping
-        for module, _ in modes
-        for mapping in (module._parameters, module._buffers)
-    ]
-    slots = [(mapping, dict(mapping.items())) for mapping in mappings]
-    # Per module, with its plain attributes before any forward.
-    module_slots = [
-        (module, _plain_attributes(module), slots[2 * index : 2 * index + 2])
-        for index, (module, _) in enumerate(modes)
-    ]
+    # Per module: its state before any forward, then after the eager probe.
+    records = [[module, _module_state(module), None] for module, _ in modes]
     # RNNBase caches parameter references outside the registration maps.
     # A forward with named weights can rebuild both lists during tracing.
     recurrent_caches = [
@@ -511,9 +565,11 @@ def _preserve_modules(modules, trainable, snapshots):
     with contextlib.ExitStack() as restore:
         restore.callback(guarded, restore_modes)
         restore.callback(guarded, restore_grads)
-        restore.callback(guarded, _restore_slots, slots, recurrent_caches)
+        originals = {}
+        restore.callback(guarded, _restore_module_states, records, originals)
+        restore.callback(guarded, _restore_recurrent_caches, recurrent_caches)
         restore.callback(guarded, _restore_buffer_values, snapshots)
-        aliases = _enable_buffer_updates(modules)
+        _enable_buffer_updates(modules, originals)
         for param in trainable:
             param.requires_grad = False
-        yield module_slots, aliases
+        yield records

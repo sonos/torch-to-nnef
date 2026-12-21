@@ -276,9 +276,11 @@ def export_model_to_nnef(
             AWQ quantized weights cost no memory. BufferRestore.COPY copies
             every buffer up front, for forwards that write through numpy or a
             C extension, which ON_WRITE cannot see. BufferRestore.OFF copies
-            nothing and leaves written values in the model. Parameter and
-            buffer registrations, gradient flags and training modes are
-            restored in every case.
+            nothing and leaves written values in the model. Gradient flags,
+            training modes, registrations and module attributes are
+            restored in every case, except setup the forward does on its
+            first call and leaves alone on the next, such as a layer or a
+            cache built once, which stays.
 
         on_check_failure: OnCheckFailure or str (default: OnCheckFailure.KEEP)
             What happens to the artifact when the inference target's output
@@ -520,8 +522,9 @@ def _probe_outputs(
         # whose per-op clones keep their writes off the real buffers.
         with model_state.watch_writes():
             outs = infer_outputs_via_forward(model, args, skip_eager_forward)
-        # State the forward built stays, and so may new trainable children.
-        model_state.keep_probe_registrations()
+        # With an eager probe, the trace is a second call to compare with.
+        if not skip_eager_forward:
+            model_state.probe_done()
         model_state.track_new_state()
         return model, outs
 
