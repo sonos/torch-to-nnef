@@ -15,6 +15,9 @@
 
 This guide is for contributors who want to add support for a missing PyTorch aten operator.
 
+If the model already exports and you want to fuse several operations,
+[check downstream graph rewrites first](guidelines.md#check-downstream-graph-rewrites-first).
+
 You do not need:
 
 - prior knowledge of NNEF

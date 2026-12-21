@@ -50,6 +50,40 @@ If you are proposing a feature:
 
 ---
 
+## Check downstream graph rewrites first
+
+Before adding a pattern matcher to the exporter, check whether the target
+engine already recognizes the exported operations. If it does, keep the
+ordinary NNEF graph and let the engine choose when to fuse it. Forcing a
+native operator can slow down a backend that runs the individual operations
+faster.
+
+Export the PyTorch expression with both JIT and `torch.export`. Inspect the
+graph with the engine's default optimizations and with any optional detection
+pass enabled. For example, in tract 0.23.12, `-O` alone does not run
+[`transformers_detect_all`](https://github.com/sonos/tract/blob/v0.23.12/transformers/src/rewriter.rs#L125-L145).
+
+```sh
+tract --opl -O model.nnef.tar dump
+tract --opl -O -t transformers_detect_all model.nnef.tar dump
+```
+
+With detection enabled, tract recognized all five patterns below from both
+frontends. Each produced the same operator as the linked explicit export.
+
+| PyTorch expression | Detected tract operator | Experiment |
+| --- | --- | --- |
+| Split the last axis in half, negate the second half and concatenate it before the first | `RotateHalf` | [#533](https://github.com/sonos/torch-to-nnef/pull/533) |
+| `x * cos + rotate_half(x) * sin` | `ApplyRope` | [#534](https://github.com/sonos/torch-to-nnef/pull/534) |
+| Transformer-XL relative shift using zero padding, reshapes and slices | `DiagGather` | [#535](https://github.com/sonos/torch-to-nnef/pull/535) |
+| `(scores * scale + mask).softmax(-1)` | `ScaledMaskedSoftmax` | [#536](https://github.com/sonos/torch-to-nnef/pull/536) |
+| `(scores * scale).masked_fill(~keep, -torch.inf).softmax(-1)` | `ScaledMaskedSoftmax` | [#536](https://github.com/sonos/torch-to-nnef/pull/536) |
+
+Check outputs against PyTorch and benchmark on the intended backend. In our
+static f32 CPU tests, only `RotateHalf` ran faster with detection enabled.
+If detection misses a pattern, check whether the exporter can simplify the
+graph or the engine can extend its matcher before adding a rewrite here.
+
 ## Get started
 
 Ready to contribute? Here's how to set up `torch_to_nnef` for local development.
