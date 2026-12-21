@@ -92,7 +92,7 @@ def detach_unused_outputs(program, modules):
     return unused
 
 
-def module_calls(program, modules, unused):
+def module_calls(program, modules, unused, inference_target):
     """Keep normal ATen lowering for missing, ambiguous or aliased results."""
     calls = {}
     if not modules:
@@ -109,8 +109,8 @@ def module_calls(program, modules, unused):
         # An extractor expects positional arguments in forward order.
         if signature.in_spec is None:
             continue
-        _, kwargs = signature.in_spec.unflatten(signature.inputs)
-        if kwargs:
+        args, kwargs = signature.in_spec.unflatten(signature.inputs)
+        if kwargs or any(isinstance(arg, (tuple, list, dict)) for arg in args):
             continue
         inputs = _tensor_args(signature.inputs, nodes)
         outputs = _tensor_args(signature.outputs, nodes)
@@ -122,9 +122,15 @@ def module_calls(program, modules, unused):
             continue
         if any(out in calls or not _owned_output(out, path) for out in outputs):
             continue
+        module = modules[path]
+        extractor = ModuleInfoExtractor.get_by_module(module)
+        if not extractor.supports_export_call(
+            module, tuple(n.meta["val"] for n in inputs), inference_target
+        ):
+            continue
         ordered = list(outputs)
         for i, node in sorted(unused.get(entry.fqn, {}).items()):
             ordered.insert(i, node)
-        call = ModuleCall(modules[path], entry.fqn, inputs, tuple(ordered))
+        call = ModuleCall(module, entry.fqn, inputs, tuple(ordered))
         calls.update(dict.fromkeys(outputs, call))
     return calls

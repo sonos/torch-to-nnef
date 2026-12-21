@@ -612,7 +612,7 @@ def capture_export_ir(
     ] = _native_batch_norm_eval
     unused = detach_unused_outputs(program, modules)
     program = program.run_decompositions(decompositions)
-    calls = module_calls(program, modules, unused)
+    calls = module_calls(program, modules, unused, inference_target)
     program.state_dict.update(originals)
     program.state_dict.update(named_originals)
     # Validate generated dynamic_axes Dims like explicit requests: PyTorch

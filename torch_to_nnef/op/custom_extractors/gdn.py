@@ -41,11 +41,17 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
     T2NErrorStrictNNEFSpec,
 )
-from torch_to_nnef.inference_target import TractNNEF
+from torch_to_nnef.inference_target.tract import (
+    BF16_MIN_VERSION,
+    TractNNEF,
+)
 from torch_to_nnef.op import helper
 from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
 
 LOGGER = logging.getLogger(__name__)
+# 0.23.5 and 0.23.6 only support specialized Qwen single-step kernels.
+# Keep the original graph until general sequence inputs are supported.
+GENERAL_GDN_AND_CONV_MIN_VERSION = "0.23.7"
 # optional `bias` argument of tract_transformers_causal_conv1d_update
 CAUSAL_CONV_BIAS_MIN_TRACT_VERSION = "0.23.11"
 
@@ -219,6 +225,26 @@ class CausalConvUpdateExtractor(ModuleInfoExtractor):
 
     MODULE_CLASS = CausalConvUpdateReified
 
+    @classmethod
+    def supports_export_call(cls, module, inputs, inference_target):
+        if not isinstance(inference_target, TractNNEF):
+            return False
+        minimum = (
+            CAUSAL_CONV_BIAS_MIN_TRACT_VERSION
+            if len(inputs) == 4
+            else GENERAL_GDN_AND_CONV_MIN_VERSION
+        )
+        dtype = inputs[0].dtype
+        return (
+            inference_target.version >= minimum
+            and (
+                dtype in (torch.float16, torch.float32)
+                or inference_target.uses_bf16(dtype)
+            )
+            and all(x.dtype == dtype for x in inputs)
+            and inputs[0].shape != inputs[1].shape
+        )
+
     @staticmethod
     def _call_original_mod_with_args(mod, *args):
         return mod(*_causal_conv_args(args))
@@ -339,6 +365,36 @@ class GatedDeltaNetRecurrentExtractor(ModuleInfoExtractor):
     """Emit `tract_transformers_gdn_recurrent` for the reified GDN shim."""
 
     MODULE_CLASS = GatedDeltaNetRecurrentReified
+
+    @classmethod
+    def supports_export_call(cls, module, inputs, inference_target):
+        if not (
+            isinstance(inference_target, TractNNEF)
+            and inference_target.version >= GENERAL_GDN_AND_CONV_MIN_VERSION
+            and inference_target.native_gated_delta_op
+            and len(inputs) == 6
+        ):
+            return False
+        q, k, v, decay, beta, state = inputs
+        if v.shape == state.shape or not (
+            q.dtype == k.dtype == v.dtype == beta.dtype
+        ):
+            return False
+        # Before 0.23.12 the log decay must stay in f32.
+        return (
+            (
+                q.dtype in (torch.float16, torch.float32)
+                or inference_target.uses_bf16(q.dtype)
+            )
+            and state.dtype in (q.dtype, torch.float32)
+            and (
+                decay.dtype == torch.float32
+                or (
+                    inference_target.version >= BF16_MIN_VERSION
+                    and decay.dtype == q.dtype
+                )
+            )
+        )
 
     def convert_to_nnef(
         self,

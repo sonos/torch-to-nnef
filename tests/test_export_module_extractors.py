@@ -74,21 +74,25 @@ def test_multiple_outputs(both):
     )
 
 
-def test_new_extractor_uses_one_registration(monkeypatch):
+@pytest.fixture
+def isolated_registry(monkeypatch):
     from torch_to_nnef.op.custom_extractors import ModuleInfoExtractor
+
+    monkeypatch.setattr(
+        type(ModuleInfoExtractor),
+        "REGISTRY",
+        ModuleInfoExtractor.get_registry(),
+    )
+
+
+@pytest.mark.usefixtures("isolated_registry")
+def test_new_extractor_uses_one_registration():
     from torch_to_nnef.op.custom_extractors.lrn import (
         LocalResponseNormExtractor,
     )
 
     class ChannelNorm(torch.nn.LocalResponseNorm):
         pass
-
-    # Scope the test-only registration to this test.
-    monkeypatch.setattr(
-        type(ModuleInfoExtractor),
-        "REGISTRY",
-        ModuleInfoExtractor.get_registry(),
-    )
 
     class ChannelExtractor(LocalResponseNormExtractor):
         MODULE_CLASS = ChannelNorm
@@ -107,3 +111,132 @@ def test_hook_result_is_preserved():
     model = torch.nn.LocalResponseNorm(3)
     model.register_forward_hook(lambda _, args, out: out + 1)
     _check_calls(model, (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
+
+
+@pytest.mark.parametrize("version,count", [("0.23.10", 0), ("0.23.11", 1)])
+def test_mamba_target(version, count):
+    from tests.test_mamba2 import Mamba2Core, _mamba2_args
+
+    _check_calls(
+        Mamba2Core(),
+        _mamba2_args(),
+        "tract_transformers_mamba2_recurrent",
+        count,
+        TractNNEF(version),
+    )
+
+
+@pytest.mark.parametrize("version,count", [("0.23.10", 0), ("0.23.11", 1)])
+def test_conv_parameter_and_buffer(version, count):
+    from tests.test_mamba2 import BiasedConv, _conv_args
+
+    model = BiasedConv()
+    bias = model.bias.detach()
+    del model.bias
+    model.register_buffer("bias", bias)
+    _check_calls(
+        model,
+        _conv_args(),
+        "tract_transformers_causal_conv1d_update",
+        count,
+        TractNNEF(version),
+    )
+
+
+def test_shared_intermediate():
+    class Shared(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = torch.nn.LocalResponseNorm(3)
+
+        def forward(self, x):
+            shared = x.sin()
+            return self.norm(shared), shared + 1
+
+    _check_calls(Shared(), (torch.randn(2, 5, 4),), "tract_onnx_lrn")
+
+
+@pytest.mark.parametrize("version,count", [("0.23.6", 0), ("0.23.7", 1)])
+def test_unbiased_conv_target(version, count):
+    from tests.test_mamba2 import _conv_args
+    from torch_to_nnef.op.custom_extractors import CausalConvUpdateReified
+
+    _check_calls(
+        CausalConvUpdateReified(),
+        (*_conv_args(), torch.randn(6, 4)),
+        "tract_transformers_causal_conv1d_update",
+        count,
+        TractNNEF(version),
+    )
+
+
+@pytest.mark.parametrize(
+    "version,enabled,count",
+    [("0.23.6", True, 0), ("0.23.7", True, 1), ("0.23.12", False, 0)],
+)
+def test_gdn_target(version, enabled, count):
+    from torch_to_nnef.op.custom_extractors import GatedDeltaNetRecurrentReified
+
+    q, k, v = (torch.randn(1, 3, 2, 8) for _ in range(3))
+    decay = -torch.rand(1, 3, 2)
+    beta = torch.rand(1, 3, 2)
+    state = torch.randn(1, 2, 8, 8)
+    _check_calls(
+        GatedDeltaNetRecurrentReified(),
+        (q, k, v, decay, beta, state),
+        "tract_transformers_gdn_recurrent",
+        count,
+        TractNNEF(version, native_gated_delta_op=enabled),
+    )
+
+
+@pytest.mark.usefixtures("isolated_registry")
+def test_nested_extractor_prefers_outer_module():
+    from torch_to_nnef.op.custom_extractors.lrn import (
+        LocalResponseNormExtractor,
+    )
+
+    class Outer(torch.nn.LocalResponseNorm):
+        def __init__(self):
+            super().__init__(3)
+            self.inner = torch.nn.LocalResponseNorm(3)
+
+        def forward(self, x):
+            return self.inner(x)
+
+    invoked = []
+
+    class OuterExtractor(LocalResponseNormExtractor):
+        MODULE_CLASS = Outer
+
+        def make_op(self, module, *args, **kwargs):
+            invoked.append(type(module))
+            return super().make_op(module, *args, **kwargs)
+
+    _check_calls(Outer(), (torch.randn(2, 5, 4),), "tract_onnx_lrn")
+    assert invoked == [Outer]
+
+
+@pytest.mark.usefixtures("isolated_registry")
+def test_tuple_input_keeps_aten_graph():
+    from torch_to_nnef.op.custom_extractors.lrn import (
+        LocalResponseNormExtractor,
+    )
+
+    class StatefulNorm(torch.nn.LocalResponseNorm):
+        def forward(self, pair):
+            return super().forward(pair[0] + pair[1])
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = StatefulNorm(3)
+
+        def forward(self, x, state):
+            return self.norm((x, state))
+
+    class TupleExtractor(LocalResponseNormExtractor):
+        MODULE_CLASS = StatefulNorm
+
+    args = (torch.randn(2, 5, 4), torch.randn(2, 5, 4))
+    _check_calls(Model(), args, "tract_onnx_lrn", 0)

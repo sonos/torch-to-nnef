@@ -53,6 +53,15 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
     # Disable for JIT-specific input reconstruction or specialized capture.
     PRESERVE_EXPORT_CALL = True
 
+    @classmethod
+    def supports_export_call(cls, module, inputs, inference_target):
+        """Return False to keep the traced ATen graph for this invocation.
+
+        Inputs are tensor metadata from torch.export. Check target and shape
+        constraints here before dropping the original computation.
+        """
+        return True
+
     def __init__(self):
         if self.MODULE_CLASS is None:
             raise T2NErrorNotImplemented(
