@@ -21,6 +21,11 @@ from torch_to_nnef.torch_graph.export_capture import (
     SkipFullSlices,
     capture_program,
 )
+from torch_to_nnef.torch_graph.export_modules import (
+    detach_unused_outputs,
+    extractable_modules,
+    module_calls,
+)
 from torch_to_nnef.torch_graph.export_shapes import (
     ExportShapeContract,
     export_shape_spec,
@@ -110,8 +115,11 @@ class _CaptureWrapper(torch.nn.Module):
 class ExportIRBuilder:
     """Convert FX values and schema-ordered ATen calls into existing IR."""
 
-    def __init__(self, program, args, input_names, output_names, contract):
+    def __init__(
+        self, program, args, input_names, output_names, contract, calls=None
+    ):
         self.program = program
+        self.module_calls = calls or {}
         self.args = args
         self.input_names = input_names
         self.output_names = output_names
@@ -444,7 +452,8 @@ class ExportIRBuilder:
             if node in needed:
                 return
             needed.add(node)
-            for parent in node.all_input_nodes:
+            call = self.module_calls.get(node)
+            for parent in call.inputs if call else node.all_input_nodes:
                 require(parent)
 
         contract = self.graph.shape_contract
@@ -478,7 +487,10 @@ class ExportIRBuilder:
                     user_index = self.placeholder(node, next(specs), user_index)
                 elif node.op == "call_function":
                     if node in needed:
-                        self.call(node)
+                        if node in self.module_calls:
+                            self.module_calls[node].emit(self)
+                        else:
+                            self.call(node)
                 elif node.op == "output":
                     values = [self.resolve(x) for x in node.args[0]]
                     if not all(isinstance(x, TensorVariable) for x in values):
@@ -556,6 +568,7 @@ def capture_export_ir(
         )
 
         wrapper = _CaptureWrapper(capture_view(model))
+        modules = extractable_modules(wrapper)
         opaque = any(isinstance(p, OpaqueTensorRef) for p in model.parameters())
         context = (
             fake_model_weights(wrapper, args)
@@ -571,7 +584,9 @@ def capture_export_ir(
             PreserveRNN() if capture_shapes is not None else nullcontext(),
             SkipFullSlices() if capture_shapes is not None else nullcontext(),
         ):
-            program = capture_program(wrapper, capture_args, capture_shapes)
+            program = capture_program(
+                wrapper, capture_args, capture_shapes, tuple(modules)
+            )
     except Exception as exc:
         raise T2NErrorNotImplemented(
             f"torch_export capture failed (no JIT fallback): {exc}"
@@ -595,7 +610,9 @@ def capture_export_ir(
     decompositions[
         torch.ops.aten._native_batch_norm_legit_no_training.default
     ] = _native_batch_norm_eval
+    unused = detach_unused_outputs(program, modules)
     program = program.run_decompositions(decompositions)
+    calls = module_calls(program, modules, unused)
     program.state_dict.update(originals)
     program.state_dict.update(named_originals)
     # Validate generated dynamic_axes Dims like explicit requests: PyTorch
@@ -620,7 +637,7 @@ def capture_export_ir(
             f"got {inference_target}"
         )
     graph = ExportIRBuilder(
-        program, args, input_names, output_names, contract
+        program, args, input_names, output_names, contract, calls
     ).build()
     # Shape contracts key input axes by their public names. Match the JIT
     # frontend's protection before renaming intermediate values, otherwise

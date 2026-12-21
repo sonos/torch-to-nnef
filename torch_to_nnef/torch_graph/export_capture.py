@@ -39,7 +39,7 @@ class SkipFullSlices(TorchFunctionMode):
         return func(*args, **(kwargs or {}))
 
 
-def capture_program(model, args, shapes):
+def capture_program(model, args, shapes, module_paths=()):
     # pylint: disable-next=import-outside-toplevel
     from torch._dynamo.exc import UserError, UserErrorType
 
@@ -50,7 +50,11 @@ def capture_program(model, args, shapes):
 
     try:
         return torch.export.export(
-            model, tuple(args), strict=False, dynamic_shapes=shapes
+            model,
+            tuple(args),
+            strict=False,
+            dynamic_shapes=shapes,
+            preserve_module_call_signature=module_paths,
         )
     except (UserError, GuardOnDataDependentSymNode) as exc:
         if (
@@ -64,5 +68,9 @@ def capture_program(model, args, shapes):
         # contract; never narrow it or suppress either tracer's guards.
         LOGGER.info("Retrying torch.export with strict capture")
         return torch.export.export(
-            model, tuple(args), strict=True, dynamic_shapes=shapes
+            model,
+            tuple(args),
+            strict=True,
+            dynamic_shapes=shapes,
+            preserve_module_call_signature=module_paths,
         )

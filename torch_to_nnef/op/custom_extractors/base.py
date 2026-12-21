@@ -49,6 +49,10 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
     # module; the replay still runs when an output stays unresolved.
     SKIP_SHAPE_REPLAY = False
 
+    # Tensor-only calls can reuse make_op directly from torch.export.
+    # Disable for JIT-specific input reconstruction or specialized capture.
+    PRESERVE_EXPORT_CALL = True
+
     def __init__(self):
         if self.MODULE_CLASS is None:
             raise T2NErrorNotImplemented(

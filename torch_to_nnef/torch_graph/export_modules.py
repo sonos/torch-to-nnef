@@ -1,0 +1,130 @@
+"""Bind preserved torch.export calls to registered module extractors."""
+
+from dataclasses import dataclass
+
+import torch
+
+from torch_to_nnef.op.custom_extractors import ModuleInfoExtractor
+
+
+def extractable_modules(wrapper):
+    """Match the JIT registry by exact class, preferring outer boundaries."""
+    registry = ModuleInfoExtractor.get_registry()
+    result = {}
+    for path, module in wrapper.named_modules():
+        extractor = registry.get(type(module))
+        if extractor is None or not extractor.PRESERVE_EXPORT_CALL:
+            continue
+        if any(path.startswith(parent + ".") for parent in result):
+            continue
+        # A hook can change what crosses the registered boundary.
+        if any(
+            child._forward_hooks or child._forward_pre_hooks
+            for child in module.modules()
+        ):
+            continue
+        result[path] = module
+    return result
+
+
+@dataclass
+class ModuleCall:
+    """One invocation in Python argument and result order."""
+
+    module: torch.nn.Module
+    path: str
+    inputs: tuple
+    outputs: tuple
+
+    def emit(self, builder):
+        # A caller may use just one result or use them in reverse order.
+        if self.outputs[0] in builder.values:
+            return
+        inputs = [builder.resolve(arg) for arg in self.inputs]
+        outputs = [
+            builder.output_value(out.name, out.meta["val"])
+            for out in self.outputs
+        ]
+        builder.values.update(zip(self.outputs, outputs, strict=True))
+        extractor = ModuleInfoExtractor.get_by_module(self.module)
+        builder.graph.op_nodes.append(
+            extractor.make_op(self.module, inputs, outputs, scope=self.path)
+        )
+
+
+def _tensor_args(args, nodes):
+    values = tuple(nodes.get(getattr(arg, "name", None)) for arg in args)
+    if all(
+        value is not None and isinstance(value.meta.get("val"), torch.Tensor)
+        for value in values
+    ):
+        return values
+    return ()
+
+
+def _owned_output(node, path):
+    stack = node.meta.get("nn_module_stack", {})
+    return (
+        node.op == "call_function"
+        and not node.is_impure()
+        and any(fqn == path for fqn, _ in stack.values())
+    )
+
+
+def detach_unused_outputs(program, modules):
+    """Save unused tensor metadata before decomposition deletes dead nodes.
+
+    PyTorch 2.6 verifies the preserved signatures after dead code elimination.
+    A stale TensorArgument there makes even a valid program fail verification.
+    """
+    unused = {}
+    if modules:
+        nodes = {node.name: node for node in program.graph.nodes}
+        for entry in program.module_call_graph:
+            signature = entry.signature
+            if not entry.fqn or not signature:
+                continue
+            outputs = _tensor_args(signature.outputs, nodes)
+            for i, node in reversed(list(enumerate(outputs))):
+                if not node.users:
+                    unused.setdefault(entry.fqn, {})[i] = node
+                    signature.outputs.pop(i)
+    return unused
+
+
+def module_calls(program, modules, unused):
+    """Keep normal ATen lowering for missing, ambiguous or aliased results."""
+    calls = {}
+    if not modules:
+        return calls
+    nodes = {node.name: node for node in program.graph.nodes}
+    order = {node: i for i, node in enumerate(nodes.values())}
+    for entry in program.module_call_graph:
+        # PyTorch names successive invocations layer, layer@1, layer@2...
+        prefix, _, suffix = entry.fqn.rpartition("@")
+        path = prefix if prefix and suffix.isdigit() else entry.fqn
+        signature = entry.signature
+        if path not in modules or signature is None:
+            continue
+        # An extractor expects positional arguments in forward order.
+        if signature.in_spec is None:
+            continue
+        _, kwargs = signature.in_spec.unflatten(signature.inputs)
+        if kwargs:
+            continue
+        inputs = _tensor_args(signature.inputs, nodes)
+        outputs = _tensor_args(signature.outputs, nodes)
+        if not inputs or not outputs:
+            continue
+        if len(set(outputs)) != len(outputs):
+            continue
+        if max(order[n] for n in inputs) >= min(order[n] for n in outputs):
+            continue
+        if any(out in calls or not _owned_output(out, path) for out in outputs):
+            continue
+        ordered = list(outputs)
+        for i, node in sorted(unused.get(entry.fqn, {}).items()):
+            ordered.insert(i, node)
+        call = ModuleCall(modules[path], entry.fqn, inputs, tuple(ordered))
+        calls.update(dict.fromkeys(outputs, call))
+    return calls
