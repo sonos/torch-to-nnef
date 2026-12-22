@@ -117,7 +117,11 @@ class KhronosNNEF(InferenceTarget):
         td: str,
         exported_filepath: Path,
     ):
-        if debug_bundle_path:
+        if not debug_bundle_path:
+            return
+        # The check error that follows must reach the caller: a bundle that
+        # cannot be written is only logged.
+        try:
             debug_bundle_path.mkdir(exist_ok=True, parents=True)
             with (debug_bundle_path / "engine.json").open(
                 "w", encoding="utf8"
@@ -129,7 +133,10 @@ class KhronosNNEF(InferenceTarget):
                     },
                     fh,
                 )
-            shutil.copytree(td, debug_bundle_path / "nnef")
+            # A rerun with the same path replaces the earlier bundle.
+            shutil.copytree(td, debug_bundle_path / "nnef", dirs_exist_ok=True)
             if not exported_filepath.is_dir():
                 # The directory export is already copied whole above.
                 shutil.copy(exported_filepath, debug_bundle_path / "nnef")
+        except OSError as exc:
+            LOGGER.warning("could not write the debug bundle: %s", exc)

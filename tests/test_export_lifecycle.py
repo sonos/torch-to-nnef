@@ -472,6 +472,27 @@ def test_khronos_debug_bundle_from_directory_export(tmp_path, monkeypatch):
     assert (bundle / "nnef" / "graph.nnef").is_file()
 
 
+def test_khronos_rerun_with_same_debug_bundle_keeps_check_error(
+    tmp_path, monkeypatch
+):
+    # The second failure finds the first bundle in place: the check error
+    # and the kept artifact must survive it.
+    monkeypatch.setattr(khronos, "NNEFModule", _fail)
+    bundle = tmp_path / "bundle"
+    for _ in range(2):
+        with pytest.raises(T2NErrorKhronosNNEFModuleLoad):
+            export_model_to_nnef(
+                nn.Linear(4, 3).eval(),
+                torch.randn(2, 4),
+                tmp_path / "model.nnef",
+                KhronosNNEF.latest(),
+                compression_level=0,
+                debug_bundle_path=bundle,
+            )
+    assert (tmp_path / "model.check-failed.nnef.tar").is_file()
+    assert (bundle / "nnef" / "graph.nnef").is_file()
+
+
 @pytest.mark.parametrize("compression", [None, 0, 1])
 def test_wrong_destination_kind_rejected_before_forward(tmp_path, compression):
     path = tmp_path / "model.nnef"
