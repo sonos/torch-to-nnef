@@ -40,6 +40,26 @@ class SkipFullSlices(TorchFunctionMode):
 
 
 def capture_program(model, args, shapes, module_paths=()):
+    try:
+        return _capture(model, args, shapes, module_paths)
+    except AssertionError as exc:
+        # PyTorch requires one pytree signature per preserved module. A
+        # positional call and a keyword call to the same module violate
+        # this even though ordinary export accepts both. PyTorch 2.6 raises
+        # a bare assertion, so identify its origin without matching text.
+        origin = exc.__traceback__
+        while origin.tb_next is not None:
+            origin = origin.tb_next
+        if not module_paths or (
+            origin.tb_frame.f_globals.get("__name__")
+            != "torch._export.wrappers"
+        ):
+            raise
+    LOGGER.info("Retrying torch.export without module call signatures")
+    return _capture(model, args, shapes, ())
+
+
+def _capture(model, args, shapes, module_paths):
     # pylint: disable-next=import-outside-toplevel
     from torch._dynamo.exc import UserError, UserErrorType
 

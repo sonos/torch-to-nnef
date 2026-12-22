@@ -386,3 +386,30 @@ def test_conv_broadcast_keeps_aten(weight, bias):
         "tract_transformers_causal_conv1d_update",
         0,
     )
+
+
+def test_mixed_call_signatures():
+    class Mixed(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = torch.nn.LocalResponseNorm(3)
+
+        def forward(self, x):
+            return self.norm(x) + self.norm(input=x + 1)
+
+    _check_calls(Mixed(), (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
+
+
+def test_model_assertion_is_not_retried(monkeypatch):
+    from torch_to_nnef.torch_graph.export_capture import capture_program
+
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(kwargs["preserve_module_call_signature"])
+        raise AssertionError("model assertion")
+
+    monkeypatch.setattr(torch.export, "export", fail)
+    with pytest.raises(AssertionError, match="model assertion"):
+        capture_program(torch.nn.Identity(), (), None, ("norm",))
+    assert calls == [("norm",)]
