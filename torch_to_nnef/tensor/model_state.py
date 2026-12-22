@@ -343,6 +343,21 @@ def _unwrapped(value):
             return value
 
 
+def _is_placeholder(tensor) -> bool:
+    # Fake and meta tensors carry no data: only a fake or meta pass of the
+    # exporter can have registered them.
+    if not isinstance(tensor, torch.Tensor):
+        return False
+    if tensor.device.type == "meta":
+        return True
+    try:
+        # pylint: disable-next=import-outside-toplevel
+        from torch._subclasses.fake_tensor import FakeTensor
+    except ImportError:
+        return False
+    return isinstance(tensor, FakeTensor)
+
+
 def _built_by_forward(tensor) -> bool:
     # Exact types: NamedTensor, fake and meta tensors are the exporter's.
     return type(tensor) in (torch.Tensor, torch.nn.Parameter) and _has_data(
@@ -357,7 +372,8 @@ def _restore_registrations(slots, originals):
     swapped for a writable view of an inference buffer, gets it back. A
     real tensor the forward assigned stays, unwrapped, as after any call:
     a forward may build a cache once and set a flag saying so. Anything
-    else, such as a fake or meta tensor, goes back to what was registered.
+    else, such as a fake or meta tensor, goes back to what was registered,
+    and a fake or meta tensor under a new name is unregistered.
     """
     for mapping, before in slots:
         for name, value in list(mapping.items()):
@@ -370,6 +386,9 @@ def _restore_registrations(slots, originals):
                 mapping[name] = plain
             elif old is not _MISSING:
                 mapping[name] = old
+            elif _is_placeholder(plain):
+                # A fake or meta pass registered it: nothing to go back to.
+                del mapping[name]
             elif value is not plain:
                 mapping[name] = plain
         for name, old in before.items():

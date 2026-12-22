@@ -2060,6 +2060,40 @@ def test_tensors_assigned_over_inference_buffers_are_kept():
     assert torch.equal(model.second, torch.full((2,), 3.0))
 
 
+class _WritesQuantizedBuffer(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer(
+            "last",
+            torch.quantize_per_tensor(torch.zeros(4), 0.1, 0, torch.quint8),
+        )
+
+    def forward(self, x):
+        self.last.copy_(torch.quantize_per_tensor(x, 0.1, 0, torch.quint8))
+        return x * 2
+
+
+def test_inference_buffer_without_alias_is_written_in_inference_mode(
+    tmp_path,
+):
+    # A quantized buffer gets no writable alias: the probe falls back to
+    # inference mode instead of failing.
+    with torch.inference_mode():
+        model = _WritesQuantizedBuffer()
+    target = KhronosNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(model, torch.ones(4), tmp_path / "q.nnef", target)
+    assert list(tmp_path.glob("q.nnef*"))
+
+
+def test_placeholder_registered_under_new_name_is_dropped():
+    model = nn.Linear(2, 2)
+    with model_state.preserve_model_state(model):
+        # As a meta pass on the model itself would register it.
+        model.register_buffer("table", torch.ones(4, device="meta"))
+    assert "table" not in model._buffers
+
+
 def test_inference_buffer_without_storage_stays_read_only():
     # A nested tensor cannot be aliased: it is left alone, and the other
     # inference buffers stay writable during the forward.

@@ -604,6 +604,30 @@ def module_view_isolates(model) -> bool:
     return True
 
 
+def _try_forward(model, args, inference=False):
+    # Forward can create persistent buffers and lazy weights. They must
+    # remain usable by autograd even when the caller enabled inference mode.
+    with (
+        select_model_mode_for_export(model, TrainingMode.EVAL),
+        torch.inference_mode(inference),
+        torch.no_grad(),
+    ):
+        return model(*args)
+
+
+def _eager_forward(model, args):
+    try:
+        return _try_forward(model, args)
+    except RuntimeError as err:
+        if "Inplace update to inference tensor" not in str(err):
+            raise
+        # An inference tensor without a writable alias, such as a quantized
+        # buffer: run the forward in inference mode, as the exporter did
+        # before aliasing. What it creates is then an inference tensor too.
+        LOGGER.info("eager forward runs in inference mode: %s", err)
+        return _try_forward(model, args, inference=True)
+
+
 def infer_outputs_via_forward(
     model: torch.nn.Module,
     args: T.Tuple[T.Any, ...],
@@ -611,16 +635,6 @@ def infer_outputs_via_forward(
 ):
     """Infer the output structure with eager or metadata-only inputs."""
     args = ensure_tuple_io(args)
-
-    # Forward can create persistent buffers and lazy weights. They must
-    # remain usable by autograd even when the caller enabled inference mode.
-    def _try_forward(_model, _args):
-        with (
-            select_model_mode_for_export(_model, TrainingMode.EVAL),
-            torch.inference_mode(False),
-            torch.no_grad(),
-        ):
-            return _model(*_args)
 
     def _to_meta(a):
         if isinstance(a, torch.Tensor):
@@ -653,7 +667,7 @@ def infer_outputs_via_forward(
             ) from err
 
     try:
-        return _try_forward(model, args)
+        return _eager_forward(model, args)
     except (
         RuntimeError,
         ValueError,
