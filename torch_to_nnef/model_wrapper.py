@@ -10,6 +10,7 @@ import dis
 import functools
 import logging as log
 import typing as T
+import weakref
 from collections import OrderedDict
 from copy import copy
 from dataclasses import dataclass
@@ -487,6 +488,8 @@ def _reaches_module(value, module_ids, seen) -> bool:
         refs = tuple(value.values())
     elif isinstance(value, (list, tuple, set, frozenset)):
         refs = tuple(value)
+    elif isinstance(value, weakref.ref):
+        refs = (value(),)
     elif callable(value):
         refs = _attributes(value)
     else:
@@ -555,11 +558,21 @@ def isolated_module_view(model):
             and not isinstance(value, (type, torch.Tensor, FunctionType))
             and _reaches_module(value, module_ids, set())
         ):
-            # A callable object such as `forward = Wrapper(module)`, or a
-            # method of a helper holding the module, runs on the caller's
-            # module whatever the view holds.
+            # A callable object such as `forward = Wrapper(module)`, a
+            # method of a helper holding the module, or a weak reference to
+            # it, reaches the caller's module whatever the view holds.
             raise ModuleViewEscapeError(
                 f"{type(value).__qualname__} instance reaches a module of the"
+                " exported model"
+            )
+        elif not callable(value) and any(
+            # A holder such as `SimpleNamespace(root=parent)`: its own
+            # attributes are searched, not the objects behind them.
+            _reaches_module(ref, module_ids, set())
+            for ref in _attributes(value)
+        ):
+            raise ModuleViewEscapeError(
+                f"{type(value).__qualname__} refers to a module of the"
                 " exported model"
             )
         elif kind in (dict, OrderedDict):

@@ -4,6 +4,8 @@ import errno
 import functools
 import os
 import tarfile
+import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,7 @@ from torch_to_nnef.model_wrapper import (
 )
 from torch_to_nnef.nnef_io import publication, writer
 from torch_to_nnef.tensor import model_state
+from torch_to_nnef.torch_graph import jit_utils
 from torch_to_nnef.utils import torch_version
 
 _requires_write_tracking = pytest.mark.skipif(
@@ -1869,6 +1872,26 @@ def test_callable_reaching_module_is_not_isolated(replace):
     assert not module_view_isolates(model)
 
 
+@pytest.mark.parametrize(
+    "refer",
+    [weakref.ref, lambda module: types.SimpleNamespace(root=module)],
+    ids=["weakref", "holder"],
+)
+def test_reference_to_parent_is_not_isolated(refer):
+    layer, child = nn.Linear(2, 2), nn.Identity()
+    model = nn.Sequential(layer, child)
+    child.owner = refer(model)
+    with pytest.raises(ModuleViewEscapeError, match="module of the exported"):
+        isolated_module_view(model)
+    assert not module_view_isolates(model)
+
+
+def test_holder_of_unrelated_state_is_isolated():
+    layer = nn.Linear(2, 2)
+    layer.config = types.SimpleNamespace(width=2, scale=torch.ones(1))
+    assert module_view_isolates(nn.Sequential(layer))
+
+
 def test_callable_hook_on_unrelated_state_is_isolated():
     layer = nn.Linear(2, 2)
     layer.register_forward_pre_hook(_Delegate(lambda inputs: inputs))
@@ -2183,7 +2206,7 @@ class _ScriptedCounterWithBranch(nn.Module):
 
 @_requires_write_tracking
 def test_hardening_a_scripted_model_restores_its_buffers(tmp_path, caplog):
-    model = torch.jit.script(_ScriptedCounterWithBranch())
+    model = jit_utils.jit_script(_ScriptedCounterWithBranch())
     target = KhronosNNEF.latest()
     target.check_io = False
     export_model_to_nnef(model, torch.ones(3), tmp_path / "s.nnef", target)
