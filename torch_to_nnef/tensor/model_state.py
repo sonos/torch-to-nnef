@@ -297,19 +297,23 @@ def _enable_buffer_updates(modules, originals):
     # `originals` with each view and its buffer, by the view's id. Holding
     # the view keeps its id from being reused by a tensor the forward
     # assigns once the view is replaced. A buffer that cannot be aliased,
-    # such as a nested tensor, stays as it is: only a forward writing to it
-    # in place would then fail.
+    # such as a quantized or nested tensor, stays as it is. Returns whether
+    # one does: the probe must then run in inference mode to write to it.
     views = {}
+    read_only = set()
     with torch.inference_mode(False), torch.no_grad():
         for module in modules:
             for value in module._buffers.values():
+                # Uninitialized lazy buffers reject is_inference().
                 if (
                     not isinstance(value, torch.Tensor)
                     or id(value) in views
                     or not _has_data(value)
                     or not getattr(value, "is_inference", lambda: False)()
-                    or value.is_quantized
                 ):
+                    continue
+                if value.is_quantized:
+                    read_only.add(id(value))
                     continue
                 try:
                     views[id(value)] = torch.empty(
@@ -317,6 +321,7 @@ def _enable_buffer_updates(modules, originals):
                     ).set_(value)
                 except (RuntimeError, TypeError, NotImplementedError) as exc:
                     LOGGER.info("inference buffer stays read-only: %s", exc)
+                    read_only.add(id(value))
     for module in modules:
         for name, value in list(module._buffers.items()):
             if id(value) in views:
@@ -325,8 +330,10 @@ def _enable_buffer_updates(modules, originals):
                     module._buffers[name] = view
                 except (RuntimeError, TypeError) as exc:
                     LOGGER.info("inference buffer stays read-only: %s", exc)
+                    read_only.add(id(value))
                     continue
                 originals[id(view)] = (view, value)
+    return bool(read_only)
 
 
 _MISSING = object()
@@ -435,6 +442,9 @@ class ModelState:
         self._restore = restore
         self._seen = set()
         self._records = []
+        # An inference buffer without a writable alias: the eager probe
+        # runs in inference mode so that the forward can still update it.
+        self.read_only_inference_buffers = False
         self._tracker = (
             _make_write_tracker()
             if buffer_restore == BufferRestore.ON_WRITE
@@ -461,9 +471,10 @@ class ModelState:
         self._records.extend(snapshots)
         if self._tracker is not None:
             self._tracker.track(snapshots)
-        self._restore.enter_context(
+        if self._restore.enter_context(
             _preserve_modules(modules, trainable, snapshots)
-        )
+        ):
+            self.read_only_inference_buffers = True
 
     @contextlib.contextmanager
     def watch_writes(self):
@@ -541,7 +552,7 @@ def _preserve_modules(modules, trainable, snapshots):
         restore.callback(guarded, _restore_registrations, slots, originals)
         restore.callback(guarded, _restore_recurrent_caches, recurrent_caches)
         restore.callback(guarded, _restore_buffer_values, snapshots)
-        _enable_buffer_updates(modules, originals)
+        read_only = _enable_buffer_updates(modules, originals)
         for param in trainable:
             param.requires_grad = False
-        yield
+        yield read_only

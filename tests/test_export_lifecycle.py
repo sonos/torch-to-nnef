@@ -2068,7 +2068,10 @@ class _WritesQuantizedBuffer(nn.Module):
             torch.quantize_per_tensor(torch.zeros(4), 0.1, 0, torch.quint8),
         )
 
+        self.modes = []
+
     def forward(self, x):
+        self.modes.append(torch.is_inference_mode_enabled())
         self.last.copy_(torch.quantize_per_tensor(x, 0.1, 0, torch.quint8))
         return x * 2
 
@@ -2076,14 +2079,15 @@ class _WritesQuantizedBuffer(nn.Module):
 def test_inference_buffer_without_alias_is_written_in_inference_mode(
     tmp_path,
 ):
-    # A quantized buffer gets no writable alias: the probe falls back to
-    # inference mode instead of failing.
+    # A quantized buffer gets no writable alias: the probe runs once, in
+    # inference mode, instead of failing or running twice.
     with torch.inference_mode():
         model = _WritesQuantizedBuffer()
     target = KhronosNNEF.latest()
     target.check_io = False
     export_model_to_nnef(model, torch.ones(4), tmp_path / "q.nnef", target)
     assert list(tmp_path.glob("q.nnef*"))
+    assert model.modes[0] is True
 
 
 def test_placeholder_registered_under_new_name_is_dropped():

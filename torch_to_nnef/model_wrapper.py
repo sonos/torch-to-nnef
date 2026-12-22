@@ -615,25 +615,17 @@ def _try_forward(model, args, inference=False):
         return model(*args)
 
 
-def _eager_forward(model, args):
-    try:
-        return _try_forward(model, args)
-    except RuntimeError as err:
-        if "Inplace update to inference tensor" not in str(err):
-            raise
-        # An inference tensor without a writable alias, such as a quantized
-        # buffer: run the forward in inference mode, as the exporter did
-        # before aliasing. What it creates is then an inference tensor too.
-        LOGGER.info("eager forward runs in inference mode: %s", err)
-        return _try_forward(model, args, inference=True)
-
-
 def infer_outputs_via_forward(
     model: torch.nn.Module,
     args: T.Tuple[T.Any, ...],
     skip_eager_forward: bool,
+    inference_mode: bool = False,
 ):
-    """Infer the output structure with eager or metadata-only inputs."""
+    """Infer the output structure with eager or metadata-only inputs.
+
+    inference_mode runs the eager forward in inference mode, for a model
+    holding inference buffers it can only update there.
+    """
     args = ensure_tuple_io(args)
 
     def _to_meta(a):
@@ -667,7 +659,7 @@ def infer_outputs_via_forward(
             ) from err
 
     try:
-        return _eager_forward(model, args)
+        return _try_forward(model, args, inference=inference_mode)
     except (
         RuntimeError,
         ValueError,

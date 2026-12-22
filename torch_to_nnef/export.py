@@ -524,7 +524,12 @@ def _probe_outputs(
         # on their first write there. Later passes run on NamedTensors,
         # whose per-op clones keep their writes off the real buffers.
         with model_state.watch_writes():
-            outs = infer_outputs_via_forward(model, args, skip_eager_forward)
+            outs = infer_outputs_via_forward(
+                model,
+                args,
+                skip_eager_forward,
+                inference_mode=model_state.read_only_inference_buffers,
+            )
         # New trainable children the forward created are tracked too.
         model_state.track_new_state()
         return model, outs
