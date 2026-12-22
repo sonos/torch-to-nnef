@@ -294,25 +294,37 @@ def _enable_buffer_updates(modules, originals):
     # Give it a writable alias with the same storage, offset and strides.
     # Every restore mode needs it, OFF included: the probe runs outside
     # inference mode even when the model was built inside it. Fills
-    # `originals` with each view's buffer, by the view's id.
+    # `originals` with each view's buffer, by the view's id. A buffer that
+    # cannot be aliased, such as a tensor subclass without storage, stays
+    # as it is: only a forward writing to it in place would then fail.
+    views = {}
     with torch.inference_mode(False), torch.no_grad():
-        views = {
-            id(value): torch.empty(
-                0, dtype=value.dtype, device=value.device
-            ).set_(value)
-            for module in modules
-            for value in module._buffers.values()
-            if isinstance(value, torch.Tensor)
-            and _has_data(value)
-            and getattr(value, "is_inference", lambda: False)()
-            and not value.is_quantized
-        }
+        for module in modules:
+            for value in module._buffers.values():
+                if (
+                    not isinstance(value, torch.Tensor)
+                    or id(value) in views
+                    or not _has_data(value)
+                    or not getattr(value, "is_inference", lambda: False)()
+                    or value.is_quantized
+                ):
+                    continue
+                try:
+                    views[id(value)] = torch.empty(
+                        0, dtype=value.dtype, device=value.device
+                    ).set_(value)
+                except (RuntimeError, TypeError, NotImplementedError) as exc:
+                    LOGGER.info("inference buffer stays read-only: %s", exc)
     for module in modules:
         for name, value in list(module._buffers.items()):
             if id(value) in views:
                 view = views[id(value)]
+                try:
+                    module._buffers[name] = view
+                except (RuntimeError, TypeError) as exc:
+                    LOGGER.info("inference buffer stays read-only: %s", exc)
+                    continue
                 originals[id(view)] = value
-                module._buffers[name] = view
 
 
 _MISSING = object()

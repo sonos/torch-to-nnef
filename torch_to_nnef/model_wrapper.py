@@ -13,7 +13,7 @@ from collections import OrderedDict
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
-from types import FunctionType, MethodType
+from types import CodeType, FunctionType, MethodType
 
 import numpy as np
 import torch
@@ -433,9 +433,15 @@ def _closure_refs(func: FunctionType):
             continue
     yield from func.__defaults__ or ()
     yield from (func.__kwdefaults__ or {}).values()
-    for name in func.__code__.co_names:
-        if name in func.__globals__:
-            yield func.__globals__[name]
+    # Lambdas and comprehensions (before Python 3.12) compile to nested
+    # code objects: the globals they read are not in the outer co_names.
+    codes = [func.__code__]
+    while codes:
+        code = codes.pop()
+        codes.extend(c for c in code.co_consts if isinstance(c, CodeType))
+        for name in code.co_names:
+            if name in func.__globals__:
+                yield func.__globals__[name]
 
 
 def _reaches_module(value, module_ids, seen) -> bool:
@@ -444,8 +450,9 @@ def _reaches_module(value, module_ids, seen) -> bool:
     A closure rarely holds the module itself: a wrapper typically saves
     `orig = module.forward` and captures that bound method, or a partial,
     or a list of them. Follow those references, including nested closures,
-    so such a wrapper is not mistaken for one the view isolates. Arbitrary
-    objects are not searched: their attributes are not part of the view.
+    so such a wrapper is not mistaken for one the view isolates. Calling a
+    bound method or a callable object runs code that can read any attribute
+    of its owner, so the attributes of those objects are searched too.
     """
     if id(value) in seen:
         return False
@@ -462,6 +469,10 @@ def _reaches_module(value, module_ids, seen) -> bool:
         refs = tuple(value.values())
     elif isinstance(value, (list, tuple, set, frozenset)):
         refs = tuple(value)
+    elif not isinstance(value, (type, torch.Tensor)) and hasattr(
+        value, "__dict__"
+    ):
+        refs = tuple(vars(value).values())
     else:
         return False
     return any(_reaches_module(ref, module_ids, seen) for ref in refs)
@@ -471,8 +482,10 @@ def isolated_module_view(model):
     """Isolate metadata-only execution without copying weights.
 
     Raises:
-        ModuleViewEscapeError: if a module stores a function that closes
-            over a module of the tree. Running it would reach the caller's
+        ModuleViewEscapeError: if a module stores a callable that reaches
+            a module of the tree, such as a closure over it, a callable
+            object holding it or a method of such an object. Running it
+            would reach the caller's
             module instead of the view, so the caller must not rely on the
             view for isolation (see `module_view_isolates`).
     """
@@ -520,6 +533,18 @@ def isolated_module_view(model):
             raise ModuleViewEscapeError(
                 f"{value.__qualname__} closes over a module of the exported"
                 " model"
+            )
+        elif (
+            callable(value)
+            and not isinstance(value, (type, torch.Tensor, FunctionType))
+            and _reaches_module(value, module_ids, set())
+        ):
+            # A callable object such as `forward = Wrapper(module)`, or a
+            # method of a helper holding the module, runs on the caller's
+            # module whatever the view holds.
+            raise ModuleViewEscapeError(
+                f"{type(value).__qualname__} instance reaches a module of the"
+                " exported model"
             )
         elif kind in (dict, OrderedDict):
             result = kind()

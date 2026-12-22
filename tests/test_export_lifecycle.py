@@ -1813,6 +1813,49 @@ def test_global_saved_forward_is_not_isolated(monkeypatch):
     assert not module_view_isolates(nn.Sequential(layer))
 
 
+def _global_in_lambda(*args):
+    # The global is read by the lambda's own code, not by this function's.
+    return (lambda: _GLOBAL_SAVED_FORWARD)()(*args)
+
+
+def test_global_read_in_nested_code_is_not_isolated(monkeypatch):
+    layer = nn.Linear(2, 2)
+    monkeypatch.setitem(globals(), "_GLOBAL_SAVED_FORWARD", layer.forward)
+    layer.forward = _global_in_lambda
+    assert not module_view_isolates(nn.Sequential(layer))
+
+
+class _Delegate:
+    def __init__(self, target):
+        self.target = target
+
+    def __call__(self, *args):
+        return self.target(*args)
+
+    def run(self, *args):
+        return self.target(*args)
+
+
+@pytest.mark.parametrize(
+    "replace",
+    [lambda delegate: delegate, lambda delegate: delegate.run],
+    ids=["callable_object", "helper_method"],
+)
+def test_callable_reaching_module_is_not_isolated(replace):
+    layer, outer = nn.Linear(2, 2), nn.Identity()
+    outer.forward = replace(_Delegate(layer))
+    model = nn.Sequential(layer, outer)
+    with pytest.raises(ModuleViewEscapeError, match="reaches a module"):
+        isolated_module_view(model)
+    assert not module_view_isolates(model)
+
+
+def test_callable_hook_on_unrelated_state_is_isolated():
+    layer = nn.Linear(2, 2)
+    layer.register_forward_pre_hook(_Delegate(lambda inputs: inputs))
+    assert module_view_isolates(nn.Sequential(layer))
+
+
 class _CounterWithLargeState(nn.Module):
     """A counter the forward updates next to a large read-only buffer."""
 
@@ -1968,6 +2011,22 @@ def test_off_updates_buffers_of_an_inference_model(tmp_path):
         frontend=Frontend.JIT,
         restore_buffers="off",
     )
+    assert model.counter.is_inference()
+    assert model.counter.item() == 1
+
+
+def test_inference_buffer_without_storage_stays_read_only():
+    # A nested tensor cannot be aliased: it is left alone, and the other
+    # inference buffers stay writable during the forward.
+    with torch.inference_mode():
+        model = _CounterWithUnusedState()
+        ragged = torch.nested.nested_tensor([torch.ones(2), torch.ones(3)])
+        model.register_buffer("ragged", ragged)
+    with model_state.preserve_model_state(
+        model, buffer_restore=model_state.BufferRestore.OFF
+    ):
+        model(torch.ones(4))
+    assert model.ragged is ragged
     assert model.counter.is_inference()
     assert model.counter.item() == 1
 
