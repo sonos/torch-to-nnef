@@ -78,7 +78,8 @@ is kept beside it with a `.check-failed` marker, for example
 drift. An earlier failed archive is replaced; an earlier nonempty failed
 directory is left alone and the next one is named `model.check-failed_1.nnef`.
 Pass `on_check_failure=OnCheckFailure.DISCARD` (`"discard"`) to remove it
-instead. A failure while writing the artifact always removes it.
+instead. A failure while writing the artifact always removes it, and so does
+an error that keeps the check from running, such as a failed Tract download.
 See [`OnCheckFailure`](../../reference/torch_to_nnef/nnef_io/publication/#torch_to_nnef.nnef_io.publication.OnCheckFailure)
 for the naming rules of the kept artifact.
 

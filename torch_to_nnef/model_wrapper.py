@@ -444,14 +444,25 @@ def _closure_refs(func: FunctionType):
         for instruction in dis.get_instructions(code):
             name = instruction.argval
             if (
-                instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME")
-                and name in func.__globals__
+                instruction.opname not in ("LOAD_GLOBAL", "LOAD_NAME")
+                or name not in func.__globals__
             ):
-                yield func.__globals__[name]
+                continue
+            value = func.__globals__[name]
+            yield value
+            if isinstance(value, ModuleType):
+                # `mymod.MODEL`: follow only the attribute names the code
+                # reads, never the whole Python module.
+                attributes = vars(value)
+                yield from (
+                    attributes[attr]
+                    for attr in code.co_names
+                    if attr in attributes
+                )
 
 
 def _attributes(value):
-    """Return what calling a method or callable object of value can read."""
+    """Return the attributes code that reaches value can read."""
     if isinstance(value, (type, ModuleType, torch.Tensor)):
         # Classes and Python modules lead to the whole import graph.
         return ()
@@ -469,9 +480,9 @@ def _reaches_module(value, module_ids, seen) -> bool:
     or a list of them. Follow those references, including nested closures,
     so such a wrapper is not mistaken for one the view isolates. Calling a
     bound method or a callable object runs code that can read any attribute
-    of its owner, so the attributes of those objects are searched too. Data
-    objects, classes and Python modules are not: they would lead to the
-    whole import graph, and their attributes are not part of the view.
+    of its owner, and a holder object can be nested in another, so the
+    attributes of every object are searched too. Classes and Python modules
+    are not: they would lead to the whole import graph.
     """
     if id(value) in seen:
         return False
@@ -490,10 +501,8 @@ def _reaches_module(value, module_ids, seen) -> bool:
         refs = tuple(value)
     elif isinstance(value, weakref.ref):
         refs = (value(),)
-    elif callable(value):
-        refs = _attributes(value)
     else:
-        return False
+        refs = _attributes(value)
     return any(_reaches_module(ref, module_ids, seen) for ref in refs)
 
 
@@ -566,8 +575,8 @@ def isolated_module_view(model):
                 " exported model"
             )
         elif not callable(value) and any(
-            # A holder such as `SimpleNamespace(root=parent)`: its own
-            # attributes are searched, not the objects behind them.
+            # A holder such as `SimpleNamespace(root=parent)`, possibly
+            # nested in another one.
             _reaches_module(ref, module_ids, set())
             for ref in _attributes(value)
         ):

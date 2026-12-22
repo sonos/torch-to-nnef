@@ -14,7 +14,11 @@ from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
+    T2NErrorKhronosInterpreterDiffValue,
+    T2NErrorKhronosNNEFModuleLoad,
     T2NErrorNotImplemented,
+    T2NErrorTract,
+    T2NErrorTractDownload,
 )
 from torch_to_nnef.frontend import Frontend, resolve_frontend
 from torch_to_nnef.inference_target import InferenceTarget
@@ -661,6 +665,24 @@ def _resolve_buffer_restore(
     return buffer_restore if runs_real_model else BufferRestore.OFF
 
 
+def _is_check_failure(exc: BaseException) -> bool:
+    """Tell whether the output check ran and rejected the artifact.
+
+    Other errors, such as a failed Tract download, a missing binary or a
+    bug, mean that no check ran: the artifact is unverified, not failed.
+    """
+    if isinstance(exc, T2NErrorTractDownload):
+        return False
+    return isinstance(
+        exc,
+        (
+            T2NErrorTract,
+            T2NErrorKhronosNNEFModuleLoad,
+            T2NErrorKhronosInterpreterDiffValue,
+        ),
+    )
+
+
 def _handle_check_failure(
     exc: BaseException,
     on_check_failure: OnCheckFailure,
@@ -669,6 +691,16 @@ def _handle_check_failure(
     debug_bundle_path: T.Optional[Path],
 ) -> None:
     """Keep or discard an artifact that failed verification, and say so."""
+    if not _is_check_failure(exc):
+        message = (
+            f"export could not be verified: nothing was published to"
+            f" {exported_filepath} and the staged artifact {staged} is"
+            " removed"
+        )
+        LOGGER.error(message)
+        if hasattr(exc, "add_note"):
+            exc.add_note(message)
+        return
     kept = None
     if on_check_failure == OnCheckFailure.KEEP:
         kept = keep_failed_export(staged, exported_filepath)

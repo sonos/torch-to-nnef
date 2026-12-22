@@ -47,7 +47,9 @@ class OnCheckFailure(str, Enum):
     The artifact was fully serialized, so it is usually worth keeping: a
     small tolerance drift on a long export should not cost the whole run.
     An artifact whose serialization failed is incomplete and is always
-    removed, whatever this setting.
+    removed, whatever this setting. So is one whose check could not run,
+    for example when the Tract binary cannot be downloaded: it was never
+    verified, and a `.check-failed` name would say it was.
 
     Kept artifact naming inserts `.check-failed` before `.nnef`, so the
     `.nnef`, `.nnef.tar` or `.nnef.tgz` ending tract reads is unchanged:

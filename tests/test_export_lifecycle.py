@@ -22,8 +22,10 @@ from torch_to_nnef import (
 )
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
+    T2NErrorIOPytorchTractNotISO,
     T2NErrorKhronosNNEFModuleLoad,
     T2NErrorNotImplemented,
+    T2NErrorTractDownload,
 )
 from torch_to_nnef.inference_target import khronos
 from torch_to_nnef.model_wrapper import (
@@ -44,6 +46,10 @@ _requires_write_tracking = pytest.mark.skipif(
 
 def _fail(*args, **kwargs):
     raise RuntimeError("injected failure")
+
+
+def _fail_check(*args, **kwargs):
+    raise T2NErrorIOPytorchTractNotISO("injected check failure")
 
 
 @pytest.mark.parametrize("compression", [None, 0, 1])
@@ -838,9 +844,9 @@ def test_dangling_symlink_rejected_before_forward(tmp_path, compression):
 
 def test_failed_verification_names_destination(tmp_path, monkeypatch, caplog):
     target = TractNNEF.latest()
-    monkeypatch.setattr(target, "post_export", _fail)
+    monkeypatch.setattr(target, "post_export", _fail_check)
     path = tmp_path / "model.nnef"
-    with pytest.raises(RuntimeError, match="injected failure"):
+    with pytest.raises(T2NErrorIOPytorchTractNotISO, match="injected check"):
         export_model_to_nnef(
             nn.Linear(4, 3),
             torch.randn(2, 4),
@@ -1421,7 +1427,7 @@ def test_jit_meta_probe_does_not_poison_real_trace(tmp_path):
 
 def _failed_check_export(path, compression, policy=OnCheckFailure.KEEP):
     target = TractNNEF.latest()
-    target.post_export = _fail
+    target.post_export = _fail_check
     return export_model_to_nnef(
         nn.Linear(4, 3).eval(),
         torch.randn(2, 4),
@@ -1447,7 +1453,9 @@ def test_failed_check_keeps_artifact_beside_destination(
     if compression is not None:
         previous = _export_linear(path, compression)
         original = previous.read_bytes()
-    with pytest.raises(RuntimeError, match="injected failure") as caught:
+    with pytest.raises(
+        T2NErrorIOPytorchTractNotISO, match="injected check"
+    ) as caught:
         _failed_check_export(path, compression)
     kept = tmp_path / kept_name
     if compression is None:
@@ -1469,7 +1477,7 @@ def test_failed_check_replaces_earlier_failed_archive(tmp_path, compression):
     suffix = ".tgz" if compression else ".tar"
     kept = tmp_path / f"model.check-failed.nnef{suffix}"
     kept.write_bytes(b"stale")
-    with pytest.raises(RuntimeError, match="injected failure"):
+    with pytest.raises(T2NErrorIOPytorchTractNotISO, match="injected check"):
         _failed_check_export(path, compression)
     assert sorted(p.name for p in tmp_path.iterdir()) == [kept.name]
     assert tarfile.is_tarfile(kept)
@@ -1480,7 +1488,7 @@ def test_failed_check_never_merges_into_earlier_failed_directory(tmp_path):
     earlier = tmp_path / "model.check-failed.nnef"
     earlier.mkdir()
     (earlier / "user.txt").write_text("keep me")
-    with pytest.raises(RuntimeError, match="injected failure"):
+    with pytest.raises(T2NErrorIOPytorchTractNotISO, match="injected check"):
         _failed_check_export(path, None)
     assert sorted(p.name for p in earlier.iterdir()) == ["user.txt"]
     assert (earlier / "user.txt").read_text() == "keep me"
@@ -1491,7 +1499,7 @@ def test_failed_check_never_merges_into_earlier_failed_directory(tmp_path):
 def test_failed_check_fills_an_empty_failed_directory(tmp_path):
     path = tmp_path / "model.nnef"
     (tmp_path / "model.check-failed.nnef").mkdir()
-    with pytest.raises(RuntimeError, match="injected failure"):
+    with pytest.raises(T2NErrorIOPytorchTractNotISO, match="injected check"):
         _failed_check_export(path, None)
     assert (tmp_path / "model.check-failed.nnef" / "graph.nnef").is_file()
     assert sorted(p.name for p in tmp_path.iterdir()) == [
@@ -1501,7 +1509,7 @@ def test_failed_check_fills_an_empty_failed_directory(tmp_path):
 
 @pytest.mark.parametrize("compression", [None, 0])
 def test_failed_check_discard_leaves_nothing(tmp_path, compression):
-    with pytest.raises(RuntimeError, match="injected failure"):
+    with pytest.raises(T2NErrorIOPytorchTractNotISO, match="injected check"):
         _failed_check_export(tmp_path / "model.nnef", compression, "discard")
     assert not list(tmp_path.iterdir())
 
@@ -1511,11 +1519,35 @@ def test_failed_keep_still_raises_check_error(tmp_path, monkeypatch, caplog):
         raise OSError(errno.EXDEV, "cross-device")
 
     monkeypatch.setattr(publication.os, "replace", refuse)
-    with pytest.raises(RuntimeError, match="injected failure"):
+    with pytest.raises(T2NErrorIOPytorchTractNotISO, match="injected check"):
         _failed_check_export(tmp_path / "model.nnef", 0)
     assert not list(tmp_path.iterdir())
     assert "could not keep the artifact" in caplog.text
     assert "staged artifact" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("injected failure"), T2NErrorTractDownload("offline")],
+    ids=["bug", "download"],
+)
+def test_check_that_could_not_run_keeps_nothing(tmp_path, caplog, error):
+    # No check ran: a `.check-failed` artifact would claim one did.
+    def unverified(*args, **kwargs):
+        raise error
+
+    target = TractNNEF.latest()
+    target.post_export = unverified
+    with pytest.raises(type(error)):
+        export_model_to_nnef(
+            nn.Linear(4, 3).eval(),
+            torch.randn(2, 4),
+            tmp_path / "model.nnef",
+            target,
+            compression_level=0,
+        )
+    assert not list(tmp_path.iterdir())
+    assert "could not be verified" in caplog.text
 
 
 def test_unknown_check_failure_policy_rejected_before_forward(tmp_path):
@@ -1884,6 +1916,29 @@ def test_reference_to_parent_is_not_isolated(refer):
     with pytest.raises(ModuleViewEscapeError, match="module of the exported"):
         isolated_module_view(model)
     assert not module_view_isolates(model)
+
+
+def test_nested_holder_of_parent_is_not_isolated():
+    layer, child = nn.Linear(2, 2), nn.Identity()
+    model = nn.Sequential(layer, child)
+    child.ctx = types.SimpleNamespace(inner=types.SimpleNamespace(root=model))
+    assert not module_view_isolates(model)
+
+
+_HOLDER_MODULE = None
+
+
+def _reads_module_attribute(x):
+    return _HOLDER_MODULE.MODEL(x)
+
+
+def test_model_read_through_a_python_module_is_not_isolated(monkeypatch):
+    layer = nn.Linear(2, 2)
+    holder = types.ModuleType("holder")
+    holder.MODEL = layer
+    monkeypatch.setitem(globals(), "_HOLDER_MODULE", holder)
+    layer.fn = _reads_module_attribute
+    assert not module_view_isolates(nn.Sequential(layer))
 
 
 def test_holder_of_unrelated_state_is_isolated():
