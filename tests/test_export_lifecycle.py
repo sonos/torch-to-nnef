@@ -1,5 +1,6 @@
 """Exports preserve the caller's model and the last usable artifact."""
 
+import collections
 import errno
 import functools
 import os
@@ -1916,6 +1917,25 @@ def test_reference_to_parent_is_not_isolated(refer):
     with pytest.raises(ModuleViewEscapeError, match="module of the exported"):
         isolated_module_view(model)
     assert not module_view_isolates(model)
+
+
+_Pair = collections.namedtuple("_Pair", ["encoder"])
+
+
+@pytest.mark.parametrize(
+    "hold",
+    [
+        lambda module: collections.defaultdict(list, encoder=module),
+        _Pair,
+    ],
+    ids=["defaultdict", "namedtuple"],
+)
+def test_container_subclass_holding_a_module_is_not_isolated(hold):
+    layer, child = nn.Linear(2, 2), nn.Identity()
+    child.registry = hold(layer)
+    model = nn.Sequential(layer, child)
+    with pytest.raises(ModuleViewEscapeError, match="reaches a module"):
+        isolated_module_view(model)
 
 
 def test_nested_holder_of_parent_is_not_isolated():

@@ -562,28 +562,6 @@ def isolated_module_view(model):
                 f"{value.__qualname__} closes over a module of the exported"
                 " model"
             )
-        elif (
-            callable(value)
-            and not isinstance(value, (type, torch.Tensor, FunctionType))
-            and _reaches_module(value, module_ids, set())
-        ):
-            # A callable object such as `forward = Wrapper(module)`, a
-            # method of a helper holding the module, or a weak reference to
-            # it, reaches the caller's module whatever the view holds.
-            raise ModuleViewEscapeError(
-                f"{type(value).__qualname__} instance reaches a module of the"
-                " exported model"
-            )
-        elif not callable(value) and any(
-            # A holder such as `SimpleNamespace(root=parent)`, possibly
-            # nested in another one.
-            _reaches_module(ref, module_ids, set())
-            for ref in _attributes(value)
-        ):
-            raise ModuleViewEscapeError(
-                f"{type(value).__qualname__} refers to a module of the"
-                " exported model"
-            )
         elif kind in (dict, OrderedDict):
             result = kind()
             memo[id(value)] = result
@@ -596,6 +574,18 @@ def isolated_module_view(model):
             memo[id(value)] = value.copy()
         elif kind is tuple:
             memo[id(value)] = tuple(private(item) for item in value)
+        elif kind is not FunctionType and _reaches_module(
+            value, module_ids, set()
+        ):
+            # Anything else is shared with the caller, so it must not reach
+            # the caller's modules: a callable object such as `forward =
+            # Wrapper(module)`, a method of a helper holding the module, a
+            # weak reference, a holder such as `SimpleNamespace(root=...)`,
+            # or a container subclass such as a defaultdict or namedtuple.
+            raise ModuleViewEscapeError(
+                f"{kind.__qualname__} instance reaches a module of the"
+                " exported model"
+            )
         else:
             # Tensor payloads (including offloaded weights) stay shared.
             return value
