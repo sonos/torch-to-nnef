@@ -1938,6 +1938,36 @@ def test_container_subclass_holding_a_module_is_not_isolated(hold):
         isolated_module_view(model)
 
 
+_GLOBAL_CHILD = None
+
+
+def _forward_through_global(self, x):
+    return _GLOBAL_CHILD(x)
+
+
+def test_method_reading_a_submodule_global_is_not_isolated(monkeypatch):
+    # The owner is rebound to the view, but the global stays the caller's.
+    root = nn.Sequential(nn.Linear(2, 2))
+    monkeypatch.setitem(globals(), "_GLOBAL_CHILD", root[0])
+    root.forward = types.MethodType(_forward_through_global, root)
+    assert not module_view_isolates(root)
+
+
+def test_set_holding_a_module_is_not_isolated():
+    layer, child = nn.Linear(2, 2), nn.Identity()
+    child.group = {layer}
+    assert not module_view_isolates(nn.Sequential(layer, child))
+
+
+def test_long_object_chain_does_not_exhaust_the_stack():
+    chain = None
+    for _ in range(5000):
+        chain = types.SimpleNamespace(next=chain)
+    layer = nn.Linear(2, 2)
+    layer.chain = chain
+    assert module_view_isolates(nn.Sequential(layer))
+
+
 def test_nested_holder_of_parent_is_not_isolated():
     layer, child = nn.Linear(2, 2), nn.Identity()
     model = nn.Sequential(layer, child)
@@ -2186,6 +2216,29 @@ def test_inference_buffer_without_alias_is_written_in_inference_mode(
     export_model_to_nnef(model, torch.ones(4), tmp_path / "q.nnef", target)
     assert list(tmp_path.glob("q.nnef*"))
     assert model.modes[0] is True
+
+
+class _ScalesInputInPlace(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lin = nn.Linear(3, 3)
+
+    def forward(self, x):
+        x.mul_(2)
+        return self.lin(x)
+
+
+def test_export_inside_inference_mode_updates_inputs_in_place(tmp_path):
+    target = KhronosNNEF.latest()
+    target.check_io = False
+    with torch.inference_mode():
+        export_model_to_nnef(
+            _ScalesInputInPlace().eval(),
+            torch.ones(2, 3),
+            tmp_path / "scale.nnef",
+            target,
+        )
+    assert list(tmp_path.glob("scale.nnef*"))
 
 
 def test_placeholder_registered_under_new_name_is_dropped():

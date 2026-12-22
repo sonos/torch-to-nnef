@@ -22,6 +22,7 @@ import torch
 from torch import nn
 from torch.onnx import TrainingMode  # type: ignore
 from torch.onnx.utils import select_model_mode_for_export  # type: ignore
+from torch.utils._pytree import tree_map
 
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
@@ -482,28 +483,34 @@ def _reaches_module(value, module_ids, seen) -> bool:
     bound method or a callable object runs code that can read any attribute
     of its owner, and a holder object can be nested in another, so the
     attributes of every object are searched too. Classes and Python modules
-    are not: they would lead to the whole import graph.
+    are not: they would lead to the whole import graph. The walk keeps its
+    own stack: a long chain of objects must not exhaust Python's.
     """
-    if id(value) in seen:
-        return False
-    seen.add(id(value))
-    if id(value) in module_ids:
-        return True
-    if isinstance(value, MethodType):
-        refs = (value.__self__, value.__func__, *_attributes(value.__self__))
-    elif isinstance(value, functools.partial):
-        refs = (value.func, *value.args, *value.keywords.values())
-    elif isinstance(value, FunctionType):
-        refs = tuple(_closure_refs(value))
-    elif isinstance(value, dict):
-        refs = tuple(value.values())
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        refs = tuple(value)
-    elif isinstance(value, weakref.ref):
-        refs = (value(),)
-    else:
-        refs = _attributes(value)
-    return any(_reaches_module(ref, module_ids, seen) for ref in refs)
+    stack = [value]
+    while stack:
+        value = stack.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if id(value) in module_ids:
+            return True
+        if isinstance(value, MethodType):
+            stack.extend(
+                (value.__self__, value.__func__, *_attributes(value.__self__))
+            )
+        elif isinstance(value, functools.partial):
+            stack.extend((value.func, *value.args, *value.keywords.values()))
+        elif isinstance(value, FunctionType):
+            stack.extend(_closure_refs(value))
+        elif isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            stack.extend(value)
+        elif isinstance(value, weakref.ref):
+            stack.append(value())
+        else:
+            stack.extend(_attributes(value))
+    return False
 
 
 def isolated_module_view(model):
@@ -539,7 +546,17 @@ def isolated_module_view(model):
         kind = type(value)
         if kind is MethodType and id(value.__self__) in memo:
             # Hooks and cached methods can be bound to a different module
-            # in this tree. Leave external callback owners untouched.
+            # in this tree. Leave external callback owners untouched. Only
+            # the owner is rebound: what the function itself reads, such as
+            # a global naming a submodule, stays the caller's.
+            if any(
+                _reaches_module(ref, module_ids, set())
+                for ref in _closure_refs(value.__func__)
+            ):
+                raise ModuleViewEscapeError(
+                    f"{value.__func__.__qualname__} reads a module of the"
+                    " exported model"
+                )
             memo[id(value)] = MethodType(
                 value.__func__, memo[id(value.__self__)]
             )
@@ -570,7 +587,7 @@ def isolated_module_view(model):
             result = []
             memo[id(value)] = result
             result.extend(private(item) for item in value)
-        elif kind is set:
+        elif kind is set and not _reaches_module(value, module_ids, set()):
             memo[id(value)] = value.copy()
         elif kind is tuple:
             memo[id(value)] = tuple(private(item) for item in value)
@@ -610,10 +627,19 @@ def module_view_isolates(model) -> bool:
     """
     try:
         isolated_module_view(model)
-    except ModuleViewEscapeError as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        # An escape, or an object the view cannot copy: either way, fall
+        # back to the model itself.
         LOGGER.info("metadata-only forward runs on the model itself: %s", exc)
         return False
     return True
+
+
+def _writable_copy(value):
+    if isinstance(value, torch.Tensor) and value.is_inference():
+        with torch.inference_mode(False):
+            return value.clone()
+    return value
 
 
 def _try_forward(model, args, inference=False):
@@ -635,10 +661,16 @@ def infer_outputs_via_forward(
 ):
     """Infer the output structure with eager or metadata-only inputs.
 
-    inference_mode runs the eager forward in inference mode, for a model
-    holding inference buffers it can only update there.
+    inference_mode runs the forward in inference mode, for a model holding
+    inference buffers it can only update there.
     """
     args = ensure_tuple_io(args)
+    if not inference_mode:
+        # Inputs made in inference mode can only be updated there, and a
+        # probe in inference mode would make what the forward creates, such
+        # as lazy weights, inference tensors too. Probe on normal copies of
+        # them instead, which also keeps in-place updates off the caller's.
+        args = tree_map(_writable_copy, args)
 
     def _to_meta(a):
         if isinstance(a, torch.Tensor):
@@ -648,11 +680,15 @@ def infer_outputs_via_forward(
     def _meta_forward():
         try:
             view = isolated_module_view(model)
-        except ModuleViewEscapeError:
+        except Exception:  # pylint: disable=broad-exception-caught
             # Same as before views existed: meta inputs cannot update real
             # tensors in place, and the exporter restores registrations.
             view = model
-        return _try_forward(view, tuple(_to_meta(a) for a in args))
+        # Made outside the caller's inference mode unless the probe runs in
+        # it, so that the forward can update them in place.
+        with torch.inference_mode(inference_mode):
+            meta_args = tuple(_to_meta(a) for a in args)
+        return _try_forward(view, meta_args, inference=inference_mode)
 
     if skip_eager_forward:
         try:
