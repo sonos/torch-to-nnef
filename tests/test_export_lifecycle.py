@@ -1813,6 +1813,25 @@ def test_global_saved_forward_is_not_isolated(monkeypatch):
     assert not module_view_isolates(nn.Sequential(layer))
 
 
+def _reads_os(x):
+    return x if os.sep else -x
+
+
+def _reads_attribute(x):
+    # An attribute name, not the global of the same name.
+    return x._GLOBAL_SAVED_FORWARD
+
+
+@pytest.mark.parametrize("function", [_reads_os, _reads_attribute])
+def test_names_a_function_does_not_load_are_not_searched(monkeypatch, function):
+    # The model is reachable from `os` through `sys.modules` and this
+    # test module, and from a global named like the attribute.
+    layer = nn.Linear(2, 2)
+    monkeypatch.setitem(globals(), "_GLOBAL_SAVED_FORWARD", layer)
+    layer.fn = function
+    assert module_view_isolates(nn.Sequential(layer))
+
+
 def _global_in_lambda(*args):
     # The global is read by the lambda's own code, not by this function's.
     return (lambda: _GLOBAL_SAVED_FORWARD)()(*args)
@@ -2015,6 +2034,32 @@ def test_off_updates_buffers_of_an_inference_model(tmp_path):
     assert model.counter.item() == 1
 
 
+class _ReplacesInferenceBuffers(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("first", torch.zeros(2))
+        self.register_buffer("second", torch.zeros(2))
+
+    def forward(self, x):
+        # Freeing the writable alias of `first` lets the next tensor take
+        # its id.
+        self.first = x + 1
+        self.second = x + 2
+        return x
+
+
+def test_tensors_assigned_over_inference_buffers_are_kept():
+    with torch.inference_mode():
+        model = _ReplacesInferenceBuffers()
+    first, second = model.first, model.second
+    with model_state.preserve_model_state(model):
+        model(torch.ones(2))
+    assert model.first is not first
+    assert model.second is not second
+    assert torch.equal(model.first, torch.full((2,), 2.0))
+    assert torch.equal(model.second, torch.full((2,), 3.0))
+
+
 def test_inference_buffer_without_storage_stays_read_only():
     # A nested tensor cannot be aliased: it is left alone, and the other
     # inference buffers stay writable during the forward.
@@ -2083,6 +2128,29 @@ def test_on_write_reports_an_unseen_write(caplog):
         model.state.add_(1)
     assert torch.equal(model.state, torch.ones(2))
     assert "restore_buffers='copy'" in caplog.text
+
+
+class _ScriptedCounterWithBranch(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("state", torch.zeros(3))
+
+    def forward(self, x):
+        self.state.add_(1.0)
+        # A data-dependent branch, which hardening folds by running it.
+        if bool(x.sum() > 0):
+            return x + self.state
+        return x - self.state
+
+
+@_requires_write_tracking
+def test_hardening_a_scripted_model_restores_its_buffers(tmp_path, caplog):
+    model = torch.jit.script(_ScriptedCounterWithBranch())
+    target = KhronosNNEF.latest()
+    target.check_io = False
+    export_model_to_nnef(model, torch.ones(3), tmp_path / "s.nnef", target)
+    assert torch.equal(model.state, torch.zeros(3))
+    assert "restore_buffers='copy'" not in caplog.text
 
 
 def test_copy_restores_writes_the_probe_missed(tmp_path):

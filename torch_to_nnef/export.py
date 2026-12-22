@@ -425,7 +425,10 @@ def export_model_to_nnef(
                 "harden_jit_for_export. Pass auto_harden_jit=False to "
                 "drive the chain manually."
             )
-            model = harden_jit_for_export(model, args)
+            # Folding interprets the graph on the caller's buffers: copy
+            # them on their first write, as during the eager probe.
+            with model_state.watch_writes():
+                model = harden_jit_for_export(model, args)
 
         model, outs = _probe_outputs(
             model,

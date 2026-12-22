@@ -294,9 +294,11 @@ def _enable_buffer_updates(modules, originals):
     # Give it a writable alias with the same storage, offset and strides.
     # Every restore mode needs it, OFF included: the probe runs outside
     # inference mode even when the model was built inside it. Fills
-    # `originals` with each view's buffer, by the view's id. A buffer that
-    # cannot be aliased, such as a tensor subclass without storage, stays
-    # as it is: only a forward writing to it in place would then fail.
+    # `originals` with each view and its buffer, by the view's id. Holding
+    # the view keeps its id from being reused by a tensor the forward
+    # assigns once the view is replaced. A buffer that cannot be aliased,
+    # such as a nested tensor, stays as it is: only a forward writing to it
+    # in place would then fail.
     views = {}
     with torch.inference_mode(False), torch.no_grad():
         for module in modules:
@@ -324,7 +326,7 @@ def _enable_buffer_updates(modules, originals):
                 except (RuntimeError, TypeError) as exc:
                     LOGGER.info("inference buffer stays read-only: %s", exc)
                     continue
-                originals[id(view)] = value
+                originals[id(view)] = (view, value)
 
 
 _MISSING = object()
@@ -361,7 +363,9 @@ def _restore_registrations(slots, originals):
         for name, value in list(mapping.items()):
             old = before.get(name, _MISSING)
             plain = _unwrapped(value)
-            plain = originals.get(id(plain), plain)
+            view, original = originals.get(id(plain), (None, None))
+            if view is plain:
+                plain = original
             if plain is not old and _built_by_forward(plain):
                 mapping[name] = plain
             elif old is not _MISSING:

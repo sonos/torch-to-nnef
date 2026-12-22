@@ -6,6 +6,7 @@ ie: Cases where inputs or outputs of a model contains:
 """
 
 import contextlib
+import dis
 import functools
 import logging as log
 import typing as T
@@ -13,7 +14,7 @@ from collections import OrderedDict
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
-from types import CodeType, FunctionType, MethodType
+from types import CodeType, FunctionType, MethodType, ModuleType
 
 import numpy as np
 import torch
@@ -422,9 +423,9 @@ def _closure_refs(func: FunctionType):
 
     Globals count too: a script-level `orig = model.forward` used inside a
     replacement forward reaches the module just like a closure cell. Only
-    names the code itself reads are looked up; a name that is not a global
-    there is skipped. A false positive only turns isolation off, which is
-    the safe fallback.
+    names the code loads as globals are looked up, not attribute names
+    such as `self.model`. A false positive only turns isolation off, which
+    is the safe fallback.
     """
     for cell in func.__closure__ or ():
         try:
@@ -439,9 +440,24 @@ def _closure_refs(func: FunctionType):
     while codes:
         code = codes.pop()
         codes.extend(c for c in code.co_consts if isinstance(c, CodeType))
-        for name in code.co_names:
-            if name in func.__globals__:
+        for instruction in dis.get_instructions(code):
+            name = instruction.argval
+            if (
+                instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+                and name in func.__globals__
+            ):
                 yield func.__globals__[name]
+
+
+def _attributes(value):
+    """Return what calling a method or callable object of value can read."""
+    if isinstance(value, (type, ModuleType, torch.Tensor)):
+        # Classes and Python modules lead to the whole import graph.
+        return ()
+    try:
+        return tuple(vars(value).values())
+    except TypeError:  # no __dict__
+        return ()
 
 
 def _reaches_module(value, module_ids, seen) -> bool:
@@ -452,7 +468,9 @@ def _reaches_module(value, module_ids, seen) -> bool:
     or a list of them. Follow those references, including nested closures,
     so such a wrapper is not mistaken for one the view isolates. Calling a
     bound method or a callable object runs code that can read any attribute
-    of its owner, so the attributes of those objects are searched too.
+    of its owner, so the attributes of those objects are searched too. Data
+    objects, classes and Python modules are not: they would lead to the
+    whole import graph, and their attributes are not part of the view.
     """
     if id(value) in seen:
         return False
@@ -460,7 +478,7 @@ def _reaches_module(value, module_ids, seen) -> bool:
     if id(value) in module_ids:
         return True
     if isinstance(value, MethodType):
-        refs = (value.__self__, value.__func__)
+        refs = (value.__self__, value.__func__, *_attributes(value.__self__))
     elif isinstance(value, functools.partial):
         refs = (value.func, *value.args, *value.keywords.values())
     elif isinstance(value, FunctionType):
@@ -469,10 +487,8 @@ def _reaches_module(value, module_ids, seen) -> bool:
         refs = tuple(value.values())
     elif isinstance(value, (list, tuple, set, frozenset)):
         refs = tuple(value)
-    elif not isinstance(value, (type, torch.Tensor)) and hasattr(
-        value, "__dict__"
-    ):
-        refs = tuple(vars(value).values())
+    elif callable(value):
+        refs = _attributes(value)
     else:
         return False
     return any(_reaches_module(ref, module_ids, seen) for ref in refs)
