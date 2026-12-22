@@ -1558,7 +1558,6 @@ class MoEFFNExtractor(ModuleInfoExtractor):
 
     MODULE_CLASS: T.Type[nn.Module] = MoEFFN
     SKIP_SHAPE_REPLAY = True
-    PRESERVE_EXPORT_CALL = False
     # Only verified single-output blocks. Other families can return a
     # tuple (sometimes depending on the transformers version) and keep
     # their real trace so JIT sees the caller's actual Python interface.

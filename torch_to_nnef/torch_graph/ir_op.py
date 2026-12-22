@@ -135,6 +135,9 @@ from torch_to_nnef.torch_graph.torch_const import (
 )
 from torch_to_nnef.utils import ReactiveNamedItemDict
 
+if T.TYPE_CHECKING:
+    from torch_to_nnef.op.custom_extractors.base import ExportBinding
+
 LOGGER = logging.getLogger(__name__)
 
 # View/shape ops whose output aliases a constant/opaque input and must not be
@@ -727,6 +730,7 @@ class TorchOp:
     op_ref: T.Optional[T.Callable]  # multiple ins and outs possible
     call_name: T.Optional[str]
     skip_shape_replay: bool = False
+    export_binding: T.Optional["ExportBinding"] = None
 
     def __hash__(self):
         # cache for speed-up

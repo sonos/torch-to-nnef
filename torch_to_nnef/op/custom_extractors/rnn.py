@@ -31,8 +31,6 @@ class _RNNMixin:
       `emit_rnn_via_fragment`.
     """
 
-    PRESERVE_EXPORT_CALL = False
-
     def _tensor_params_fn(self):
         """Return the matching `_*_tensor_params` callable.
 
@@ -375,7 +373,6 @@ class LSTMCellExtractor(ModuleInfoExtractor):
     """
 
     MODULE_CLASS = nn.LSTMCell
-    PRESERVE_EXPORT_CALL = False
 
     def ordered_args(self, torch_graph):
         """Reorder args so the first one is `input` (shape (B, input_size)).
@@ -567,7 +564,6 @@ class GRUCellExtractor(ModuleInfoExtractor):
     """Keep the GRUCell boundary that JIT would otherwise decompose."""
 
     MODULE_CLASS = nn.GRUCell
-    PRESERVE_EXPORT_CALL = False
 
     def convert_to_nnef(
         self,

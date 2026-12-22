@@ -25,7 +25,10 @@ from torch_to_nnef.exceptions import (
 )
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op import helper
-from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+from torch_to_nnef.op.custom_extractors.base import (
+    ExportBinding,
+    ModuleInfoExtractor,
+)
 
 MAMBA2_MIN_TRACT_VERSION = "0.23.11"
 
@@ -79,19 +82,24 @@ class Mamba2RecurrentExtractor(ModuleInfoExtractor):
     MODULE_CLASS = Mamba2RecurrentReified
 
     @classmethod
-    def supports_export_call(cls, module, inputs, outputs, inference_target):
-        return (
+    def bind_export_call(cls, module, inputs, outputs, inference_target):
+        if not (
             isinstance(inference_target, TractNNEF)
             and inference_target.version >= MAMBA2_MIN_TRACT_VERSION
             and _native_shapes(inputs)
-            and cls.outputs_match(outputs, inputs[0], inputs[4])
+        ):
+            return None
+        if (
+            cls.outputs_match(outputs, inputs[0], inputs[4])
             and inputs[0].dtype == inputs[1].dtype == inputs[2].dtype
             and all(
                 t.dtype in (torch.float16, torch.float32)
                 or inference_target.uses_bf16(t.dtype)
                 for t in inputs
             )
-        )
+        ):
+            return ExportBinding(cls)
+        return None
 
     def convert_to_nnef(
         self,

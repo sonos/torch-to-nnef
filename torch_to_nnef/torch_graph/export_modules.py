@@ -5,7 +5,10 @@ from dataclasses import dataclass
 
 import torch
 
-from torch_to_nnef.op.custom_extractors import ModuleInfoExtractor
+from torch_to_nnef.op.custom_extractors import (
+    ExportBinding,
+    ModuleInfoExtractor,
+)
 
 
 def extractable_modules(wrapper):
@@ -13,11 +16,11 @@ def extractable_modules(wrapper):
     hooks = torch.nn.modules.module
     if hooks._global_forward_hooks or hooks._global_forward_pre_hooks:
         return {}
-    registry = ModuleInfoExtractor.get_registry()
+    registry = ModuleInfoExtractor.export_registry()
     result = {}
     for path, module in wrapper.named_modules():
         extractor = registry.get(type(module))
-        if extractor is None or not extractor.PRESERVE_EXPORT_CALL:
+        if extractor is None:
             continue
         if type(module).forward is not extractor.REGISTERED_FORWARD:
             continue
@@ -31,12 +34,8 @@ def extractable_modules(wrapper):
             for child in module.modules()
         ):
             continue
-        result[path] = module
+        result[path] = (module, extractor)
     return result
-
-
-def _settings(module):
-    return tuple(getattr(module, key) for key in module.__constants__)
 
 
 @contextmanager
@@ -45,28 +44,34 @@ def observe_settings(modules):
     stable = modules.copy()
     observations = {}
     with ExitStack() as stack:
-        for path, module in modules.items():
-            if not getattr(module, "__constants__", ()):
+        for path, (module, extractor) in modules.items():
+            if extractor.EXPORT_SETTINGS is None:
                 continue
             observations[path] = []
 
             def record(layer, _args, key=path):
-                observations[key].append(_settings(layer))
+                observations[key].append(modules[key][1].export_settings(layer))
 
             stack.enter_context(module.register_forward_pre_hook(record))
         yield stable
     # Match every invocation against the settings the emitter will read.
     # This also covers temporary changes restored before forward returns.
     for path, values in observations.items():
-        current = _settings(modules[path])
-        if not values or any(value != current for value in values):
+        module, extractor = modules[path]
+        current = extractor.export_settings(module)
+        if (
+            current is None
+            or not values
+            or any(value != current for value in values)
+        ):
             del stable[path]
 
 
-@dataclass
+@dataclass(frozen=True)
 class ModuleCall:
     """One invocation in Python argument and result order."""
 
+    binding: ExportBinding
     module: torch.nn.Module
     path: str
     inputs: tuple
@@ -82,10 +87,11 @@ class ModuleCall:
             for out in self.outputs
         ]
         builder.values.update(zip(self.outputs, outputs, strict=True))
-        extractor = ModuleInfoExtractor.get_by_module(self.module)
-        builder.graph.op_nodes.append(
-            extractor.make_op(self.module, inputs, outputs, scope=self.path)
+        op = self.binding.extractor().make_op(
+            self.module, inputs, outputs, scope=self.path
         )
+        op.export_binding = self.binding
+        builder.graph.op_nodes.append(op)
 
 
 def _tensor_args(args, nodes):
@@ -178,18 +184,18 @@ def module_calls(program, modules, unused, inference_target):
             continue
         if any(out in calls or not _owned_output(out, path) for out in outputs):
             continue
-        module = modules[path]
+        module, extractor = modules[path]
         ordered = list(outputs)
         for i, node in sorted(unused.get(entry.fqn, {}).items()):
             ordered.insert(i, node)
-        extractor = ModuleInfoExtractor.get_by_module(module)
-        if not extractor.supports_export_call(
+        binding = extractor.bind_export_call(
             module,
             tuple(n.meta["val"] for n in inputs),
             tuple(n.meta["val"] for n in ordered),
             inference_target,
-        ):
+        )
+        if binding is None:
             continue
-        call = ModuleCall(module, entry.fqn, inputs, tuple(ordered))
+        call = ModuleCall(binding, module, entry.fqn, inputs, tuple(ordered))
         calls.update(dict.fromkeys(outputs, call))
     return calls

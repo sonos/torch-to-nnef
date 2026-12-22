@@ -43,7 +43,10 @@ from torch_to_nnef.exceptions import (
 )
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op import helper
-from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+from torch_to_nnef.op.custom_extractors.base import (
+    ExportBinding,
+    ModuleInfoExtractor,
+)
 
 LOGGER = logging.getLogger(__name__)
 # 0.23.5 and 0.23.6 only support specialized Qwen single-step kernels.
@@ -237,26 +240,32 @@ class CausalConvUpdateExtractor(ModuleInfoExtractor):
     MODULE_CLASS = CausalConvUpdateReified
 
     @classmethod
-    def supports_export_call(cls, module, inputs, outputs, inference_target):
-        if not isinstance(inference_target, TractNNEF):
-            return False
+    def bind_export_call(cls, module, inputs, outputs, inference_target):
+        if not isinstance(inference_target, TractNNEF) or len(inputs) not in (
+            3,
+            4,
+        ):
+            return None
         minimum = (
             CAUSAL_CONV_BIAS_MIN_TRACT_VERSION
             if len(inputs) == 4
             else GENERAL_GDN_AND_CONV_MIN_VERSION
         )
+        if inference_target.version < minimum or not _native_conv_shapes(
+            *inputs
+        ):
+            return None
         dtype = inputs[0].dtype
-        return (
-            inference_target.version >= minimum
-            and (
+        if (
+            (
                 dtype in (torch.float16, torch.float32)
                 or inference_target.uses_bf16(dtype)
             )
             and all(x.dtype == dtype for x in inputs)
-            and len(inputs) in (3, 4)
-            and _native_conv_shapes(*inputs)
             and cls.outputs_match(outputs, inputs[0], inputs[1])
-        )
+        ):
+            return ExportBinding(cls)
+        return None
 
     @staticmethod
     def _call_original_mod_with_args(mod, *args):
@@ -399,21 +408,23 @@ class GatedDeltaNetRecurrentExtractor(ModuleInfoExtractor):
     MODULE_CLASS = GatedDeltaNetRecurrentReified
 
     @classmethod
-    def supports_export_call(cls, module, inputs, outputs, inference_target):
+    def bind_export_call(cls, module, inputs, outputs, inference_target):
         if not (
             isinstance(inference_target, TractNNEF)
             and inference_target.version >= GENERAL_GDN_AND_CONV_MIN_VERSION
             and inference_target.native_gated_delta_op
             and len(inputs) == 6
         ):
-            return False
+            return None
         # The eager shim normalizes Q/K before upcasting. Tract normalizes
         # in f32, changing mixed-precision accumulation and the returned state.
-        return (
+        if (
             all(t.dtype == torch.float32 for t in inputs)
             and _gdn_shape_error(inputs) is None
             and cls.outputs_match(outputs, inputs[2], inputs[5])
-        )
+        ):
+            return ExportBinding(cls)
+        return None
 
     def convert_to_nnef(
         self,
