@@ -25,6 +25,7 @@ from torch_to_nnef.torch_graph.export_modules import (
     detach_unused_outputs,
     extractable_modules,
     module_calls,
+    observe_settings,
 )
 from torch_to_nnef.torch_graph.export_shapes import (
     ExportShapeContract,
@@ -578,6 +579,7 @@ def capture_export_ir(
         # pylint: disable-next=confusing-with-statement
         with (
             context as (capture_args, originals),
+            observe_settings(modules) as stable_modules,
             plain_named_weights(wrapper) as named_originals,
             PreserveNativeQuantization(),
             PreserveStatistics(),
@@ -612,7 +614,7 @@ def capture_export_ir(
     ] = _native_batch_norm_eval
     unused = detach_unused_outputs(program, modules)
     program = program.run_decompositions(decompositions)
-    calls = module_calls(program, modules, unused, inference_target)
+    calls = module_calls(program, stable_modules, unused, inference_target)
     program.state_dict.update(originals)
     program.state_dict.update(named_originals)
     # Validate generated dynamic_axes Dims like explicit requests: PyTorch

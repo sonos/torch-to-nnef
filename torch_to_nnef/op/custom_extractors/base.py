@@ -24,6 +24,11 @@ class _ModuleInfoRegistery(type):
         # will be the child class
         new_cls = type.__new__(cls, name, bases, attrs)
         if new_cls.MODULE_CLASS is not None:
+            # A class-level patch changes all instances without changing
+            # their type. Keep the implementation this registration covers.
+            new_cls.REGISTERED_FORWARD = staticmethod(
+                new_cls.MODULE_CLASS.forward
+            )
             cls.REGISTRY[new_cls.MODULE_CLASS] = new_cls
         return new_cls
 
@@ -54,13 +59,23 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
     PRESERVE_EXPORT_CALL = True
 
     @classmethod
-    def supports_export_call(cls, module, inputs, inference_target):
+    def supports_export_call(cls, module, inputs, outputs, inference_target):
         """Return False to keep the traced ATen graph for this invocation.
 
-        Inputs are tensor metadata from torch.export. Check target and shape
-        constraints here before dropping the original computation.
+        Inputs and outputs are tensor metadata in Python signature order,
+        including unused results. Check the target and the native operation's
+        contract before dropping the original computation. Declare scalar
+        settings read by the emitter in the module's __constants__.
         """
         return True
+
+    @staticmethod
+    def outputs_match(outputs, *templates):
+        """Check results that inherit shape and dtype from an operand."""
+        return len(outputs) == len(templates) and all(
+            out.dtype == ref.dtype and tuple(out.shape) == tuple(ref.shape)
+            for out, ref in zip(outputs, templates, strict=True)
+        )
 
     def __init__(self):
         if self.MODULE_CLASS is None:

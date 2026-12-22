@@ -9,6 +9,10 @@ from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
 class LocalResponseNormExtractor(ModuleInfoExtractor):
     MODULE_CLASS = nn.LocalResponseNorm
 
+    @classmethod
+    def supports_export_call(cls, module, inputs, outputs, inference_target):
+        return len(inputs) == 1 and cls.outputs_match(outputs, inputs[0])
+
     def convert_to_nnef(
         self,
         g,

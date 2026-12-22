@@ -1,10 +1,13 @@
 """Check module boundaries survive torch.export and graph decomposition."""
 
+import subprocess
+
+import numpy as np
 import pytest
 import torch
 
 from tests.utils import check_model_io_test, expect_tract_op
-from torch_to_nnef import Frontend, TractNNEF
+from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.utils import torch_version
 
 pytestmark = pytest.mark.skipif(
@@ -290,3 +293,82 @@ def test_dead_branch(mode):
             return x + 1
 
     _check_calls(Branch(), (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
+
+
+def test_class_forward_override(monkeypatch):
+    cls = torch.nn.LocalResponseNorm
+    original = cls.forward
+    monkeypatch.setattr(cls, "forward", lambda self, x: original(self, x) * 2)
+    _check_calls(cls(3), (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
+
+
+def test_temporary_module_settings():
+    class Varying(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = torch.nn.LocalResponseNorm(3, alpha=0.2)
+
+        def forward(self, x):
+            first = self.norm(x)
+            self.norm.alpha = 1.5
+            second = self.norm(x)
+            self.norm.alpha = 0.2
+            return first + second
+
+    model = Varying()
+    _check_calls(model, (torch.randn(2, 5, 4),), "tract_onnx_lrn", 0)
+    assert not model.norm._forward_pre_hooks
+
+
+@pytest.mark.parametrize(
+    "value_width,state_dtype,count",
+    [
+        (4, torch.float32, 0),  # rectangular state
+        (8, torch.float16, 0),  # eager state is accumulated and returned in f32
+        (8, torch.float32, 1),
+    ],
+)
+def test_gdn_output_contract(tmp_path, value_width, state_dtype, count):
+    from torch_to_nnef.op.custom_extractors import GatedDeltaNetRecurrentReified
+
+    model = GatedDeltaNetRecurrentReified().eval()
+    gen = torch.Generator().manual_seed(55)
+    args = (
+        torch.randn(1, 3, 2, 8, generator=gen).half(),
+        torch.randn(1, 3, 2, 8, generator=gen).half(),
+        torch.randn(1, 3, 2, value_width, generator=gen).half(),
+        -torch.rand(1, 3, 2, generator=gen),
+        torch.rand(1, 3, 2, generator=gen).half(),
+        torch.randn(1, 2, 8, value_width, generator=gen).to(state_dtype),
+    )
+    # The CLI's default comparison chooses tolerance by output dtype.
+    # Both f32 states include rounding from the half-precision Q/K inputs.
+    target = TractNNEF(TractNNEF.latest_version(), check_io=False)
+    names = ["q", "k", "v", "decay", "beta", "initial"]
+    path = export_model_to_nnef(
+        model,
+        args,
+        tmp_path / "model.nnef.tar",
+        target,
+        input_names=names,
+        output_names=["core", "state"],
+        frontend=Frontend.TORCH_EXPORT,
+    )
+    expect_tract_op("tract_transformers_gdn_recurrent", count)(target, path)
+    # Numerical tolerances alone can hide a change to the recurrent dtype.
+    src, dst = tmp_path / "in.npz", tmp_path / "out.npz"
+    np.savez(src, **{n: t.numpy() for n, t in zip(names, args, strict=True)})
+    subprocess.run(
+        target.tract_cli.run_save_outputs_cmd_str(path, src, dst), check=True
+    )
+    with np.load(dst) as outputs:
+        for name, reference in zip(
+            ("core", "state"), model(*args), strict=True
+        ):
+            torch.testing.assert_close(
+                torch.from_numpy(outputs[name]),
+                reference,
+                check_dtype=True,
+                atol=1e-3,
+                rtol=2e-3,
+            )

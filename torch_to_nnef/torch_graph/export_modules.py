@@ -1,5 +1,6 @@
 """Bind preserved torch.export calls to registered module extractors."""
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
 import torch
@@ -18,6 +19,8 @@ def extractable_modules(wrapper):
         extractor = registry.get(type(module))
         if extractor is None or not extractor.PRESERVE_EXPORT_CALL:
             continue
+        if type(module).forward is not extractor.REGISTERED_FORWARD:
+            continue
         if any(path.startswith(parent + ".") for parent in result):
             continue
         # A hook can change what crosses the registered boundary.
@@ -30,6 +33,34 @@ def extractable_modules(wrapper):
             continue
         result[path] = module
     return result
+
+
+def _settings(module):
+    return tuple(getattr(module, key) for key in module.__constants__)
+
+
+@contextmanager
+def observe_settings(modules):
+    """Use a shared module reference only for stable scalar configuration."""
+    stable = modules.copy()
+    observations = {}
+    with ExitStack() as stack:
+        for path, module in modules.items():
+            if not getattr(module, "__constants__", ()):
+                continue
+            observations[path] = []
+
+            def record(layer, _args, key=path):
+                observations[key].append(_settings(layer))
+
+            stack.enter_context(module.register_forward_pre_hook(record))
+        yield stable
+    # Match every invocation against the settings the emitter will read.
+    # This also covers temporary changes restored before forward returns.
+    for path, values in observations.items():
+        current = _settings(modules[path])
+        if not values or any(value != current for value in values):
+            del stable[path]
 
 
 @dataclass
@@ -148,14 +179,17 @@ def module_calls(program, modules, unused, inference_target):
         if any(out in calls or not _owned_output(out, path) for out in outputs):
             continue
         module = modules[path]
-        extractor = ModuleInfoExtractor.get_by_module(module)
-        if not extractor.supports_export_call(
-            module, tuple(n.meta["val"] for n in inputs), inference_target
-        ):
-            continue
         ordered = list(outputs)
         for i, node in sorted(unused.get(entry.fqn, {}).items()):
             ordered.insert(i, node)
+        extractor = ModuleInfoExtractor.get_by_module(module)
+        if not extractor.supports_export_call(
+            module,
+            tuple(n.meta["val"] for n in inputs),
+            tuple(n.meta["val"] for n in ordered),
+            inference_target,
+        ):
+            continue
         call = ModuleCall(module, entry.fqn, inputs, tuple(ordered))
         calls.update(dict.fromkeys(outputs, call))
     return calls

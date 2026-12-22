@@ -62,11 +62,13 @@ class Mamba2RecurrentExtractor(ModuleInfoExtractor):
     MODULE_CLASS = Mamba2RecurrentReified
 
     @classmethod
-    def supports_export_call(cls, module, inputs, inference_target):
+    def supports_export_call(cls, module, inputs, outputs, inference_target):
         return (
             isinstance(inference_target, TractNNEF)
             and inference_target.version >= MAMBA2_MIN_TRACT_VERSION
+            and len(inputs) == 5
             and inputs[0].shape != inputs[4].shape
+            and cls.outputs_match(outputs, inputs[0], inputs[4])
             and inputs[0].dtype == inputs[1].dtype == inputs[2].dtype
             and all(
                 t.dtype in (torch.float16, torch.float32)
