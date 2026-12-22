@@ -56,6 +56,23 @@ class Mamba2RecurrentReified(nn.Module):
         return y, new_state.to(state.dtype)
 
 
+def _native_shapes(inputs):
+    """Tract consumes dense per-head decay and matching grouped B/C tables."""
+    if [len(t.shape) for t in inputs] != [4, 4, 4, 3, 4]:
+        return False
+    x, b, c, decay, state = (tuple(t.shape) for t in inputs)
+    batch, _, heads, width = x
+    return (
+        b == c
+        and b[:2] == x[:2]
+        and b[2] > 0
+        and heads % b[2] == 0
+        and decay == x[:3]
+        and state == (batch, heads, width, b[3])
+        and x != state
+    )
+
+
 class Mamba2RecurrentExtractor(ModuleInfoExtractor):
     """Emit `tract_transformers_mamba2_recurrent` for the reified core."""
 
@@ -66,8 +83,7 @@ class Mamba2RecurrentExtractor(ModuleInfoExtractor):
         return (
             isinstance(inference_target, TractNNEF)
             and inference_target.version >= MAMBA2_MIN_TRACT_VERSION
-            and len(inputs) == 5
-            and inputs[0].shape != inputs[4].shape
+            and _native_shapes(inputs)
             and cls.outputs_match(outputs, inputs[0], inputs[4])
             and inputs[0].dtype == inputs[1].dtype == inputs[2].dtype
             and all(
@@ -100,16 +116,12 @@ class Mamba2RecurrentExtractor(ModuleInfoExtractor):
         inputs = [
             inp for inp in node.inputs if isinstance(inp, tg.TensorVariable)
         ]
-        if [len(t.shape) for t in inputs] != [4, 4, 4, 3, 4]:
+        if not _native_shapes(inputs):
             raise T2NErrorNotImplemented(
-                "reified Mamba-2 expects (x, b, c, log_decay, state) of ranks "
-                f"4, 4, 4, 3, 4, got {[list(t.shape) for t in inputs]}"
+                "Incompatible Mamba-2 (x, b, c, log_decay, state) shapes: "
+                f"{[list(t.shape) for t in inputs]}"
             )
-        x_shape, state_shape = list(inputs[0].shape), list(inputs[4].shape)
-        if x_shape == state_shape:
-            raise T2NErrorNotImplemented(
-                f"cannot tell Mamba-2 outputs apart: shapes are {x_shape}"
-            )
+        x_shape = list(inputs[0].shape)
         outs = list(node.outputs)
         if len(outs) != 2:
             raise T2NErrorNotImplemented(

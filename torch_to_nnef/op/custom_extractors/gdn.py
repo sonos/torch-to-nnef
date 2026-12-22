@@ -41,10 +41,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
     T2NErrorStrictNNEFSpec,
 )
-from torch_to_nnef.inference_target.tract import (
-    BF16_MIN_VERSION,
-    TractNNEF,
-)
+from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op import helper
 from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
 
@@ -220,6 +217,20 @@ class CausalConvUpdateReified(nn.Module):
         return out.to(hidden_states.dtype), final_state
 
 
+def _native_conv_shapes(hidden, state, weight, bias=None):
+    """The native depthwise kernel has one filter and bias per channel."""
+    if len(hidden.shape) != 3 or len(weight.shape) != 2:
+        return False
+    batch, channels, length = hidden.shape
+    kernel = weight.shape[-1]
+    return (
+        weight.shape[0] == channels
+        and tuple(state.shape) == (batch, channels, kernel)
+        and (bias is None or tuple(bias.shape) == (channels,))
+        and length != kernel
+    )
+
+
 class CausalConvUpdateExtractor(ModuleInfoExtractor):
     """Emit `tract_transformers_causal_conv1d_update` for the reified conv."""
 
@@ -242,7 +253,8 @@ class CausalConvUpdateExtractor(ModuleInfoExtractor):
                 or inference_target.uses_bf16(dtype)
             )
             and all(x.dtype == dtype for x in inputs)
-            and inputs[0].shape != inputs[1].shape
+            and len(inputs) in (3, 4)
+            and _native_conv_shapes(*inputs)
             and cls.outputs_match(outputs, inputs[0], inputs[1])
         )
 
@@ -314,10 +326,10 @@ class CausalConvUpdateExtractor(ModuleInfoExtractor):
         hidden = next(t for t in rank3 if t is not conv_state)
         input_shape = list(hidden.shape)
         state_shape = list(conv_state.shape)
-        if input_shape == state_shape:
+        if not _native_conv_shapes(hidden, conv_state, weight, *biases):
             raise T2NErrorNotImplemented(
-                "cannot disambiguate causal conv outputs: input and state "
-                f"shapes coincide ({input_shape})"
+                "Incompatible causal conv input, state, weight or bias: "
+                f"{[list(t.shape) for t in tensor_inputs]}"
             )
         outs = list(node.outputs)
         if len(outs) != 2:
@@ -395,27 +407,12 @@ class GatedDeltaNetRecurrentExtractor(ModuleInfoExtractor):
             and len(inputs) == 6
         ):
             return False
-        q, k, v, decay, beta, state = inputs
-        # Tract's state result inherits its input dtype. The eager recurrence
-        # accumulates in f32 even when given a half-precision initial state.
-        if _gdn_shape_error(inputs) or not cls.outputs_match(outputs, v, state):
-            return False
-        if any(t.dtype != q.dtype for t in (k, v, beta)):
-            return False
-        # Before 0.23.12 the log decay must stay in f32.
+        # The eager shim normalizes Q/K before upcasting. Tract normalizes
+        # in f32, changing mixed-precision accumulation and the returned state.
         return (
-            (
-                q.dtype in (torch.float16, torch.float32)
-                or inference_target.uses_bf16(q.dtype)
-            )
-            and state.dtype in (q.dtype, torch.float32)
-            and (
-                decay.dtype == torch.float32
-                or (
-                    inference_target.version >= BF16_MIN_VERSION
-                    and decay.dtype == q.dtype
-                )
-            )
+            all(t.dtype == torch.float32 for t in inputs)
+            and _gdn_shape_error(inputs) is None
+            and cls.outputs_match(outputs, inputs[2], inputs[5])
         )
 
     def convert_to_nnef(

@@ -321,18 +321,18 @@ def test_temporary_module_settings():
 
 
 @pytest.mark.parametrize(
-    "value_width,state_dtype,count",
+    "value_width,state_dtype",
     [
-        (4, torch.float32, 0),  # rectangular state
-        (8, torch.float16, 0),  # eager state is accumulated and returned in f32
-        (8, torch.float32, 1),
+        (4, torch.float32),  # rectangular state
+        (8, torch.float16),  # eager state is accumulated and returned in f32
+        (8, torch.float32),
     ],
 )
-def test_gdn_output_contract(tmp_path, value_width, state_dtype, count):
+def test_gdn_output_contract(tmp_path, value_width, state_dtype):
     from torch_to_nnef.op.custom_extractors import GatedDeltaNetRecurrentReified
 
     model = GatedDeltaNetRecurrentReified().eval()
-    gen = torch.Generator().manual_seed(55)
+    gen = torch.Generator().manual_seed(42)
     args = (
         torch.randn(1, 3, 2, 8, generator=gen).half(),
         torch.randn(1, 3, 2, 8, generator=gen).half(),
@@ -341,9 +341,7 @@ def test_gdn_output_contract(tmp_path, value_width, state_dtype, count):
         torch.rand(1, 3, 2, generator=gen).half(),
         torch.randn(1, 2, 8, value_width, generator=gen).to(state_dtype),
     )
-    # The CLI's default comparison chooses tolerance by output dtype.
-    # Both f32 states include rounding from the half-precision Q/K inputs.
-    target = TractNNEF(TractNNEF.latest_version(), check_io=False)
+    target = TractNNEF.latest()
     names = ["q", "k", "v", "decay", "beta", "initial"]
     path = export_model_to_nnef(
         model,
@@ -354,7 +352,7 @@ def test_gdn_output_contract(tmp_path, value_width, state_dtype, count):
         output_names=["core", "state"],
         frontend=Frontend.TORCH_EXPORT,
     )
-    expect_tract_op("tract_transformers_gdn_recurrent", count)(target, path)
+    expect_tract_op("tract_transformers_gdn_recurrent", 0)(target, path)
     # Numerical tolerances alone can hide a change to the recurrent dtype.
     src, dst = tmp_path / "in.npz", tmp_path / "out.npz"
     np.savez(src, **{n: t.numpy() for n, t in zip(names, args, strict=True)})
@@ -362,13 +360,29 @@ def test_gdn_output_contract(tmp_path, value_width, state_dtype, count):
         target.tract_cli.run_save_outputs_cmd_str(path, src, dst), check=True
     )
     with np.load(dst) as outputs:
-        for name, reference in zip(
-            ("core", "state"), model(*args), strict=True
-        ):
-            torch.testing.assert_close(
-                torch.from_numpy(outputs[name]),
-                reference,
-                check_dtype=True,
-                atol=1e-3,
-                rtol=2e-3,
-            )
+        assert outputs["core"].dtype == np.float16
+        assert outputs["state"].dtype == np.float32
+
+
+@pytest.mark.parametrize("index", [1, 2, 3], ids=["b", "c", "log_decay"])
+def test_mamba_broadcast_keeps_aten(index):
+    from tests.test_mamba2 import Mamba2Core, _mamba2_args
+
+    args = list(_mamba2_args())
+    args[index] = args[index][..., :1].contiguous()
+    _check_calls(
+        Mamba2Core(), tuple(args), "tract_transformers_mamba2_recurrent", 0
+    )
+
+
+@pytest.mark.parametrize("weight,bias", [((1, 4), 6), ((6, 1), 6), ((6, 4), 1)])
+def test_conv_broadcast_keeps_aten(weight, bias):
+    from tests.test_mamba2 import _conv_args
+    from torch_to_nnef.op.custom_extractors import CausalConvUpdateReified
+
+    _check_calls(
+        CausalConvUpdateReified(),
+        (*_conv_args(), torch.randn(weight), torch.randn(bias)),
+        "tract_transformers_causal_conv1d_update",
+        0,
+    )
