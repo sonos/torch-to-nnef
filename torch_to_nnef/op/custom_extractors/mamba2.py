@@ -25,7 +25,10 @@ from torch_to_nnef.exceptions import (
 )
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op import helper
-from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+from torch_to_nnef.op.custom_extractors.base import (
+    ExportBinding,
+    ModuleInfoExtractor,
+)
 
 MAMBA2_MIN_TRACT_VERSION = "0.23.11"
 
@@ -56,10 +59,47 @@ class Mamba2RecurrentReified(nn.Module):
         return y, new_state.to(state.dtype)
 
 
+def _native_shapes(inputs):
+    """Tract consumes dense per-head decay and matching grouped B/C tables."""
+    if [len(t.shape) for t in inputs] != [4, 4, 4, 3, 4]:
+        return False
+    x, b, c, decay, state = (tuple(t.shape) for t in inputs)
+    batch, _, heads, width = x
+    return (
+        b == c
+        and b[:2] == x[:2]
+        and b[2] > 0
+        and heads % b[2] == 0
+        and decay == x[:3]
+        and state == (batch, heads, width, b[3])
+        and x != state
+    )
+
+
 class Mamba2RecurrentExtractor(ModuleInfoExtractor):
     """Emit `tract_transformers_mamba2_recurrent` for the reified core."""
 
     MODULE_CLASS = Mamba2RecurrentReified
+
+    @classmethod
+    def bind_export_call(cls, module, inputs, outputs, inference_target):
+        if not (
+            isinstance(inference_target, TractNNEF)
+            and inference_target.version >= MAMBA2_MIN_TRACT_VERSION
+            and _native_shapes(inputs)
+        ):
+            return None
+        if (
+            cls.outputs_match(outputs, inputs[0], inputs[4])
+            and inputs[0].dtype == inputs[1].dtype == inputs[2].dtype
+            and all(
+                t.dtype in (torch.float16, torch.float32)
+                or inference_target.uses_bf16(t.dtype)
+                for t in inputs
+            )
+        ):
+            return ExportBinding(cls)
+        return None
 
     def convert_to_nnef(
         self,
@@ -84,16 +124,12 @@ class Mamba2RecurrentExtractor(ModuleInfoExtractor):
         inputs = [
             inp for inp in node.inputs if isinstance(inp, tg.TensorVariable)
         ]
-        if [len(t.shape) for t in inputs] != [4, 4, 4, 3, 4]:
+        if not _native_shapes(inputs):
             raise T2NErrorNotImplemented(
-                "reified Mamba-2 expects (x, b, c, log_decay, state) of ranks "
-                f"4, 4, 4, 3, 4, got {[list(t.shape) for t in inputs]}"
+                "Incompatible Mamba-2 (x, b, c, log_decay, state) shapes: "
+                f"{[list(t.shape) for t in inputs]}"
             )
-        x_shape, state_shape = list(inputs[0].shape), list(inputs[4].shape)
-        if x_shape == state_shape:
-            raise T2NErrorNotImplemented(
-                f"cannot tell Mamba-2 outputs apart: shapes are {x_shape}"
-            )
+        x_shape = list(inputs[0].shape)
         outs = list(node.outputs)
         if len(outs) != 2:
             raise T2NErrorNotImplemented(

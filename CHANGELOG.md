@@ -7,7 +7,7 @@
 - **Latest officially supported tract version is now 0.23.12**, up from 0.23.11. Default exports target 0.23.12.
 
 ### Fixed
-- **transformers 5.25** (core, LLM): loading no longer kernelizes the model with transformers hub kernels unless `use_kernels` or `USE_HUB_KERNELS` asks for it. Hub kernels replace layer forwards the exporter traces, and kernelizing failed on the meta device of offloaded loading (`device_map="t2n_offload_disk"`). Gemma 4 MoE export reads the RMS norm epsilon under its new `variance_epsilon` name too. The locked transformers is now 5.25.0, for CVE-2026-145808.
+- **transformers 5.25** (core, LLM): loading no longer kernelizes the model with transformers hub kernels unless `use_kernels` or `USE_HUB_KERNELS` asks for it. Hub kernels replace layer forwards the exporter traces, and kernelizing failed on the meta device of offloaded loading (`device_map="t2n_offload_disk"`). Gemma 4 MoE export reads the RMS norm epsilon under its new `variance_epsilon` name too.
 
 ## [0.27.0] - 2026-12-17
 

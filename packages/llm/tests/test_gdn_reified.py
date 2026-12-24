@@ -143,23 +143,6 @@ def test_shim_matches_hf_chunked_rule(gdn_ref):
     torch.testing.assert_close(state, ref_state, atol=2e-4, rtol=1e-3)
 
 
-def _source(fn):
-    """Source of a reference rule, seen through a `kernels` wrapper.
-
-    From transformers 5.25 the rules are `nn.Module` wrappers built by the
-    `kernels` package, whose forward calls the original function.
-    """
-    import inspect
-
-    if isinstance(fn, torch.nn.Module):
-        fn = next(
-            cell.cell_contents
-            for cell in type(fn).forward.__closure__ or ()
-            if inspect.isfunction(cell.cell_contents)
-        )
-    return inspect.getsource(fn)
-
-
 def test_reference_rule_sources_stay_in_sync():
     """The registered families must keep sharing ONE reference implementation.
 
@@ -167,6 +150,23 @@ def test_reference_rule_sources_stay_in_sync():
     while the shared shim silently mismatches a third caller, so fail loudly
     here to force a review.
     """
+    import ast
+    import inspect
+
+    def reference_source(module, name):
+        fn = getattr(module, name)
+        if not isinstance(fn, torch.nn.Module):
+            return inspect.getsource(fn)
+        # Transformers 5.25 can wrap the reference in a kernels module.
+        # Its forward method is shared even if the underlying rules differ.
+        source = inspect.getsource(module)
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return ast.get_source_segment(source, node)
+        pytest.fail(
+            f"Missing reference definition for {module.__name__}.{name}"
+        )
+
     mods = []
     for path in GDN_REFERENCE_MODULES:
         with contextlib.suppress(ImportError):
@@ -185,8 +185,8 @@ def test_reference_rule_sources_stay_in_sync():
             "torch_chunk_gated_delta_rule",
             conv_update_name,
         ):
-            assert _source(getattr(ref, fn_name)) == _source(
-                getattr(other, fn_name)
+            assert reference_source(ref, fn_name) == reference_source(
+                other, fn_name
             ), f"{fn_name} diverged between {ref.__name__} and {other.__name__}"
 
 
