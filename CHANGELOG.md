@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Module extractors for `torch.export`** (core). The `torch_export` frontend now reuses the JIT extractors for `nn.LocalResponseNorm`, Mamba-2 recurrence, gated delta net recurrence and causal convolution updates. Calls that the extractor cannot represent for the selected target keep their traced ATen graph. Custom `ModuleInfoExtractor` subclasses can opt in by implementing `bind_export_call`.
+
 ### Changed
 - **Latest officially supported tract version is now 0.23.12**, up from 0.23.11. Default exports target 0.23.12.
 
