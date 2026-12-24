@@ -143,6 +143,23 @@ def test_shim_matches_hf_chunked_rule(gdn_ref):
     torch.testing.assert_close(state, ref_state, atol=2e-4, rtol=1e-3)
 
 
+def _source(fn):
+    """Source of a reference rule, seen through a `kernels` wrapper.
+
+    From transformers 5.25 the rules are `nn.Module` wrappers built by the
+    `kernels` package, whose forward calls the original function.
+    """
+    import inspect
+
+    if isinstance(fn, torch.nn.Module):
+        fn = next(
+            cell.cell_contents
+            for cell in type(fn).forward.__closure__ or ()
+            if inspect.isfunction(cell.cell_contents)
+        )
+    return inspect.getsource(fn)
+
+
 def test_reference_rule_sources_stay_in_sync():
     """The registered families must keep sharing ONE reference implementation.
 
@@ -150,8 +167,6 @@ def test_reference_rule_sources_stay_in_sync():
     while the shared shim silently mismatches a third caller, so fail loudly
     here to force a review.
     """
-    import inspect
-
     mods = []
     for path in GDN_REFERENCE_MODULES:
         with contextlib.suppress(ImportError):
@@ -170,12 +185,9 @@ def test_reference_rule_sources_stay_in_sync():
             "torch_chunk_gated_delta_rule",
             conv_update_name,
         ):
-            assert inspect.getsource(
-                getattr(ref, fn_name)
-            ) == inspect.getsource(getattr(other, fn_name)), (
-                f"{fn_name} diverged between {ref.__name__} "
-                f"and {other.__name__}"
-            )
+            assert _source(getattr(ref, fn_name)) == _source(
+                getattr(other, fn_name)
+            ), f"{fn_name} diverged between {ref.__name__} and {other.__name__}"
 
 
 class _CachedGdnExport(torch.nn.Module):
