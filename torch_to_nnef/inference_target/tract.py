@@ -11,6 +11,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import typing as T
 import urllib.request
@@ -497,6 +498,25 @@ def log_io_check_call_err(cmd_shell: str, serr: str):
             LOGGER.error("> %s", errline)
 
 
+def _check_kv_cache(path: Path, bits: T.Optional[int]) -> None:
+    """Tract also succeeds when no cache matches the requested rewrite."""
+    with tarfile.open(path) as archive:
+        stream = archive.extractfile("graph.nnef")
+        if stream is None:
+            raise T2NErrorTract("Missing graph.nnef")
+        graph = stream.read().decode()
+    if bits is None:
+        matched = "tract_transformers_dyn_kv_cache(" in graph
+    else:
+        matched = any(
+            "tract_transformers_quantized_dyn_kv_cache(" in line
+            and f"bits = {bits}," in line
+            for line in graph.splitlines()
+        )
+    if not matched:
+        raise T2NErrorTract("No matching KV cache in decoder graph")
+
+
 class TractCli:
     """tract calls from CLI.
 
@@ -580,6 +600,54 @@ class TractCli:
             + extra_param
             + ["-O"]
         )
+
+    def optimize_kv_cache(
+        self, source: Path, destination: Path, *, bits: T.Optional[int] = None
+    ) -> Path:
+        """Write a stateful NNEF tar for a decoder with explicit KV caches.
+
+        Tract internalizes past/concat pairs, removing their inputs and
+        outputs. Use a fresh session per sequence. Quantization requires
+        paired rank-four caches feeding a tract SDPA node. The original
+        export contract no longer describes the resulting interface.
+        """
+        transforms = {
+            None: "detect_kv_cache",
+            8: "quantize_kv_storage",
+            4: "quantize_kv_storage_int4",
+        }
+        if bits not in transforms:
+            raise ValueError("KV storage bits must be 4, 8 or None")
+        minimum = "0.23.0" if bits is None else "0.23.5"
+        if self.version < minimum:
+            raise T2NErrorTract(
+                f"{transforms[bits]} requires tract >= {minimum}"
+            )
+        if (
+            destination.resolve() == source.resolve()
+            or not destination.name.endswith(".nnef.tar")
+        ):
+            raise ValueError("Choose a separate .nnef.tar destination")
+        with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+            result = Path(directory) / "model.nnef.tar"
+            cmd = [
+                str(self.tract_path),
+                str(source),
+                "--opl",
+                "-t",
+                transforms[bits],
+                "dump",
+                "--nnef-tar",
+                str(result),
+            ]
+            run = subprocess.run(
+                cmd, check=False, capture_output=True, text=True
+            )
+            if run.returncode:
+                raise T2NErrorTract(run.stderr[-4000:])
+            _check_kv_cache(result, bits)
+            result.replace(destination)
+        return destination
 
     def assert_io_cmd_str(
         self,
