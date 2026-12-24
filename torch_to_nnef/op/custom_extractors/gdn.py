@@ -43,9 +43,15 @@ from torch_to_nnef.exceptions import (
 )
 from torch_to_nnef.inference_target import TractNNEF
 from torch_to_nnef.op import helper
-from torch_to_nnef.op.custom_extractors.base import ModuleInfoExtractor
+from torch_to_nnef.op.custom_extractors.base import (
+    ExportBinding,
+    ModuleInfoExtractor,
+)
 
 LOGGER = logging.getLogger(__name__)
+# 0.23.5 and 0.23.6 only support specialized Qwen single-step kernels.
+# Keep the original graph until general sequence inputs are supported.
+GENERAL_GDN_AND_CONV_MIN_VERSION = "0.23.7"
 # optional `bias` argument of tract_transformers_causal_conv1d_update
 CAUSAL_CONV_BIAS_MIN_TRACT_VERSION = "0.23.11"
 
@@ -214,10 +220,52 @@ class CausalConvUpdateReified(nn.Module):
         return out.to(hidden_states.dtype), final_state
 
 
+def _native_conv_shapes(hidden, state, weight, bias=None):
+    """The native depthwise kernel has one filter and bias per channel."""
+    if len(hidden.shape) != 3 or len(weight.shape) != 2:
+        return False
+    batch, channels, length = hidden.shape
+    kernel = weight.shape[-1]
+    return (
+        weight.shape[0] == channels
+        and tuple(state.shape) == (batch, channels, kernel)
+        and (bias is None or tuple(bias.shape) == (channels,))
+        and length != kernel
+    )
+
+
 class CausalConvUpdateExtractor(ModuleInfoExtractor):
     """Emit `tract_transformers_causal_conv1d_update` for the reified conv."""
 
     MODULE_CLASS = CausalConvUpdateReified
+
+    @classmethod
+    def bind_export_call(cls, module, inputs, outputs, inference_target):
+        if not isinstance(inference_target, TractNNEF) or len(inputs) not in (
+            3,
+            4,
+        ):
+            return None
+        minimum = (
+            CAUSAL_CONV_BIAS_MIN_TRACT_VERSION
+            if len(inputs) == 4
+            else GENERAL_GDN_AND_CONV_MIN_VERSION
+        )
+        if inference_target.version < minimum or not _native_conv_shapes(
+            *inputs
+        ):
+            return None
+        dtype = inputs[0].dtype
+        if (
+            (
+                dtype in (torch.float16, torch.float32)
+                or inference_target.uses_bf16(dtype)
+            )
+            and all(x.dtype == dtype for x in inputs)
+            and cls.outputs_match(outputs, inputs[0], inputs[1])
+        ):
+            return ExportBinding(cls)
+        return None
 
     @staticmethod
     def _call_original_mod_with_args(mod, *args):
@@ -287,10 +335,10 @@ class CausalConvUpdateExtractor(ModuleInfoExtractor):
         hidden = next(t for t in rank3 if t is not conv_state)
         input_shape = list(hidden.shape)
         state_shape = list(conv_state.shape)
-        if input_shape == state_shape:
+        if not _native_conv_shapes(hidden, conv_state, weight, *biases):
             raise T2NErrorNotImplemented(
-                "cannot disambiguate causal conv outputs: input and state "
-                f"shapes coincide ({input_shape})"
+                "Incompatible causal conv input, state, weight or bias: "
+                f"{[list(t.shape) for t in tensor_inputs]}"
             )
         outs = list(node.outputs)
         if len(outs) != 2:
@@ -335,10 +383,48 @@ class CausalConvUpdateExtractor(ModuleInfoExtractor):
         return ["tract_transformers"]
 
 
+def _gdn_shape_error(inputs):
+    """Tract uses square per-head state, including grouped query attention."""
+    q, k, v, decay, beta, state = (tuple(t.shape) for t in inputs)
+    if len(q) != 4 or q != k or len(v) != 4 or q[:2] != v[:2]:
+        return (
+            f"Expected matching GDN query/key and value axes, got {q}, {k}, {v}"
+        )
+    batch, _, heads, width = v
+    if not q[2] or heads % q[2] or width != q[3]:
+        return f"GDN needs equal widths and a multiple of query heads: {q}, {v}"
+    if state != (batch, heads, width, width) or decay != v[:3] or beta != v[:3]:
+        return (
+            f"Incompatible GDN state, decay or beta: {state}, {decay}, {beta}"
+        )
+    if v == state:
+        return f"Cannot disambiguate GDN value and state outputs: {v}"
+    return None
+
+
 class GatedDeltaNetRecurrentExtractor(ModuleInfoExtractor):
     """Emit `tract_transformers_gdn_recurrent` for the reified GDN shim."""
 
     MODULE_CLASS = GatedDeltaNetRecurrentReified
+
+    @classmethod
+    def bind_export_call(cls, module, inputs, outputs, inference_target):
+        if not (
+            isinstance(inference_target, TractNNEF)
+            and inference_target.version >= GENERAL_GDN_AND_CONV_MIN_VERSION
+            and inference_target.native_gated_delta_op
+            and len(inputs) == 6
+        ):
+            return None
+        # The eager shim normalizes Q/K before upcasting. Tract normalizes
+        # in f32, changing mixed-precision accumulation and the returned state.
+        if (
+            all(t.dtype == torch.float32 for t in inputs)
+            and _gdn_shape_error(inputs) is None
+            and cls.outputs_match(outputs, inputs[2], inputs[5])
+        ):
+            return ExportBinding(cls)
+        return None
 
     def convert_to_nnef(
         self,
@@ -394,34 +480,12 @@ class GatedDeltaNetRecurrentExtractor(ModuleInfoExtractor):
         # them by shape (core matches VALUE, which carries the hv head
         # count; query/key may carry fewer heads under GQA; final_state
         # matches initial_state).
-        query_shape = list(tensor_inputs[0].shape)
-        key_shape = list(tensor_inputs[1].shape)
+        error = _gdn_shape_error(tensor_inputs)
+        if error:
+            raise T2NErrorNotImplemented(error)
         core_shape = list(tensor_inputs[2].shape)
         state_shape = list(tensor_inputs[5].shape)
-        if query_shape != key_shape:
-            raise T2NErrorNotImplemented(
-                "reified GDN expects query and key to share a shape, got "
-                f"{query_shape} vs {key_shape}"
-            )
-        if (
-            len(query_shape) == 4
-            and len(core_shape) == 4
-            and (
-                core_shape[2] % query_shape[2] != 0
-                or core_shape[3] != query_shape[3]
-            )
-        ):
-            raise T2NErrorNotImplemented(
-                "reified GDN expects value heads to be a multiple of "
-                "query/key heads with equal width, got value "
-                f"{core_shape} vs query {query_shape}"
-            )
         outs = list(node.outputs)
-        if core_shape == state_shape:
-            raise T2NErrorNotImplemented(
-                "cannot disambiguate GDN outputs: value and state shapes "
-                f"coincide ({core_shape})"
-            )
         if (
             list(outs[0].shape) == state_shape
             and list(outs[1].shape) == core_shape

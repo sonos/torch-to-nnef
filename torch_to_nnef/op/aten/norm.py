@@ -639,32 +639,30 @@ def rms_norm(g, node, name_to_tensor, inference_target, null_ref, **kwargs):
     return [op_name]
 
 
-def _native_group_norm(g, node, name_to_tensor):
-    input_node, n_groups_node, scale_node, offset_node, eps_node, _ = (
-        node.inputs
-    )
-    inp = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
-    affine = [
+def _group_norm_params(node):
+    _, _, scale_node, offset_node, _, _ = node.inputs
+    return [
         (op, param)
         for op, param in (("mul", scale_node), ("add", offset_node))
         if not (isinstance(param, PythonConstant) and param.data is None)
     ]
-    ref = add_single_output_op(
-        g,
-        node,
-        name_to_tensor,
-        "tract_core_group_norm",
-        inputs=inp,
-        attrs={
-            "axis": 1,
-            "groups": n_groups_node.data,
-            "reduced_axes": list(range(2, input_node.rank)),
-            "eps": eps_node.data,
-        },
-        output_tensor_name_suffix="normalized" if affine else "",
-    )
+
+
+def _apply_group_affine(g, node, name_to_tensor, ref, affine, upcast=False):
+    input_node = node.inputs[0]
     for i, (op, param) in enumerate(affine):
         value = get_or_add_tensor_variable_in_nnef(g, param, name_to_tensor)
+        if upcast and param.dtype != torch.float32:
+            value = add_single_output_op(
+                g,
+                node,
+                name_to_tensor,
+                "tract_core_cast",
+                inputs=value,
+                attrs={"to": "f32"},
+                output_tensor_name_suffix=f"{op}_f32",
+            )
+            value.shape = (input_node.shape[1],)
         if input_node.rank > 2:
             value = add_single_output_op(
                 g,
@@ -682,8 +680,32 @@ def _native_group_norm(g, node, name_to_tensor):
             name_to_tensor,
             op,
             inputs=[ref, value],
-            output_tensor_name_suffix="scaled" if i + 1 < len(affine) else "",
+            output_tensor_name_suffix="scaled"
+            if i + 1 < len(affine)
+            else ("_f32" if upcast else ""),
         )
+    return ref
+
+
+def _native_group_norm(g, node, name_to_tensor):
+    input_node, n_groups_node, _, _, eps_node, _ = node.inputs
+    inp = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
+    affine = _group_norm_params(node)
+    ref = add_single_output_op(
+        g,
+        node,
+        name_to_tensor,
+        "tract_core_group_norm",
+        inputs=inp,
+        attrs={
+            "axis": 1,
+            "groups": n_groups_node.data,
+            "reduced_axes": list(range(2, input_node.rank)),
+            "eps": eps_node.data,
+        },
+        output_tensor_name_suffix="normalized" if affine else "",
+    )
+    _apply_group_affine(g, node, name_to_tensor, ref, affine)
     return ["tract_core"]
 
 
@@ -706,19 +728,12 @@ def group_norm(
        `(B, C, S)`. The fragment does NOT apply scale/offset.
     3. Reshape the 3D result back to `(B, C, *spatial)`, with spatial sizes
        read from the runtime input shape.
-    4. Multiply by `scale` and add `offset`: both pre-unsqueezed to
+    4. Apply any supplied scale and offset, each expanded to
        trailing-1 shape so NNEF's left-aligned broadcast extends them
        cleanly to the full input rank (this is the same pattern other
        norms use).
     """
-    (
-        input_node,
-        n_groups_node,
-        scale_node,
-        offset_node,
-        eps_node,
-        _,  # is_affine_node
-    ) = node.inputs
+    input_node, n_groups_node, _, _, eps_node, _ = node.inputs
     if not isinstance(inference_target, TractNNEF):
         raise T2NErrorNotImplemented(
             "use tract_core_cast in 'group_norm' fragment"
@@ -734,37 +749,8 @@ def group_norm(
     ):
         return _native_group_norm(g, node, name_to_tensor)
 
-    # Pre-unsqueeze scale/offset so NNEF broadcast extends them across
-    # the full input rank. After the loop they have shape
-    # `(num_channels, 1, 1, ...)` matching `input_node.rank - 1`
-    # trailing 1s; NNEF's left-aligned `maybe_align_inputs_ranks` then
-    # prepends a single 1 to match the full input rank.
-    for nd in [offset_node, scale_node]:
-        for _ in range(input_node.rank - nd.rank - 1):
-            if isinstance(nd.data, QTensorTract):
-                raise T2NErrorNotImplemented(
-                    "should write unsqueeze within NNEF graph"
-                )
-            nd.set_data(nd.data.unsqueeze(-1), force_shape=True)
-
+    affine = _group_norm_params(node)
     upcast_f32 = _upcast_norm(inference_target, input_node.dtype)
-    if upcast_f32:
-        offset_node.set_data(offset_node.data.float(), force_dtype=True)
-        scale_node.set_data(scale_node.data.float(), force_dtype=True)
-
-    offset_ref = add_tensor_variable_node_as_nnef_tensor(
-        name_suffix="offset",
-        node=offset_node,
-        g=g,
-        name_to_tensor=name_to_tensor,
-    )
-    scale_ref = add_tensor_variable_node_as_nnef_tensor(
-        name_suffix="scale",
-        node=scale_node,
-        g=g,
-        name_to_tensor=name_to_tensor,
-    )
-
     inp_ref = get_or_add_tensor_variable_in_nnef(g, input_node, name_to_tensor)
     custom_fragments = []
     if upcast_f32:
@@ -785,7 +771,6 @@ def group_norm(
     for d in input_node.shape[2:]:
         flat_spatial *= int(d)
     flat_3d_shape = (batch_size, num_channels, flat_spatial)
-    final_shape = tuple(int(d) for d in input_node.shape)
     # A rank-2 input has no spatial axis: (B, C) -> (B, C, 1) -> (B, C).
     if input_node.rank == 2:
         flatten_attrs = {"shape": [0, 0, 1]}
@@ -806,7 +791,7 @@ def group_norm(
             "axis_start": 2,
             "axis_count": 1,
         }
-    np_dtype = offset_node.np_dtype if upcast_f32 else input_node.np_dtype
+    np_dtype = np.float32 if upcast_f32 else input_node.np_dtype
 
     base = node.outputs[0].export_name
 
@@ -845,45 +830,18 @@ def group_norm(
         },
     )
 
-    # Reshape back to original `(B, C, *spatial)` shape.
-    reshaped_name = f"{base}_gn_reshape_back"
-    reshaped_tensor = NTensor(
-        g, reshaped_name, dtype=np_dtype, shape=final_shape
+    # When affine parameters are absent the reshape can be the final op.
+    restored = add_single_output_op(
+        g,
+        node,
+        name_to_tensor,
+        "reshape",
+        inputs=gn_3d_tensor,
+        attrs=restore_attrs,
+        output_tensor_name_suffix="restored" if affine or upcast_f32 else "",
     )
-    name_to_tensor[reshaped_name] = reshaped_tensor
-    cast_and_add_nnef_operation(
-        graph=g,
-        name_to_tensor=name_to_tensor,
-        type="reshape",
-        name=f"{reshaped_name}_op",
-        inputs=(gn_3d_tensor,),
-        outputs=(reshaped_tensor,),
-        attribs=restore_attrs,
-    )
-
-    # Apply scale.
-    scaled_name = f"{base}_gn_scaled"
-    scaled_tensor = NTensor(g, scaled_name, dtype=np_dtype, shape=final_shape)
-    name_to_tensor[scaled_name] = scaled_tensor
-    cast_and_add_nnef_operation(
-        graph=g,
-        name_to_tensor=name_to_tensor,
-        type="mul",
-        name=f"{scaled_name}_op",
-        inputs=(reshaped_tensor, scale_ref),
-        outputs=(scaled_tensor,),
-        attribs={},
-    )
-
-    # Apply offset; `add_single_output_op` wires the last op to
-    # `node.outputs[0]` (the model's output).
-    out_ref = add_single_output_op(
-        g=g,
-        name_to_tensor=name_to_tensor,
-        node=node,
-        nnef_op_type="add",
-        inputs=(scaled_tensor, offset_ref),
-        output_tensor_name_suffix="_f32" if upcast_f32 else "",
+    out_ref = _apply_group_affine(
+        g, node, name_to_tensor, restored, affine, upcast_f32
     )
     if upcast_f32:
         add_single_output_op(

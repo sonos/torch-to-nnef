@@ -150,7 +150,22 @@ def test_reference_rule_sources_stay_in_sync():
     while the shared shim silently mismatches a third caller, so fail loudly
     here to force a review.
     """
+    import ast
     import inspect
+
+    def reference_source(module, name):
+        fn = getattr(module, name)
+        if not isinstance(fn, torch.nn.Module):
+            return inspect.getsource(fn)
+        # Transformers 5.25 can wrap the reference in a kernels module.
+        # Its forward method is shared even if the underlying rules differ.
+        source = inspect.getsource(module)
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return ast.get_source_segment(source, node)
+        pytest.fail(
+            f"Missing reference definition for {module.__name__}.{name}"
+        )
 
     mods = []
     for path in GDN_REFERENCE_MODULES:
@@ -170,12 +185,9 @@ def test_reference_rule_sources_stay_in_sync():
             "torch_chunk_gated_delta_rule",
             conv_update_name,
         ):
-            assert inspect.getsource(
-                getattr(ref, fn_name)
-            ) == inspect.getsource(getattr(other, fn_name)), (
-                f"{fn_name} diverged between {ref.__name__} "
-                f"and {other.__name__}"
-            )
+            assert reference_source(ref, fn_name) == reference_source(
+                other, fn_name
+            ), f"{fn_name} diverged between {ref.__name__} and {other.__name__}"
 
 
 class _CachedGdnExport(torch.nn.Module):

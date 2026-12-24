@@ -130,7 +130,7 @@ class TorchToNGraphExtractor:
             return []
 
         if node.kind.startswith(CUSTOMOP_KIND):
-            return ModuleInfoExtractor.get_by_kind(node.kind).convert_to_nnef(
+            return ModuleInfoExtractor.for_node(node).convert_to_nnef(
                 self.g,
                 node,
                 name_to_tensor=name_to_tensor,
