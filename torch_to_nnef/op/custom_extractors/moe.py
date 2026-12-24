@@ -540,6 +540,11 @@ class _Mistral4Adapter(_QwenMoEAdapter):
         return weights
 
 
+def _rms_eps(norm) -> float:
+    # transformers 5.25 renamed Gemma4RMSNorm's `eps` to `variance_epsilon`.
+    return getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
+
+
 class Gemma4RoutedExperts(nn.Module):
     """Gemma4 routing and experts on an unweighted RMS-normalized input.
 
@@ -550,7 +555,7 @@ class Gemma4RoutedExperts(nn.Module):
 
     def __init__(self, router, experts, expert_norm):
         super().__init__()
-        if router.norm.eps != expert_norm.eps:
+        if _rms_eps(router.norm) != _rms_eps(expert_norm):
             raise T2NErrorNotImplemented("Gemma4 router/expert RMS eps differ")
         self.router = router
         self.experts = experts
