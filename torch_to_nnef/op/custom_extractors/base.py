@@ -1,4 +1,5 @@
 import typing as T
+from dataclasses import dataclass
 
 import torch
 from torch import nn
@@ -8,6 +9,14 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.op.namespaces import CUSTOMOP_KIND
+
+
+@dataclass(frozen=True)
+class ExportBinding:
+    """Emitter and immutable configuration selected for one exported call."""
+
+    extractor: T.Type["ModuleInfoExtractor"]
+    settings: tuple = ()
 
 
 class _ModuleInfoRegistery(type):
@@ -24,6 +33,11 @@ class _ModuleInfoRegistery(type):
         # will be the child class
         new_cls = type.__new__(cls, name, bases, attrs)
         if new_cls.MODULE_CLASS is not None:
+            # A class-level patch changes all instances without changing
+            # their type. Keep the implementation this registration covers.
+            new_cls.REGISTERED_FORWARD = staticmethod(
+                new_cls.MODULE_CLASS.forward
+            )
             cls.REGISTRY[new_cls.MODULE_CLASS] = new_cls
         return new_cls
 
@@ -48,6 +62,62 @@ class ModuleInfoExtractor(metaclass=_ModuleInfoRegistery):
     # and typed. Extractors that set it bind outputs without calling the
     # module; the replay still runs when an output stays unresolved.
     SKIP_SHAPE_REPLAY = False
+
+    # Optional NamedTuple of scalar module attributes read by the emitter.
+    EXPORT_SETTINGS = None
+
+    @classmethod
+    def export_settings(cls, module):
+        if cls.EXPORT_SETTINGS is None:
+            return ()
+        values = tuple(
+            getattr(module, key, None) for key in cls.EXPORT_SETTINGS._fields
+        )
+        # Never retain mutable references or compare tensors in a hook.
+        if not all(type(v) in (bool, int, float, str) for v in values):
+            return None
+        return cls.EXPORT_SETTINGS(*values)
+
+    @classmethod
+    def bind_export_call(
+        cls, module, inputs, outputs, inference_target
+    ) -> T.Optional[ExportBinding]:
+        """Opt into torch.export by validating the complete tensor contract.
+
+        Return ExportBinding(cls, cls.export_settings(module)) only when the
+        emitter can represent this call. Inputs and outputs are tensor metadata
+        in signature order, including unused results. None keeps the ATen graph.
+        """
+        return None
+
+    @classmethod
+    def export_registry(cls):
+        """Only request signatures for extractors that implement binding."""
+        return {
+            module: extractor
+            for module, extractor in cls.get_registry().items()
+            if extractor.bind_export_call.__func__
+            is not cls.bind_export_call.__func__
+        }
+
+    @classmethod
+    def for_node(cls, node):
+        if node.export_binding is not None:
+            return node.export_binding.extractor()
+        # JIT nodes normally carry the original module. A bare kind can
+        # collide when different packages define classes with the same name.
+        extractor = cls.get_registry().get(type(node.op_ref))
+        if extractor is not None:
+            return extractor()
+        return cls.get_by_kind(node.kind)
+
+    @staticmethod
+    def outputs_match(outputs, *templates):
+        """Check results that inherit shape and dtype from an operand."""
+        return len(outputs) == len(templates) and all(
+            out.dtype == ref.dtype and tuple(out.shape) == tuple(ref.shape)
+            for out, ref in zip(outputs, templates, strict=True)
+        )
 
     def __init__(self):
         if self.MODULE_CLASS is None:

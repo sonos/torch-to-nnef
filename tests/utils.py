@@ -319,19 +319,30 @@ def check_model_io_test(
             callback_post_export(inference_target, export_path)
 
 
-def check_native_tract_op(
-    model, inputs, op: str, version: T.Optional[str] = None
-):
-    """Check model I/O and the expected native or fallback operator in NNEF."""
+def expect_tract_op(op: str, count: T.Optional[int] = None):
+    """Build a post-export check for operator presence or exact call count."""
 
     def inspect_graph(_, path):
         with tarfile.open(path) as archive:
             graph = archive.extractfile("graph.nnef").read().decode()
-        assert f" = {op}(" in graph, f"Expected {op} in graph.nnef"
+        actual = graph.count(f" = {op}(")
+        if count is None:
+            assert actual, f"Expected {op} in graph.nnef"
+        else:
+            assert actual == count, (
+                f"Expected {count} calls to {op}, got {actual}"
+            )
 
+    return inspect_graph
+
+
+def check_native_tract_op(
+    model, inputs, op: str, version: T.Optional[str] = None
+):
+    """Check model I/O and the expected native or fallback operator in NNEF."""
     target = TractNNEF.latest() if version is None else TractNNEF(version)
     check_model_io_test(
-        model, inputs, target, callback_post_export=inspect_graph
+        model, inputs, target, callback_post_export=expect_tract_op(op)
     )
 
 
