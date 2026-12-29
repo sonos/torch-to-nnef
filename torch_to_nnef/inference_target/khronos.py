@@ -86,7 +86,13 @@ class KhronosNNEF(InferenceTarget):
                         subprocess.check_output(cmd)
                 try:
                     nnef_mod = NNEFModule(td)
-                except (RuntimeError, ValueError, OSError, TypeError) as exp:
+                except (
+                    AssertionError,
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                    TypeError,
+                ) as exp:
                     self._maybe_dump_debug_bundle(
                         debug_bundle_path, td, exported_filepath
                     )
@@ -95,7 +101,12 @@ class KhronosNNEF(InferenceTarget):
                     ) from exp
                 try:
                     interpreter_outs = nnef_mod(*model_info.original_inputs)
-                except (RuntimeError, ValueError, TypeError) as exp:
+                except (
+                    AssertionError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                ) as exp:
                     # The check ran and the interpreter rejected the graph:
                     # report it as a check failure, not as unverified.
                     self._maybe_dump_debug_bundle(
@@ -143,9 +154,14 @@ class KhronosNNEF(InferenceTarget):
         # cannot be written is only logged.
         try:
             debug_bundle_path.mkdir(exist_ok=True, parents=True)
-            with (debug_bundle_path / "engine.json").open(
-                "w", encoding="utf8"
-            ) as fh:
+            target = debug_bundle_path / "nnef"
+            metadata = debug_bundle_path / "engine.json"
+            if target.exists() and not (
+                metadata.is_file() and (target / "graph.nnef").is_file()
+            ):
+                LOGGER.warning("refusing to replace unrelated path: %s", target)
+                return
+            with metadata.open("w", encoding="utf8") as fh:
                 json.dump(
                     {
                         "inference_target": str(self.__class__.__name__),
@@ -153,10 +169,21 @@ class KhronosNNEF(InferenceTarget):
                     },
                     fh,
                 )
-            # A rerun with the same path replaces the earlier bundle.
-            shutil.copytree(td, debug_bundle_path / "nnef", dirs_exist_ok=True)
-            if not exported_filepath.is_dir():
-                # The directory export is already copied whole above.
-                shutil.copy(exported_filepath, debug_bundle_path / "nnef")
+            with tempfile.TemporaryDirectory(dir=debug_bundle_path) as tmp:
+                fresh = Path(tmp) / "new"
+                previous = Path(tmp) / "previous"
+                shutil.copytree(td, fresh)
+                if not exported_filepath.is_dir():
+                    shutil.copy(exported_filepath, fresh)
+                # Replace only the generated subtree. Keep the last complete
+                # bundle available if preparing the new one fails.
+                if target.exists():
+                    target.rename(previous)
+                try:
+                    fresh.rename(target)
+                except OSError:
+                    if previous.exists():
+                        previous.rename(target)
+                    raise
         except OSError as exc:
             LOGGER.warning("could not write the debug bundle: %s", exc)

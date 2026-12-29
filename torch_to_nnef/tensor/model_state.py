@@ -386,6 +386,12 @@ def _restore_registrations(slots, originals):
         for name, value in list(mapping.items()):
             old = before.get(name, _MISSING)
             plain = _unwrapped(value)
+            if isinstance(value, NamedTensor) and hasattr(
+                value, "_inplace_source"
+            ):
+                source = value._inplace_source
+                if originals.get(id(source), (None, source))[1] is old:
+                    plain = old
             view, original = originals.get(id(plain), (None, None))
             if view is plain:
                 plain = original

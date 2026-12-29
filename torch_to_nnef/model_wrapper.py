@@ -608,13 +608,47 @@ def isolated_module_view(model):
             return value
         return memo[id(value)]
 
+    checked = set()
     for module in modules:
         if is_script_module(module):
             continue
+        # A normal class method is absent from vars(module). Its closure
+        # and globals are shared even when Python binds it to the view.
+        if "forward" not in vars(module):
+            forward = module.forward
+            forward = getattr(forward, "__func__", forward)
+            if isinstance(forward, FunctionType) and forward not in checked:
+                private(forward)
+                checked.add(forward)
         view = memo[id(module)]
         for name, value in vars(module).items():
             vars(view)[name] = private(value)
     return memo[id(model)]
+
+
+@contextlib.contextmanager
+def temporary_module_state(model):
+    """Run a metadata probe on the original owners with temporary attributes.
+
+    A closure may require the original module identities. Give those modules
+    private registration maps so fake caches and their initialization flags
+    disappear together before capture. Tensor payloads remain shared.
+    """
+    with contextlib.ExitStack() as restore:
+        for module in model.modules():
+            state = vars(module).copy()
+            for name in (
+                "_parameters",
+                "_buffers",
+                "_modules",
+                "_non_persistent_buffers_set",
+            ):
+                state[name] = copy(state[name])
+            restore.callback(
+                object.__setattr__, module, "__dict__", vars(module)
+            )
+            object.__setattr__(module, "__dict__", state)
+        yield
 
 
 def module_view_isolates(model) -> bool:
@@ -681,14 +715,18 @@ def infer_outputs_via_forward(
         try:
             view = isolated_module_view(model)
         except Exception:  # pylint: disable=broad-exception-caught
-            # Same as before views existed: meta inputs cannot update real
-            # tensors in place, and the exporter restores registrations.
             view = model
         # Made outside the caller's inference mode unless the probe runs in
         # it, so that the forward can update them in place.
         with torch.inference_mode(inference_mode):
             meta_args = tuple(_to_meta(a) for a in args)
-        return _try_forward(view, meta_args, inference=inference_mode)
+        state = (
+            temporary_module_state(model)
+            if view is model
+            else contextlib.nullcontext()
+        )
+        with state:
+            return _try_forward(view, meta_args, inference=inference_mode)
 
     if skip_eager_forward:
         try:

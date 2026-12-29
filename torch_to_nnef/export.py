@@ -30,6 +30,7 @@ from torch_to_nnef.model_wrapper import (
     infer_outputs_via_forward,
     isolated_module_view,
     module_view_isolates,
+    temporary_module_state,
     unfold_model_io,
 )
 from torch_to_nnef.nnef_graph import TorchToNGraphExtractor
@@ -549,7 +550,10 @@ def _probe_outputs(
         # fake weights and run real ones. Probe the model itself instead:
         # fake_model_weights restores the weights it swaps, and the caller
         # keeps buffer snapshots on for this case.
-        with fake_model_weights(model, args) as (fake_args, _):
+        with (
+            temporary_module_state(model),
+            fake_model_weights(model, args) as (fake_args, _),
+        ):
             outs = infer_outputs_via_forward(model, fake_args, False)
         model_state.track_new_state()
         return model, outs

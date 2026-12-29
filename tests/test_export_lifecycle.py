@@ -391,10 +391,22 @@ class Counter(nn.Module):
         return x + 1
 
 
-@_requires_write_tracking
+class AugmentedCounter(Counter):
+    def forward(self, x):
+        self.counter += 1
+        return x + 1
+
+
+@pytest.mark.parametrize("counter", [Counter, AugmentedCounter])
+@pytest.mark.parametrize(
+    "restore",
+    [pytest.param("on_write", marks=_requires_write_tracking), "copy"],
+)
 @pytest.mark.parametrize("fail", [False, True])
-def test_inplace_buffer_update_is_private(tmp_path, monkeypatch, fail):
-    model = Counter()
+def test_inplace_buffer_update_is_private(
+    tmp_path, monkeypatch, fail, counter, restore
+):
+    model = counter()
     original = model.counter
     target = TractNNEF.latest()
 
@@ -404,6 +416,7 @@ def test_inplace_buffer_update_is_private(tmp_path, monkeypatch, fail):
             torch.ones(2),
             tmp_path / "counter.nnef",
             target,
+            restore_buffers=restore,
             frontend=Frontend.JIT,
         )
 
@@ -474,6 +487,23 @@ def test_khronos_debug_bundle_from_directory_export(tmp_path, monkeypatch):
     assert (bundle / "nnef" / "graph.nnef").is_file()
 
 
+def test_khronos_preserves_unrelated_debug_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(khronos, "NNEFModule", _fail)
+    bundle = tmp_path / "bundle"
+    unrelated = bundle / "nnef" / "notes"
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_text("keep")
+    with pytest.raises(T2NErrorKhronosNNEFModuleLoad):
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.randn(2, 4),
+            tmp_path / "model.nnef",
+            KhronosNNEF.latest(),
+            debug_bundle_path=bundle,
+        )
+    assert unrelated.read_text() == "keep"
+
+
 def test_khronos_rerun_with_same_debug_bundle_keeps_check_error(
     tmp_path, monkeypatch
 ):
@@ -481,16 +511,17 @@ def test_khronos_rerun_with_same_debug_bundle_keeps_check_error(
     # and the kept artifact must survive it.
     monkeypatch.setattr(khronos, "NNEFModule", _fail)
     bundle = tmp_path / "bundle"
-    for _ in range(2):
+    for compression in (0, None):
         with pytest.raises(T2NErrorKhronosNNEFModuleLoad):
             export_model_to_nnef(
                 nn.Linear(4, 3).eval(),
                 torch.randn(2, 4),
                 tmp_path / "model.nnef",
                 KhronosNNEF.latest(),
-                compression_level=0,
+                compression_level=compression,
                 debug_bundle_path=bundle,
             )
+    assert not (bundle / "nnef" / "model.nnef.tar").exists()
     assert (tmp_path / "model.check-failed.nnef.tar").is_file()
     assert (bundle / "nnef" / "graph.nnef").is_file()
 
@@ -500,12 +531,14 @@ class _RejectingInterpreter:
         self.behaviour = behaviour
 
     def __call__(self, *args):
+        if self.behaviour == "unsupported":
+            raise AssertionError("Unsupported operation: example")
         if self.behaviour == "crash":
             raise RuntimeError("interpreter crashed")
         return (torch.zeros(5, 7),)
 
 
-@pytest.mark.parametrize("behaviour", ["crash", "shape"])
+@pytest.mark.parametrize("behaviour", ["crash", "shape", "unsupported"])
 def test_khronos_interpreter_rejection_keeps_artifact(
     tmp_path, monkeypatch, behaviour
 ):
@@ -1755,6 +1788,47 @@ class _ClosureForward(nn.Module):
             return x + owner.offset
 
         self.forward = forward
+
+
+@pytest.mark.skipif(torch_version() < "2.6.0", reason="requires torch.export")
+def test_class_forward_closing_over_child_is_not_isolated(tmp_path):
+    from torch_to_nnef.model_wrapper import infer_outputs_via_forward
+
+    class Child(nn.Module):
+        def forward(self, x):
+            if not self.built:
+                self.scale = torch.ones_like(x)
+                self.built = True
+            return x * self.scale
+
+    child = Child()
+    child.built = False
+    child.register_buffer("scale", None)
+
+    class Parent(nn.Module):
+        def forward(self, x):
+            return child(x)
+
+    model = Parent()
+    model.child = child
+    assert not module_view_isolates(model)
+
+    infer_outputs_via_forward(model, (torch.ones(4),), True)
+    assert child.scale is None
+    assert not child.built
+    target = TractNNEF.latest()
+    target.check_io = False
+    path = export_model_to_nnef(
+        model,
+        torch.ones(4),
+        tmp_path / "closure.nnef",
+        target,
+        frontend=Frontend.TORCH_EXPORT,
+        skip_eager_forward=True,
+    )
+    assert path.is_file()
+    assert child.scale is None
+    assert not child.built
 
 
 def test_closure_over_module_is_not_isolated():
