@@ -171,7 +171,20 @@ class NamedTensor(torch.Tensor):
                 return ret
             # important modification
             # do not propagate this NamedTensor
-            return _convert(ret, torch.Tensor)
+            result = _convert(ret, torch.Tensor)
+            # Python stores the result of self.buffer += x back in the slot.
+            # Remember which buffer this in-place operation cloned, even
+            # across repeated updates. Keep the clone for subsequent reads.
+            if (
+                new_args
+                and ret is new_args[0]
+                and isinstance(args[0], cls)
+                and isinstance(result, cls)
+            ):
+                result._inplace_source = getattr(
+                    args[0], "_inplace_source", args[0]._fp_tensor
+                )
+            return result
 
 
 def get_or_add_named_tensor(

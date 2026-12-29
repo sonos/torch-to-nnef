@@ -69,34 +69,81 @@ class KhronosNNEF(InferenceTarget):
     ):
         """Check io via the Torch interpreter of NNEF-Tools."""
         if self.check_io:
-            with tempfile.TemporaryDirectory() as td:
-                # reader decompression ill written in nnef-tools
-                # so uncompress here to avoid issue
-                with cd(td):
-                    # Handle both plain .tar and .tgz archives.
-                    path_str = str(exported_filepath)
-                    gz = path_str.endswith((".tgz", ".tar.gz"))
-                    cmd = ["tar", "-xzf" if gz else "-xf", path_str]
-                    subprocess.check_output(cmd)
+            with tempfile.TemporaryDirectory() as tmp:
+                if exported_filepath.is_dir():
+                    # A directory export (compression_level=None) is read
+                    # as is: tar cannot extract it.
+                    td = str(exported_filepath)
+                else:
+                    td = tmp
+                    # reader decompression ill written in nnef-tools
+                    # so uncompress here to avoid issue
+                    with cd(td):
+                        # Handle both plain .tar and .tgz archives.
+                        path_str = str(exported_filepath)
+                        gz = path_str.endswith((".tgz", ".tar.gz"))
+                        cmd = ["tar", "-xzf" if gz else "-xf", path_str]
+                        subprocess.check_output(cmd)
                 try:
                     nnef_mod = NNEFModule(td)
-                except (RuntimeError, ValueError, OSError, TypeError) as exp:
+                except (
+                    AssertionError,
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                    TypeError,
+                ) as exp:
                     self._maybe_dump_debug_bundle(
                         debug_bundle_path, td, exported_filepath
                     )
                     raise T2NErrorKhronosNNEFModuleLoad(
                         "unable to instanciate NNEFModule"
                     ) from exp
-                interpreter_outs = nnef_mod(*model_info.original_inputs)
+                try:
+                    interpreter_outs = nnef_mod(*model_info.original_inputs)
+                except (
+                    AssertionError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                ) as exp:
+                    # The check ran and the interpreter rejected the graph:
+                    # report it as a check failure, not as unverified.
+                    self._maybe_dump_debug_bundle(
+                        debug_bundle_path, td, exported_filepath
+                    )
+                    raise T2NErrorKhronosInterpreterDiffValue(
+                        "NNEF interpreter failed to run the export"
+                    ) from exp
                 reference_outs = model_info.original_model(
                     *model_info.original_inputs
                 )
                 if not isinstance(reference_outs, tuple):
                     reference_outs = (reference_outs,)
+                if len(reference_outs) != len(interpreter_outs):
+                    self._maybe_dump_debug_bundle(
+                        debug_bundle_path, td, exported_filepath
+                    )
+                    raise T2NErrorKhronosInterpreterDiffValue(
+                        f"expected {len(reference_outs)} outputs, "
+                        f"got {len(interpreter_outs)}"
+                    )
                 for idx, (ref, obs) in enumerate(
-                    zip(reference_outs, interpreter_outs, strict=False)
+                    zip(reference_outs, interpreter_outs, strict=True)
                 ):
-                    if not torch.allclose(ref, obs, equal_nan=True):
+                    try:
+                        same = ref.shape == obs.shape and torch.allclose(
+                            ref, obs, equal_nan=True
+                        )
+                    except (AttributeError, RuntimeError, TypeError) as exp:
+                        self._maybe_dump_debug_bundle(
+                            debug_bundle_path, td, exported_filepath
+                        )
+                        raise T2NErrorKhronosInterpreterDiffValue(
+                            f"outputs[{idx}] cannot be compared: "
+                            f"expected:{ref} but got: {obs}"
+                        ) from exp
+                    if not same:
                         self._maybe_dump_debug_bundle(
                             debug_bundle_path, td, exported_filepath
                         )
@@ -111,11 +158,20 @@ class KhronosNNEF(InferenceTarget):
         td: str,
         exported_filepath: Path,
     ):
-        if debug_bundle_path:
+        if not debug_bundle_path:
+            return
+        # The check error that follows must reach the caller: a bundle that
+        # cannot be written is only logged.
+        try:
             debug_bundle_path.mkdir(exist_ok=True, parents=True)
-            with (debug_bundle_path / "engine.json").open(
-                "w", encoding="utf8"
-            ) as fh:
+            target = debug_bundle_path / "nnef"
+            metadata = debug_bundle_path / "engine.json"
+            if target.exists() and not (
+                metadata.is_file() and (target / "graph.nnef").is_file()
+            ):
+                LOGGER.warning("refusing to replace unrelated path: %s", target)
+                return
+            with metadata.open("w", encoding="utf8") as fh:
                 json.dump(
                     {
                         "inference_target": str(self.__class__.__name__),
@@ -123,5 +179,21 @@ class KhronosNNEF(InferenceTarget):
                     },
                     fh,
                 )
-            shutil.copytree(td, debug_bundle_path / "nnef")
-            shutil.copy(exported_filepath, debug_bundle_path / "nnef")
+            with tempfile.TemporaryDirectory(dir=debug_bundle_path) as tmp:
+                fresh = Path(tmp) / "new"
+                previous = Path(tmp) / "previous"
+                shutil.copytree(td, fresh)
+                if not exported_filepath.is_dir():
+                    shutil.copy(exported_filepath, fresh)
+                # Replace only the generated subtree. Keep the last complete
+                # bundle available if preparing the new one fails.
+                if target.exists():
+                    target.rename(previous)
+                try:
+                    fresh.rename(target)
+                except OSError:
+                    if previous.exists():
+                        previous.rename(target)
+                    raise
+        except OSError as exc:
+            LOGGER.warning("could not write the debug bundle: %s", exc)

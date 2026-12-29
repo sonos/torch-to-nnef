@@ -12,13 +12,17 @@ from torch_to_nnef.export import (
 from torch_to_nnef.export_contract import validate_export_inputs
 from torch_to_nnef.frontend import Frontend
 from torch_to_nnef.inference_target import KhronosNNEF, TractNNEF
+from torch_to_nnef.nnef_io.publication import OnCheckFailure
+from torch_to_nnef.tensor.model_state import BufferRestore
 from torch_to_nnef.torch_graph import harden_jit_for_export
 from torch_to_nnef.utils import SemanticVersion
 
 VERSION = SemanticVersion.from_str(__version__)
 
 __all__ = [
+    "BufferRestore",
     "Frontend",
+    "OnCheckFailure",
     "export_model_to_nnef",
     "validate_export_inputs",
     "export_tensors_to_nnef",

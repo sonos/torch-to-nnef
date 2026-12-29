@@ -23,10 +23,10 @@ import gc
 import json
 import logging
 import os
-import shutil
 import tarfile
 import tempfile
 import typing as T
+from pathlib import Path
 
 import ml_dtypes
 import nnef
@@ -36,10 +36,15 @@ from nnef_tools.model import Tensor
 from nnef_tools.utils.types import as_str, from_numpy
 
 from torch_to_nnef.dtypes import torch_to_numpy
-from torch_to_nnef.exceptions import T2NError
+from torch_to_nnef.exceptions import T2NError, T2NErrorInvalidArgument
 from torch_to_nnef.inference_target.base import InferenceTarget
 from torch_to_nnef.inference_target.khronos import KhronosNNEF
 from torch_to_nnef.inference_target.tract import TractNNEF
+from torch_to_nnef.nnef_io.publication import (
+    contract_first,
+    stage_export,
+    write_plain_tar,
+)
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
 from torch_to_nnef.tensor.offload import OffloadedTensor
 from torch_to_nnef.tensor.opaque import OpaqueTensor
@@ -388,12 +393,66 @@ def _types_str(names, items, tensor):
     )
 
 
-def _contract_first(names):
-    """Put the export contract first, keeping other members in order.
+def _real_export_path(file_path_export: Path) -> Path:
+    """Canonicalize the working export path used by the NNEF writer.
 
-    Hosts then read it without decompressing the weights stored after it.
+    If the target path ends with `.tgz` or `.tar` (i.e., a user passed
+    `.../model.nnef.tgz` or `.../model.nnef.tar`),
+    always treat it as the base `.../model.nnef` path for the writer, regardless
+    of `compression_level`. This lets callers use the suffix to express intent
+    for the final artifact format, while the writer always receives the base
+    directory path (it appends the archive extension itself).
     """
-    return sorted(names, key=lambda name: name != "export_contract.json")
+    nnef_exp_file_path = Path(file_path_export)
+    # Strip only the last suffix if it's an archive extension
+    # (e.g., model.nnef.tgz -> model.nnef, model.nnef.tar -> model.nnef)
+    if nnef_exp_file_path.suffix in (".tgz", ".tar"):
+        nnef_exp_file_path = nnef_exp_file_path.with_suffix("")
+    return nnef_exp_file_path
+
+
+def compute_archive_settings(
+    file_path_export: Path, compression_level: T.Optional[int]
+) -> T.Tuple[Path, T.Optional[str]]:
+    """Decide writer path and archive format."""
+    if not any(s == ".nnef" for s in file_path_export.suffixes):
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` should end with '.nnef', '.nnef.tar' or"
+            f" '.nnef.tgz', but found: {file_path_export.suffixes}"
+        )
+    if file_path_export.suffix == ".tar" and compression_level:
+        raise T2NErrorInvalidArgument(
+            "`file_path_export` ends with '.tar' (uncompressed archive) but"
+            f" compression_level={compression_level} was requested: use"
+            " '.nnef.tgz' to compress, or compression_level=0"
+        )
+    nnef_exp_file_path = _real_export_path(file_path_export)
+    original_suffixes = file_path_export.suffixes
+    wants_tgz = any(s == ".tgz" for s in original_suffixes)
+    wants_tar = file_path_export.suffix == ".tar"
+    archive_format = None
+    if compression_level is not None:
+        if wants_tgz:
+            archive_format = "tgz"
+        elif wants_tar:
+            archive_format = "tar"
+        else:
+            archive_format = (
+                "tgz"
+                if (compression_level and compression_level > 0)
+                else "tar"
+            )
+    return nnef_exp_file_path, archive_format
+
+
+def export_destination(
+    base: Path, compression: T.Optional[int], archive_format: T.Optional[str]
+) -> T.Tuple[Path, T.Optional[str]]:
+    """Return the published path and archive kind (None for a directory)."""
+    if compression is None:
+        return base, None
+    kind = archive_format or ("tar" if compression == 0 else "tgz")
+    return Path(f"{base}.{kind}"), kind
 
 
 class Writer:
@@ -473,33 +532,27 @@ class Writer:
                     )
 
     def __call__(self, graph, path):
-        compressing = self._compression is not None
-        LOGGER.info(
-            "start writing NNEF %s into: '%s'",
-            "archive" if compressing else "directory",
-            f"{path}"
-            + (
-                ".tgz"
-                if (compressing and (self._archive_format or "tgz") == "tgz")
-                else (".tar" if compressing else "")
-            ),
-        )
-        folder = None
-        try:
-            folder = self._ensure_output_folder(path, compressing)
-            self._emit_graph_files(graph, folder)
-        finally:
-            if compressing and folder:
-                self._finalize_archive(folder, path)
-            else:
-                LOGGER.info("finished writing NNEF directory: %s", path)
+        with self.stage(graph, Path(path)):
+            pass
 
-    def _ensure_output_folder(self, path: str, compressing: bool) -> str:
-        if compressing:
-            return tempfile.mkdtemp(prefix="nnef_")
-        if not os.path.exists(path):
-            os.makedirs(path)
-        return path
+    @contextlib.contextmanager
+    def stage(self, graph, base: Path):
+        """Publish only after serialization and caller validation succeed."""
+        destination, kind = export_destination(
+            base, self._compression, self._archive_format
+        )
+        with stage_export(destination, kind) as staged:
+            if kind is None:
+                staged.mkdir()
+                self._emit_graph_files(graph, str(staged))
+            else:
+                with tempfile.TemporaryDirectory(prefix="nnef_") as folder:
+                    self._emit_graph_files(graph, folder)
+                    if kind == "tar":
+                        self._write_plain_tar(folder, str(staged))
+                    else:
+                        self._write_tgz(folder, str(staged), self._compression)
+            yield staged, destination
 
     def _emit_graph_files(self, graph, folder: str) -> None:
         self._write_tensors_from_operators(graph, folder)
@@ -547,62 +600,14 @@ class Writer:
                 _write_quantization(graph, file)
 
     def _write_plain_tar(self, src_folder: str, dest_archive: str) -> None:
-        """Write a tar archive with members at root (no leading './')."""
-        with tarfile.open(dest_archive, mode="w") as tf:
-            for root, _, files in os.walk(src_folder):
-                for fname in _contract_first(files):
-                    fpath = os.path.join(root, fname)
-                    arcname = os.path.relpath(fpath, src_folder)
-                    tf.add(fpath, arcname=arcname)
+        write_plain_tar(src_folder, dest_archive)
 
     @staticmethod
     def _write_tgz(src_folder: str, dest_archive: str, level: int) -> None:
         """Write a gzip tar archive with top-level entries at its root."""
         with tarfile.open(dest_archive, "w:gz", compresslevel=level) as tf:
-            for name in _contract_first(os.listdir(src_folder)):
+            for name in contract_first(os.listdir(src_folder)):
                 tf.add(os.path.join(src_folder, name), arcname=name)
-
-    def _finalize_archive(self, folder: str, path: str) -> None:
-        def _create_archive(folder: str, base_path: str, kind: str) -> None:
-            assert kind in ("tar", "tgz")
-            ext = ".tar" if kind == "tar" else ".tgz"
-            final_path = base_path + ext
-            archive_tmp = final_path + ".tmp"
-            os.makedirs(os.path.dirname(final_path) or ".", exist_ok=True)
-            try:
-                if kind == "tar":
-                    # Add files at archive root without leading './'.
-                    self._write_plain_tar(folder, archive_tmp)
-                    logger_msg = (
-                        "finished writing NNEF archive: %s "
-                        "(tar, no compression)"
-                    )
-                else:
-                    self._write_tgz(folder, archive_tmp, self._compression)
-                    logger_msg = (
-                        "finished writing NNEF archive: %s (gzip level=%s)"
-                    )
-                os.replace(archive_tmp, final_path)
-                shutil.rmtree(folder)
-                if kind == "tar":
-                    LOGGER.info(logger_msg, final_path)
-                else:
-                    LOGGER.info(logger_msg, final_path, self._compression)
-            finally:
-                # Clean temp file on failure
-                if os.path.exists(archive_tmp):
-                    with contextlib.suppress(Exception):
-                        os.remove(archive_tmp)
-
-        # Choose archive kind preserving previous behavior
-        if (self._archive_format or "") == "tar":
-            _create_archive(folder, path, "tar")
-        elif (self._archive_format or "") == "tgz":
-            _create_archive(folder, path, "tgz")
-        elif isinstance(self._compression, int) and self._compression == 0:
-            _create_archive(folder, path, "tar")
-        else:
-            _create_archive(folder, path, "tgz")
 
     @staticmethod
     def _used_operators(graph, dependencies):

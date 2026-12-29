@@ -730,7 +730,9 @@ def test_export_offloaded_quantized_bf16_tensor_accepts_old_tract(tmp_path):
         q_weight, "weight", offload_dir=tmp_path
     )
     assert offloaded.dtype == torch.bfloat16
-    from torch_to_nnef.export import _check_bf16_tensors_supported
+    from torch_to_nnef.nnef_io.tensor_export import (
+        _check_bf16_tensors_supported,
+    )
 
     _check_bf16_tensors_supported(
         {"weight": offloaded}, tract_target("0.23.10")

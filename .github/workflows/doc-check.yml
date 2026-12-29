@@ -51,7 +51,11 @@ jobs:
         # No --strict yet: api-autonav / griffe plugins emit pre-existing
         # warnings about missing type annotations that we don't want to gate
         # PRs on. The next step targets only the broken-link warnings.
-        run: uv run mkdocs build 2>&1 | tee mkdocs-build.log
+        # pipefail: without it, the step takes tee's exit code and a failed
+        # build passes.
+        run: |
+          set -o pipefail
+          uv run mkdocs build 2>&1 | tee mkdocs-build.log
       - name: Fail on broken links
         # mkdocs emits "WARNING -  Doc file '...' contains a link '...', but
         # the target ... is not found" when an internal link / symlink dangles.

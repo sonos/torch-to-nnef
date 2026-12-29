@@ -151,6 +151,10 @@ class T2NErrorTractDownload(T2NErrorTract):
     pass
 
 
+class T2NErrorTractCheckUnsupported(T2NErrorTract):
+    """The graph cannot be checked by Tract, so no check ran."""
+
+
 class T2NErrorOnnxExport(RuntimeError, T2NErrorTract):
     pass
 
