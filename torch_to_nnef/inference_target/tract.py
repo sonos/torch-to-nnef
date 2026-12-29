@@ -48,6 +48,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
     T2NErrorOnnxExport,
     T2NErrorTract,
+    T2NErrorTractCheckUnsupported,
     T2NErrorTractDownload,
     T2NErrorTractOnnxToNNEF,
 )
@@ -397,7 +398,7 @@ class TractNNEF(InferenceTarget):
             _output_names = set(output_names)
             _input_names = set(input_names)
             if len(_output_names.difference(_input_names)) == 0:
-                raise T2NErrorTract(
+                raise T2NErrorTractCheckUnsupported(
                     "Tract does not support input passed as output without "
                     "any transform: "
                     f"outputs={_output_names} inputs={_input_names}"

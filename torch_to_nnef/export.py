@@ -18,6 +18,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorKhronosNNEFModuleLoad,
     T2NErrorNotImplemented,
     T2NErrorTract,
+    T2NErrorTractCheckUnsupported,
     T2NErrorTractDownload,
 )
 from torch_to_nnef.frontend import Frontend, resolve_frontend
@@ -671,7 +672,7 @@ def _is_check_failure(exc: BaseException) -> bool:
     Other errors, such as a failed Tract download, a missing binary or a
     bug, mean that no check ran: the artifact is unverified, not failed.
     """
-    if isinstance(exc, T2NErrorTractDownload):
+    if isinstance(exc, (T2NErrorTractDownload, T2NErrorTractCheckUnsupported)):
         return False
     return isinstance(
         exc,

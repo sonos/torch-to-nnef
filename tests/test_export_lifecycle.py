@@ -24,8 +24,10 @@ from torch_to_nnef import (
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorIOPytorchTractNotISO,
+    T2NErrorKhronosInterpreterDiffValue,
     T2NErrorKhronosNNEFModuleLoad,
     T2NErrorNotImplemented,
+    T2NErrorTractCheckUnsupported,
     T2NErrorTractDownload,
 )
 from torch_to_nnef.inference_target import khronos
@@ -491,6 +493,49 @@ def test_khronos_rerun_with_same_debug_bundle_keeps_check_error(
             )
     assert (tmp_path / "model.check-failed.nnef.tar").is_file()
     assert (bundle / "nnef" / "graph.nnef").is_file()
+
+
+class _RejectingInterpreter:
+    def __init__(self, behaviour):
+        self.behaviour = behaviour
+
+    def __call__(self, *args):
+        if self.behaviour == "crash":
+            raise RuntimeError("interpreter crashed")
+        return (torch.zeros(5, 7),)
+
+
+@pytest.mark.parametrize("behaviour", ["crash", "shape"])
+def test_khronos_interpreter_rejection_keeps_artifact(
+    tmp_path, monkeypatch, behaviour
+):
+    # The check ran: a crash or an output that cannot be compared is a failed
+    # check, so `keep` must keep it.
+    monkeypatch.setattr(
+        khronos, "NNEFModule", lambda _: _RejectingInterpreter(behaviour)
+    )
+    with pytest.raises(T2NErrorKhronosInterpreterDiffValue):
+        export_model_to_nnef(
+            nn.Linear(4, 3).eval(),
+            torch.randn(2, 4),
+            tmp_path / "model.nnef",
+            KhronosNNEF.latest(),
+            compression_level=0,
+        )
+    assert [p.name for p in tmp_path.iterdir()] == [
+        "model.check-failed.nnef.tar"
+    ]
+
+
+def test_tract_check_of_inputs_as_outputs_is_unsupported(tmp_path):
+    # Tract cannot run a graph whose outputs are its inputs: that is a check
+    # that could not run, not a failed one.
+    names = [types.SimpleNamespace(name="input_0")]
+    graph = types.SimpleNamespace(inputs=names, outputs=names)
+    target = TractNNEF.latest()
+    target.check_io = True
+    with pytest.raises(T2NErrorTractCheckUnsupported):
+        target.post_export(None, graph, tmp_path / "model.nnef.tar")
 
 
 @pytest.mark.parametrize("compression", [None, 0, 1])
@@ -1550,8 +1595,12 @@ def test_failed_keep_still_raises_check_error(tmp_path, monkeypatch, caplog):
 
 @pytest.mark.parametrize(
     "error",
-    [RuntimeError("injected failure"), T2NErrorTractDownload("offline")],
-    ids=["bug", "download"],
+    [
+        RuntimeError("injected failure"),
+        T2NErrorTractDownload("offline"),
+        T2NErrorTractCheckUnsupported("inputs as outputs"),
+    ],
+    ids=["bug", "download", "unsupported"],
 )
 def test_check_that_could_not_run_keeps_nothing(tmp_path, caplog, error):
     # No check ran: a `.check-failed` artifact would claim one did.

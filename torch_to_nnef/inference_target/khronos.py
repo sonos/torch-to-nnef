@@ -93,7 +93,17 @@ class KhronosNNEF(InferenceTarget):
                     raise T2NErrorKhronosNNEFModuleLoad(
                         "unable to instanciate NNEFModule"
                     ) from exp
-                interpreter_outs = nnef_mod(*model_info.original_inputs)
+                try:
+                    interpreter_outs = nnef_mod(*model_info.original_inputs)
+                except (RuntimeError, ValueError, TypeError) as exp:
+                    # The check ran and the interpreter rejected the graph:
+                    # report it as a check failure, not as unverified.
+                    self._maybe_dump_debug_bundle(
+                        debug_bundle_path, td, exported_filepath
+                    )
+                    raise T2NErrorKhronosInterpreterDiffValue(
+                        "NNEF interpreter failed to run the export"
+                    ) from exp
                 reference_outs = model_info.original_model(
                     *model_info.original_inputs
                 )
@@ -102,7 +112,17 @@ class KhronosNNEF(InferenceTarget):
                 for idx, (ref, obs) in enumerate(
                     zip(reference_outs, interpreter_outs, strict=False)
                 ):
-                    if not torch.allclose(ref, obs, equal_nan=True):
+                    try:
+                        same = torch.allclose(ref, obs, equal_nan=True)
+                    except (RuntimeError, TypeError) as exp:
+                        self._maybe_dump_debug_bundle(
+                            debug_bundle_path, td, exported_filepath
+                        )
+                        raise T2NErrorKhronosInterpreterDiffValue(
+                            f"outputs[{idx}] cannot be compared: "
+                            f"expected:{ref} but got: {obs}"
+                        ) from exp
+                    if not same:
                         self._maybe_dump_debug_bundle(
                             debug_bundle_path, td, exported_filepath
                         )
