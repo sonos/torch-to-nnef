@@ -881,6 +881,27 @@ def test_export_reads_weights_without_copies(tmp_path, monkeypatch):
     assert not calls
 
 
+class _CastWindowStft(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("window", torch.hann_window(64))
+
+    def forward(self, x):
+        window = self.window.to(dtype=torch.float, device=x.device)
+        return torch.stft(x, 64, 16, window=window, return_complex=True).abs()
+
+
+def test_buffer_cast_to_its_own_dtype_stays_constant_data(tmp_path):
+    # `.to()` to its own dtype returns the buffer itself, sharing its
+    # memory: the STFT window must still reach the graph as constant data.
+    export_model_to_nnef(
+        _CastWindowStft().eval(),
+        torch.randn(1, 400),
+        tmp_path / "model.nnef",
+        TractNNEF.latest(),
+    )
+
+
 @pytest.mark.parametrize(
     "write",
     [
