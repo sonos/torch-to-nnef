@@ -1,7 +1,10 @@
 """Exports leave the caller's buffers, gradients and modes as they were."""
 
+import operator
+
 import pytest
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from tests.export_lifecycle._helpers import (
@@ -20,6 +23,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.tensor import model_state
+from torch_to_nnef.tensor.named import NamedTensor
 from torch_to_nnef.torch_graph import jit_utils
 from torch_to_nnef.utils import torch_version
 
@@ -841,6 +845,75 @@ def test_later_passes_never_write_real_buffers(tmp_path, caplog):
     assert model.calls.item() == 0
     assert model.late.item() == 0
     assert "restore_buffers='copy'" not in caplog.text
+
+
+def _count_named_clones(monkeypatch):
+    calls = []
+    clone = NamedTensor.clone
+
+    def counting(self, *args, **kwargs):
+        calls.append(self.nnef_name)
+        return clone(self, *args, **kwargs)
+
+    monkeypatch.setattr(NamedTensor, "clone", counting)
+    return calls
+
+
+def test_named_tensor_reads_copy_nothing(monkeypatch):
+    calls = _count_named_clones(monkeypatch)
+    real = torch.arange(6.0).reshape(2, 3)
+    named = NamedTensor(real, nnef_name="w")
+    assert torch.equal(named.sum(), real.sum())
+    assert torch.equal(F.linear(torch.ones(1, 3), named), real.sum(1)[None])
+    assert torch.equal(named.contiguous(), real)
+    assert not calls
+
+
+def test_export_reads_weights_without_copies(tmp_path, monkeypatch):
+    # The trace and the output check read every weight: none is copied.
+    calls = _count_named_clones(monkeypatch)
+    export_model_to_nnef(
+        nn.Sequential(nn.Linear(4, 4), nn.ReLU(), nn.Linear(4, 2)).eval(),
+        torch.randn(2, 4),
+        tmp_path / "model.nnef",
+        TractNNEF.latest(),
+    )
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda n: n.add_(1),
+        lambda n: operator.setitem(n, 0, 5.0),
+        lambda n: operator.iadd(n, 1),
+        lambda n: torch.add(n, 1, out=n),
+        lambda n: F.hardtanh(n, 1.0, 2.0, inplace=True),
+        lambda n: n[:2].add_(1),
+        lambda n: n.view(3, 1).t().mul_(2),
+        lambda n: n.unbind(0)[0].add_(1),
+        lambda n: F.batch_norm(
+            torch.randn(4, 3), n, torch.ones(3), training=True
+        ),
+    ],
+    ids=[
+        "inplace",
+        "setitem",
+        "iadd",
+        "out",
+        "inplace_kwarg",
+        "slice_view",
+        "transposed_view",
+        "unbind_view",
+        "running_stats",
+    ],
+)
+def test_named_tensor_writes_never_reach_the_wrapped_tensor(write):
+    # Reads share the wrapped memory, so every way to write it must land
+    # on a copy: the trace and the output check run the model this way.
+    real = torch.zeros(3)
+    write(NamedTensor(real, nnef_name="w"))
+    assert torch.equal(real, torch.zeros(3))
 
 
 def test_without_write_tracking_on_write_restores_nothing(

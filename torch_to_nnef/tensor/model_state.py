@@ -34,9 +34,10 @@ class BufferRestore(str, Enum):
 
     The eager probe is the only pass that runs on the model's plain
     buffers. Right after it, the exporter wraps every tensor as a
-    NamedTensor. A NamedTensor shares its buffer's storage, but its
-    `__torch_function__` hands each operation a clone, so in-place writes
-    in the JIT trace and the output check land on that clone.
+    NamedTensor. A NamedTensor shares its buffer's storage: reads run on
+    it, but its `__torch_function__` hands an operation that writes in
+    place a clone, and returns a copy of any view of that storage, so
+    writes in the JIT trace and the output check land on copies.
     torch.export traces on fake tensors. So memory grows only with the
     buffers the probe writes, usually a few small ones or none, and large
     read-only buffers such as GPTQ or AWQ quantized weights are never
@@ -47,10 +48,12 @@ class BufferRestore(str, Enum):
     operation of the probe only. Not seen, in the probe: writes through
     `tensor.numpy()`, raw pointers in a C extension, or a custom op that
     does not declare the inputs it mutates. Not caught, in later passes:
-    writes that skip `__torch_function__`, such as a C extension or code
-    under `torch._C.DisableTorchFunction`, which reach the real buffer. A
-    missed write that updates the buffer's version counter is reported in
-    a warning, without restoring. Use COPY for any of these.
+    writes that skip `__torch_function__`, such as a C extension, code
+    under `torch._C.DisableTorchFunction`, writes through `tensor.numpy()`
+    or a custom op that writes an operand without an in-place name, which
+    reach the real buffer. A missed write that updates the buffer's
+    version counter is reported in a warning, without restoring. Use COPY
+    for any of these.
 
     On PyTorch before 2.6, where tensor subclasses cannot be created
     under a dispatch mode, it acts as OFF and warns: copying every buffer
