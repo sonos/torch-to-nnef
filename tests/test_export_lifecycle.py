@@ -526,11 +526,35 @@ def test_khronos_rerun_with_same_debug_bundle_keeps_check_error(
     assert (bundle / "nnef" / "graph.nnef").is_file()
 
 
+@pytest.mark.parametrize("compression", [None, 1])
+def test_debug_bundle_cannot_replace_destination(tmp_path, compression):
+    path = tmp_path / "model.nnef.tgz"
+    if compression:
+        path.write_bytes(b"previous")
+    with pytest.raises(T2NErrorInvalidArgument, match="debug_bundle_path"):
+        export_model_to_nnef(
+            nn.Linear(4, 3),
+            torch.ones(2, 4),
+            path,
+            TractNNEF.latest(),
+            compression_level=compression,
+            debug_bundle_path=path,
+        )
+    if compression:
+        assert path.read_bytes() == b"previous"
+    else:
+        assert not list(tmp_path.iterdir())
+
+
 class _RejectingInterpreter:
     def __init__(self, behaviour):
         self.behaviour = behaviour
 
     def __call__(self, *args):
+        if self.behaviour == "broadcast":
+            return (torch.zeros(1, 3),)
+        if self.behaviour == "empty":
+            return ()
         if self.behaviour == "unsupported":
             raise AssertionError("Unsupported operation: example")
         if self.behaviour == "crash":
@@ -538,7 +562,9 @@ class _RejectingInterpreter:
         return (torch.zeros(5, 7),)
 
 
-@pytest.mark.parametrize("behaviour", ["crash", "shape", "unsupported"])
+@pytest.mark.parametrize(
+    "behaviour", ["crash", "shape", "unsupported", "empty", "broadcast"]
+)
 def test_khronos_interpreter_rejection_keeps_artifact(
     tmp_path, monkeypatch, behaviour
 ):
@@ -549,8 +575,8 @@ def test_khronos_interpreter_rejection_keeps_artifact(
     )
     with pytest.raises(T2NErrorKhronosInterpreterDiffValue):
         export_model_to_nnef(
-            nn.Linear(4, 3).eval(),
-            torch.randn(2, 4),
+            nn.Linear(4, 3, bias=False).eval(),
+            torch.zeros(2, 4),
             tmp_path / "model.nnef",
             KhronosNNEF.latest(),
             compression_level=0,

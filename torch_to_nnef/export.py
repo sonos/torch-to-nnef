@@ -199,7 +199,8 @@ def export_model_to_nnef(
 
         debug_bundle_path: Optional[Path]
             if specified it should create an archive bundle with all needed
-            information to allow easier debug.
+            information to allow easier debug. Keep the bundle and its
+            unpacked directory outside the export destination.
 
         custom_extensions: Optional[List[str]]
             allow to add a set of extensions as defined in
@@ -380,11 +381,23 @@ def export_model_to_nnef(
         file_path_export, compression_level
     )
     # Fail before tracing, which can take minutes on large models.
-    check_export_destination(
-        *export_destination(
-            nnef_exp_file_path, compression_level, archive_format
-        )
+    destination, kind = export_destination(
+        nnef_exp_file_path, compression_level, archive_format
     )
+    check_export_destination(destination, kind)
+    if debug_bundle_path is not None:
+        debug_bundle_path = Path(debug_bundle_path)
+        # Tract also creates an unpacked directory before packing a bundle.
+        paths = [debug_bundle_path]
+        if isinstance(inference_target, TractNNEF):
+            paths.append(debug_bundle_path.with_suffix(""))
+        if any(
+            path.resolve().is_relative_to(destination.resolve())
+            for path in paths
+        ):
+            raise T2NErrorInvalidArgument(
+                f"debug_bundle_path must be outside {destination}"
+            )
 
     check_io_names(input_names, output_names, allow_same_io_names)
 

@@ -120,12 +120,22 @@ class KhronosNNEF(InferenceTarget):
                 )
                 if not isinstance(reference_outs, tuple):
                     reference_outs = (reference_outs,)
+                if len(reference_outs) != len(interpreter_outs):
+                    self._maybe_dump_debug_bundle(
+                        debug_bundle_path, td, exported_filepath
+                    )
+                    raise T2NErrorKhronosInterpreterDiffValue(
+                        f"expected {len(reference_outs)} outputs, "
+                        f"got {len(interpreter_outs)}"
+                    )
                 for idx, (ref, obs) in enumerate(
-                    zip(reference_outs, interpreter_outs, strict=False)
+                    zip(reference_outs, interpreter_outs, strict=True)
                 ):
                     try:
-                        same = torch.allclose(ref, obs, equal_nan=True)
-                    except (RuntimeError, TypeError) as exp:
+                        same = ref.shape == obs.shape and torch.allclose(
+                            ref, obs, equal_nan=True
+                        )
+                    except (AttributeError, RuntimeError, TypeError) as exp:
                         self._maybe_dump_debug_bundle(
                             debug_bundle_path, td, exported_filepath
                         )
