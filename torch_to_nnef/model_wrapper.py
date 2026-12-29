@@ -20,8 +20,6 @@ from types import CodeType, FunctionType, MethodType, ModuleType
 import numpy as np
 import torch
 from torch import nn
-from torch.onnx import TrainingMode  # type: ignore
-from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 from torch.utils._pytree import tree_map
 
 from torch_to_nnef.exceptions import (
@@ -31,6 +29,7 @@ from torch_to_nnef.exceptions import (
 from torch_to_nnef.utils import (
     blank_from_init,
     ensure_tuple_io,
+    eval_mode,
     flatten_dict_tuple_or_list,
 )
 
@@ -686,7 +685,7 @@ def _try_forward(model, args, inference=False):
     # Forward can create persistent buffers and lazy weights. They must
     # remain usable by autograd even when the caller enabled inference mode.
     with (
-        select_model_mode_for_export(model, TrainingMode.EVAL),
+        eval_mode(model),
         torch.inference_mode(inference),
         torch.no_grad(),
     ):

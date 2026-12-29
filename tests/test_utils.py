@@ -11,6 +11,7 @@ from torch_to_nnef.utils import (
     ReactiveNamedItemDict,
     SemanticVersion,
     check_torch_ecosystem,
+    eval_mode,
     flatten_dict_tuple_or_list,
 )
 
@@ -156,3 +157,14 @@ _add_flatten_example(
 def test_flatten(inputs, outputs):
     gen_outs = flatten_dict_tuple_or_list(inputs)
     assert gen_outs == outputs
+
+
+def test_eval_mode_gives_each_module_its_own_mode_back():
+    model = torch.nn.Sequential(
+        torch.nn.Linear(2, 2), torch.nn.BatchNorm1d(2), torch.nn.Dropout()
+    )
+    model[1].eval()
+    before = [module.training for module in model.modules()]
+    with eval_mode(model):
+        assert not any(module.training for module in model.modules())
+    assert [module.training for module in model.modules()] == before

@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **No dependency on the TorchScript ONNX exporter** (core). torch-to-nnef imported `torch.onnx.TrainingMode`, `torch.onnx.utils.select_model_mode_for_export` and `torch.onnx.utils._validate_dynamic_axes`, which belong to the TorchScript ONNX exporter: on a PyTorch that drops TorchScript, `import torch_to_nnef` would fail before any frontend could be chosen. Local helpers replace them. Exports no longer set ONNX export globals, and the eval mode used during capture and checks now gives each module its own mode back instead of the root's. A new test exports CNN, transformer, LSTM and dynamic-shape models with the default frontend while every TorchScript entry point raises.
+
 ## [0.28.0] - 2026-12-29
 
 ### Added
