@@ -409,11 +409,8 @@ def export_model_to_nnef(
     # touches the real buffers and copying them would only cost memory. An
     # output check may still run the real model to get reference outputs,
     # and a model the view cannot isolate runs its probe on itself.
-    isolate = (
-        frontend == Frontend.TORCH_EXPORT
-        and skip_eager_forward
-        and module_view_isolates(model)
-    )
+    fake_weights = frontend == Frontend.TORCH_EXPORT and skip_eager_forward
+    isolate = fake_weights and module_view_isolates(model)
     buffer_restore = _resolve_buffer_restore(
         restore_buffers,
         runs_real_model=not isolate
@@ -452,8 +449,7 @@ def export_model_to_nnef(
         model, outs = _probe_outputs(
             model,
             args,
-            fake_weights=frontend == Frontend.TORCH_EXPORT
-            and skip_eager_forward,
+            fake_weights=fake_weights,
             isolate=isolate,
             skip_eager_forward=skip_eager_forward,
             model_state=model_state,
@@ -472,22 +468,30 @@ def export_model_to_nnef(
             input_names = model_info.input_names
             output_names = model_info.output_names
 
-            (
-                nnef_graph,
-                active_custom_extensions,
-                active_custom_fragments,
-            ) = _build_nnef_graph_and_fragments(
-                model_info,
-                model,
-                inference_target,
-                nnef_variable_naming_scheme,
-                check_io_names_qte_match,
-                input_names,
-                output_names,
-                custom_extensions,
-                frontend=frontend,
-                export_dynamic_shapes=export_dynamic_shapes,
+            # PyTorch 2.6 can set initialization flags during capture.
+            # Discard them before running a real reference forward.
+            capture_state = (
+                temporary_module_state(model)
+                if fake_weights and not isolate
+                else contextlib.nullcontext()
             )
+            with capture_state:
+                (
+                    nnef_graph,
+                    active_custom_extensions,
+                    active_custom_fragments,
+                ) = _build_nnef_graph_and_fragments(
+                    model_info,
+                    model,
+                    inference_target,
+                    nnef_variable_naming_scheme,
+                    check_io_names_qte_match,
+                    input_names,
+                    output_names,
+                    custom_extensions,
+                    frontend=frontend,
+                    export_dynamic_shapes=export_dynamic_shapes,
+                )
 
             writer = NNEFWriter(
                 compression=compression_level,

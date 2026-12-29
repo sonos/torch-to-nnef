@@ -513,6 +513,21 @@ def _reaches_module(value, module_ids, seen) -> bool:
     return False
 
 
+def _check_class_forwards(modules, private):
+    """Check each class-defined forward once for references to the caller."""
+    checked = set()
+    for module in modules:
+        if "forward" in vars(module):
+            continue
+        # A normal class method is absent from vars(module). Its closure
+        # and globals are shared even when Python binds it to the view.
+        forward = module.forward
+        forward = getattr(forward, "__func__", forward)
+        if isinstance(forward, FunctionType) and forward not in checked:
+            private(forward)
+            checked.add(forward)
+
+
 def isolated_module_view(model):
     """Isolate metadata-only execution without copying weights.
 
@@ -608,18 +623,9 @@ def isolated_module_view(model):
             return value
         return memo[id(value)]
 
-    checked = set()
-    for module in modules:
-        if is_script_module(module):
-            continue
-        # A normal class method is absent from vars(module). Its closure
-        # and globals are shared even when Python binds it to the view.
-        if "forward" not in vars(module):
-            forward = module.forward
-            forward = getattr(forward, "__func__", forward)
-            if isinstance(forward, FunctionType) and forward not in checked:
-                private(forward)
-                checked.add(forward)
+    python_modules = [m for m in modules if not is_script_module(m)]
+    _check_class_forwards(python_modules, private)
+    for module in python_modules:
         view = memo[id(module)]
         for name, value in vars(module).items():
             vars(view)[name] = private(value)
