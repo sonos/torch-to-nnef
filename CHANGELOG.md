@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Export benchmark** (`scripts/bench_export.py`). Exports four fixed models built from a seed (a CNN, a transformer encoder, a Q4_0 quantized MLP and a 64 MiB linear layer), each in a fresh process and with and without the output check, and records median export time, the export's peak RSS increase and artifact size to JSON. `--compare` shows each metric as a ratio to an earlier run, so a change in export cost shows before it ships.
+
 ## [0.28.0] - 2026-12-29
 
 ### Added
