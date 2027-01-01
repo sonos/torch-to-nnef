@@ -183,6 +183,12 @@ def numpy_dtype_to_tract_str(dtype) -> str:
 
 def torch_to_numpy(tensor: torch.Tensor) -> np.ndarray:
     """``tensor.numpy()`` that also covers bfloat16 (as ``ml_dtypes``)."""
+    # pylint: disable-next=import-outside-toplevel
+    from torch_to_nnef.tensor.named import NamedTensor
+
+    if isinstance(tensor, NamedTensor):
+        # Read the wrapped memory: a view of a NamedTensor is a copy.
+        tensor = tensor._fp_tensor
     tensor = tensor.detach()
     if tensor.dtype == torch.bfloat16:
         return tensor.view(torch.int16).numpy().view(ml_dtypes.bfloat16)
