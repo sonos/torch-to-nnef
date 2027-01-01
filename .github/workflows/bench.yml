@@ -25,9 +25,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Each group of models runs on its own runner, both sides of it on the
+  # same one, so the comparison stays fair and the wall time short.
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [small, yolo, gemma, moe]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,8 +43,8 @@ jobs:
         with:
           python-version: "3.13"
       # Both sides run in the PR's environment: the bench measures
-      # torch_to_nnef's code, not a change of dependencies.
-      # The llm extra brings transformers, to build Gemma with random weights.
+      # torch_to_nnef's code, not a change of dependencies. The llm extra
+      # brings transformers, to build the LLMs with random weights.
       - name: Install
         run: uv sync --frozen --no-dev --extra llm
       # A pull_request run checks out the merge commit of the PR into main;
@@ -52,11 +58,39 @@ jobs:
           git worktree add --detach ../base "$base"
       - name: Bench against the base
         env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          mkdir -p bench-group
+          uv run --frozen --no-dev --extra llm python scripts/bench_export.py \
+            --group "$GROUP" \
+            --against ../base \
+            --output "bench-group/report-$GROUP.json" > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-group-${{ matrix.group }}
+          path: bench-group
+
+  report:
+    needs: bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-group-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bench-group
+      # Rendering needs no torch: the script's own standard library suffices.
+      - name: Merge the groups into one comment
+        env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p bench-comment
-          uv run --frozen --no-dev python scripts/bench_export.py \
-            --against ../base \
+          python3 scripts/bench_export.py \
+            --render "$RUNNER_TEMP"/bench-group/report-*.json \
             --output bench-comment/report.json \
             --comment bench-comment/pr-comment.md \
             --run-url "$RUN_URL" > /dev/null

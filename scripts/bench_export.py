@@ -2,9 +2,10 @@
 
 Usage:
     python scripts/bench_export.py --against ../main-checkout
-        [--models cnn,yolov8n] [--repeat 5]
+        [--models cnn,yolov8n | --group small] [--repeat 5]
         [--output report.json] [--comment comment.md]
     python scripts/bench_export.py [--models ...] [--repeat 3]
+    python scripts/bench_export.py --render report.json... --comment c.md
 
 With ``--against``, the checkout this script lives in (the PR) and the
 checkout given (the reference, usually main) run on the same machine, in
@@ -14,8 +15,10 @@ checkout is measured.
 
 Each model, in scripts/bench_models.py, is built from a fixed seed with
 random weights, so nothing is downloaded and both sides export the same
-graphs. Besides small synthetic graphs, they include YOLOv8n and Gemma 3
-270M at full size, in fp32 and with Q4_0 weights. Every measurement runs in
+graphs. Besides small synthetic graphs, they include MobileNetV3-Large,
+YOLOv8n and Gemma 3 270M at full size, the last two in fp32 and with Q4_0
+weights, and scaled-down Qwen3-MoE and Nemotron-H layouts, for the MoE and
+Mamba-2 extractors. Every measurement runs in
 a fresh Python process: peak RSS only grows within a process, so one
 model's peak would hide the next one's.
 
@@ -65,14 +68,34 @@ MODELS = (
     "lstm",
     "quantized_mlp",
     "large_linear",
+    "mobilenet_v3",
     "yolov8n",
     "yolov8n_q40",
     "gemma3_270m",
     "gemma3_270m_q40",
+    "qwen3_moe_q40",
+    "nemotron_h",
 )
 # The output check runs tract, whose own time and memory dominate the row:
 # a few models are enough to follow its cost.
 CHECKED = frozenset({"cnn", "transformer", "quantized_mlp", "yolov8n"})
+# The Bench workflow runs each group on its own runner, both sides of it on
+# the same one, and merges the reports: one runner would take too long.
+GROUPS = {
+    "small": (
+        "cnn",
+        "transformer",
+        "deep_transformer",
+        "dynamic_transformer",
+        "lstm",
+        "quantized_mlp",
+        "large_linear",
+        "mobilenet_v3",
+    ),
+    "yolo": ("yolov8n", "yolov8n_q40"),
+    "gemma": ("gemma3_270m", "gemma3_270m_q40"),
+    "moe": ("qwen3_moe_q40", "nemotron_h"),
+}
 METRICS = ("export_s", "export_rss_mb", "artifact_mb", "check_rss_mb")
 MARKER = "<!-- t2n-bench-vs-main -->"
 
@@ -586,11 +609,19 @@ def trusted(report: dict) -> dict:
     }
 
 
+def merge(reports) -> dict:
+    """Join the reports of model groups measured on separate runners."""
+    merged = dict(reports[0])
+    merged["results"] = [r for report in reports for r in report["results"]]
+    merged["failed"] = [f for report in reports for f in report["failed"]]
+    return merged
+
+
 def _print_single(report: dict):
-    print(f"{'model':<14} {'check':<6}{'export':>10}  {'peak RSS':>10}")
+    print(f"{'model':<20} {'check':<6}{'export':>10}  {'peak RSS':>10}")
     for result in report["results"]:
         print(
-            f"{result['model']:<14} "
+            f"{result['model']:<20} "
             f"{'yes' if result['check_io'] else 'no':<6}"
             f"{_fmt('export_s', statistics.median(result['export_s'])):>10}"
             f"  {_fmt('export_rss_mb', max(result['export_rss_mb'])):>10}"
@@ -603,6 +634,9 @@ def main(argv=None):
         description=__doc__.split("\n", maxsplit=1)[0]
     )
     parser.add_argument("--models", default=",".join(MODELS))
+    parser.add_argument(
+        "--group", choices=sorted(GROUPS), help="measure one group of models"
+    )
     parser.add_argument(
         "--repeat",
         type=int,
@@ -619,7 +653,9 @@ def main(argv=None):
     parser.add_argument(
         "--render",
         type=Path,
-        help="only render --comment from a JSON report, measuring nothing",
+        nargs="+",
+        help="only render --comment from JSON reports, merged, measuring"
+        " nothing; --output writes the merged report",
     )
     parser.add_argument("--single", help=argparse.SUPPRESS)
     parser.add_argument("--source", type=Path, help=argparse.SUPPRESS)
@@ -631,7 +667,11 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     if args.render:
-        report = trusted(json.loads(args.render.read_text()))
+        report = trusted(
+            merge([json.loads(path.read_text()) for path in args.render])
+        )
+        if args.output:
+            args.output.write_text(json.dumps(report, indent=2) + "\n")
         comment = render_comment(report, compare(report), args.run_url)
         if args.comment:
             args.comment.write_text(comment)
@@ -643,6 +683,8 @@ def main(argv=None):
         print(json.dumps(measure_once(args.single, args.check_io)))
         return
     models = [m for m in args.models.split(",") if m]
+    if args.group:
+        models = list(GROUPS[args.group])
     for name in models:
         if name not in MODELS:
             parser.error(f"unknown model {name!r}: choose from {MODELS}")

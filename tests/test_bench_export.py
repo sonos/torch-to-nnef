@@ -59,6 +59,29 @@ def test_the_model_list_needs_no_torch_and_matches_the_builders():
     assert set(_load().MODELS) == set(_models().BUILDERS)
 
 
+def test_the_groups_split_every_model_once():
+    bench = _load()
+    grouped = [name for models in bench.GROUPS.values() for name in models]
+    assert sorted(grouped) == sorted(bench.MODELS)
+
+
+def test_group_reports_render_as_one(tmp_path):
+    bench = _load()
+    paths = []
+    for index, model in enumerate(("cnn", "yolov8n")):
+        results = [{**_result(side), "model": model} for side in ("main", "pr")]
+        path = tmp_path / f"report-{index}.json"
+        path.write_text(json.dumps(_report(*results)))
+        paths.append(str(path))
+    merged, comment = tmp_path / "merged.json", tmp_path / "comment.md"
+    bench.main(
+        ["--render", *paths, "--output", str(merged), "--comment", str(comment)]
+    )
+    report = json.loads(merged.read_text())
+    assert {r["model"] for r in report["results"]} == {"cnn", "yolov8n"}
+    assert comment.read_text().startswith(bench.MARKER)
+
+
 @pytest.mark.parametrize("name", _load().MODELS)
 def test_every_benchmark_model_builds(name):
     models = _models()

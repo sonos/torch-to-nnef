@@ -254,37 +254,130 @@ def _yolo(quantized=False) -> Case:
     return Case(model, (torch.randn(1, 3, 640, 640),))
 
 
-def _gemma3_270m(quantized=False) -> Case:
-    """Gemma 3 270M's configuration, exported the way torch_to_nnef_llm does."""
-    # pylint: disable=import-outside-toplevel
-    from transformers import AutoModelForCausalLM, Gemma3TextConfig
+class _SqueezeExcite(nn.Module):
+    def __init__(self, channels):
+        super().__init__()
+        squeezed = max(8, (channels // 4 + 4) // 8 * 8)
+        self.reduce = nn.Conv2d(channels, squeezed, 1)
+        self.expand = nn.Conv2d(squeezed, channels, 1)
 
+    def forward(self, x):
+        scale = x.mean((2, 3), keepdim=True)
+        scale = self.expand(torch.relu(self.reduce(scale)))
+        return x * nn.functional.hardsigmoid(scale)
+
+
+class _InvertedResidual(nn.Module):
+    """Expand 1x1, depthwise k x k, squeeze-excite, project 1x1."""
+
+    def __init__(self, c_in, kernel, expanded, c_out, excite, hard, stride):
+        super().__init__()
+        act = nn.Hardswish if hard else nn.ReLU
+        layers = []
+        if expanded != c_in:
+            layers += [
+                nn.Conv2d(c_in, expanded, 1, bias=False),
+                nn.BatchNorm2d(expanded),
+                act(),
+            ]
+        layers += [
+            nn.Conv2d(
+                expanded,
+                expanded,
+                kernel,
+                stride,
+                kernel // 2,
+                groups=expanded,
+                bias=False,
+            ),
+            nn.BatchNorm2d(expanded),
+            act(),
+        ]
+        if excite:
+            layers.append(_SqueezeExcite(expanded))
+        layers += [
+            nn.Conv2d(expanded, c_out, 1, bias=False),
+            nn.BatchNorm2d(c_out),
+        ]
+        self.body = nn.Sequential(*layers)
+        self.residual = stride == 1 and c_in == c_out
+
+    def forward(self, x):
+        out = self.body(x)
+        return x + out if self.residual else out
+
+
+# MobileNetV3-Large: kernel, expanded, out, squeeze-excite, hardswish, stride.
+_MOBILENET_V3_LARGE = (
+    (3, 16, 16, False, False, 1),
+    (3, 64, 24, False, False, 2),
+    (3, 72, 24, False, False, 1),
+    (5, 72, 40, True, False, 2),
+    (5, 120, 40, True, False, 1),
+    (5, 120, 40, True, False, 1),
+    (3, 240, 80, False, True, 2),
+    (3, 200, 80, False, True, 1),
+    (3, 184, 80, False, True, 1),
+    (3, 184, 80, False, True, 1),
+    (3, 480, 112, True, True, 1),
+    (3, 672, 112, True, True, 1),
+    (5, 672, 160, True, True, 2),
+    (5, 960, 160, True, True, 1),
+    (5, 960, 160, True, True, 1),
+)
+
+
+def _mobilenet_v3() -> Case:
+    """The MobileNetV3-Large layout, with its 1000-class head."""
+    layers = [
+        nn.Conv2d(3, 16, 3, 2, 1, bias=False),
+        nn.BatchNorm2d(16),
+        nn.Hardswish(),
+    ]
+    channels = 16
+    for kernel, expanded, out, excite, hard, stride in _MOBILENET_V3_LARGE:
+        layers.append(
+            _InvertedResidual(
+                channels, kernel, expanded, out, excite, hard, stride
+            )
+        )
+        channels = out
+    layers += [
+        nn.Conv2d(channels, 960, 1, bias=False),
+        nn.BatchNorm2d(960),
+        nn.Hardswish(),
+        nn.AdaptiveAvgPool2d(1),
+        nn.Flatten(),
+        nn.Linear(960, 1280),
+        nn.Hardswish(),
+        nn.Linear(1280, 1000),
+    ]
+    return Case(nn.Sequential(*layers), (torch.randn(1, 3, 224, 224),))
+
+
+def _causal_lm(config, quantized=False, experts=False) -> Case:
+    """Export a causal LM the way torch_to_nnef_llm does, without a download.
+
+    ``quantized`` turns the linear layers to Q4_0 before the export;
+    ``experts`` marks the MoE experts, which the extractor then quantizes.
+    """
+    # pylint: disable=import-outside-toplevel
+    from transformers import AutoModelForCausalLM
+
+    from torch_to_nnef.op.custom_extractors.moe import (
+        mark_moe_experts_for_q40,
+    )
     from torch_to_nnef_llm.config import HFConfigHelper
     from torch_to_nnef_llm.models.base import BaseCausal
 
-    # pylint: disable-next=unexpected-keyword-arg
-    config = Gemma3TextConfig(
-        vocab_size=262144,
-        hidden_size=640,
-        intermediate_size=2048,
-        num_hidden_layers=18,
-        num_attention_heads=4,
-        num_key_value_heads=1,
-        head_dim=256,
-        query_pre_attn_scalar=256,
-        max_position_embeddings=32768,
-        sliding_window=512,
-        layer_types=[
-            "full_attention" if index % 6 == 5 else "sliding_attention"
-            for index in range(18)
-        ],
-    )
     model = AutoModelForCausalLM.from_config(
         config, attn_implementation="eager"
     ).eval()
     helper = HFConfigHelper(model.config)
     handler = helper.handler
     handler.prepare_model_for_export(model)
+    if experts:
+        mark_moe_experts_for_q40(model)
     if quantized:
         _q40(model)
     wrapper = BaseCausal(
@@ -309,8 +402,86 @@ def _gemma3_270m(quantized=False) -> Case:
             "output_names": spec.output_names,
         },
         dynamic_axes=spec.dynamic_axes,
-        tolerance="very" if quantized else None,
+        tolerance="very" if quantized or experts else None,
     )
+
+
+def _gemma3_270m(quantized=False) -> Case:
+    """Gemma 3 270M's configuration."""
+    # pylint: disable-next=import-outside-toplevel
+    from transformers import Gemma3TextConfig
+
+    # pylint: disable-next=unexpected-keyword-arg
+    config = Gemma3TextConfig(
+        vocab_size=262144,
+        hidden_size=640,
+        intermediate_size=2048,
+        num_hidden_layers=18,
+        num_attention_heads=4,
+        num_key_value_heads=1,
+        head_dim=256,
+        query_pre_attn_scalar=256,
+        max_position_embeddings=32768,
+        sliding_window=512,
+        layer_types=[
+            "full_attention" if index % 6 == 5 else "sliding_attention"
+            for index in range(18)
+        ],
+    )
+    return _causal_lm(config, quantized=quantized)
+
+
+def _qwen3_moe() -> Case:
+    """Qwen3-30B-A3B's layout scaled down: 64 experts, 8 routed per token."""
+    # pylint: disable-next=import-outside-toplevel
+    from transformers import Qwen3MoeConfig
+
+    # pylint: disable-next=unexpected-keyword-arg
+    config = Qwen3MoeConfig(
+        vocab_size=32000,
+        hidden_size=512,
+        intermediate_size=1536,
+        moe_intermediate_size=256,
+        num_hidden_layers=6,
+        num_attention_heads=8,
+        num_key_value_heads=2,
+        head_dim=64,
+        num_experts=64,
+        num_experts_per_tok=8,
+        norm_topk_prob=True,
+    )
+    return _causal_lm(config, experts=True)
+
+
+def _nemotron_h() -> Case:
+    """Nemotron-H's hybrid layout scaled down: Mamba-2, MoE and attention."""
+    # pylint: disable-next=import-outside-toplevel
+    from transformers import NemotronHConfig
+
+    pattern = ["linear_attention", "moe"] * 3 + ["full_attention", "moe"]
+    # pylint: disable-next=unexpected-keyword-arg
+    config = NemotronHConfig(
+        vocab_size=32000,
+        hidden_size=512,
+        layers_block_type=pattern * 2,
+        mamba_num_heads=16,
+        mamba_head_dim=64,
+        n_groups=4,
+        ssm_state_size=64,
+        conv_kernel=4,
+        chunk_size=64,
+        num_attention_heads=8,
+        num_key_value_heads=2,
+        head_dim=64,
+        intermediate_size=1536,
+        moe_intermediate_size=256,
+        moe_shared_expert_intermediate_size=512,
+        n_routed_experts=32,
+        num_experts_per_tok=4,
+        pad_token_id=0,
+        tie_word_embeddings=False,
+    )
+    return _causal_lm(config)
 
 
 BUILDERS: T.Dict[str, T.Callable[[], Case]] = {
@@ -321,13 +492,18 @@ BUILDERS: T.Dict[str, T.Callable[[], Case]] = {
     "lstm": _lstm,
     "quantized_mlp": _quantized_mlp,
     "large_linear": _large_linear,
+    "mobilenet_v3": _mobilenet_v3,
     "yolov8n": _yolo,
     "yolov8n_q40": lambda: _yolo(quantized=True),
     "gemma3_270m": _gemma3_270m,
     "gemma3_270m_q40": lambda: _gemma3_270m(quantized=True),
+    "qwen3_moe_q40": _qwen3_moe,
+    "nemotron_h": _nemotron_h,
 }
 # Models that need torch_to_nnef_llm and transformers installed.
-NEEDS_LLM = frozenset({"gemma3_270m", "gemma3_270m_q40"})
+NEEDS_LLM = frozenset(
+    {"gemma3_270m", "gemma3_270m_q40", "qwen3_moe_q40", "nemotron_h"}
+)
 
 
 def build(name: str) -> Case:
