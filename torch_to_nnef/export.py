@@ -9,8 +9,6 @@ from enum import Enum
 from pathlib import Path
 
 import torch
-from torch.onnx import TrainingMode  # type: ignore
-from torch.onnx.utils import select_model_mode_for_export  # type: ignore
 
 from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
@@ -67,6 +65,7 @@ from torch_to_nnef.torch_graph.jit_utils import is_script_module
 from torch_to_nnef.utils import (
     dedup_list,
     ensure_tuple_io,
+    eval_mode,
     torch_version,
 )
 
@@ -459,7 +458,7 @@ def export_model_to_nnef(
 
         with (
             _unsupported_module_alerter(inference_target),
-            select_model_mode_for_export(model, TrainingMode.EVAL),
+            eval_mode(model),
         ):
             set_opaque_tensor_in_params_as_ref(model)
             model_info = unfold_model_io(

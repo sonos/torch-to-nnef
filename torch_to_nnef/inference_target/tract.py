@@ -17,6 +17,7 @@ import tempfile
 import typing as T
 import urllib.request
 import uuid
+import warnings
 from copy import deepcopy
 from datetime import datetime
 from functools import cached_property
@@ -28,11 +29,6 @@ import numpy as np
 import torch
 from nnef_tools.model import Graph as NGraph
 from torch import nn
-from torch.onnx import TrainingMode  # type: ignore
-from torch.onnx.utils import (
-    _validate_dynamic_axes,  # type: ignore
-    select_model_mode_for_export,  # type: ignore
-)
 
 from torch_to_nnef.collect_env import (
     dump_environment_versions,
@@ -61,7 +57,13 @@ from torch_to_nnef.model_wrapper import (
 )
 from torch_to_nnef.nnef_io.publication import write_plain_tar
 from torch_to_nnef.nnef_io.tensor import DatBinHeader
-from torch_to_nnef.utils import SemanticVersion, cd, dedup_list, torch_version
+from torch_to_nnef.utils import (
+    SemanticVersion,
+    cd,
+    dedup_list,
+    eval_mode,
+    torch_version,
+)
 
 T2N_CHECK_IO_RAISE_EXCEPTION = "T2N_CHECK_IO_RAISE_EXCEPTION"
 DEFAULT_CACHE_DIR = Path.home() / ".cache" / "svc" / "tract"
@@ -94,6 +96,52 @@ class TractCheckTolerance(str, enum.Enum):
     VERY = "very"
     SUPER = "super"
     ULTRA = "ultra"
+
+
+def _validate_dynamic_axes(dynamic_axes, model, input_names, output_names):
+    """Warn about unknown names and name axes given as a list, in place.
+
+    Mirrors ``torch.onnx.utils._validate_dynamic_axes``, which belongs to
+    the TorchScript ONNX exporter and goes with TorchScript.
+    """
+    if not dynamic_axes:
+        return
+    if hasattr(model, "graph"):
+        if not input_names:
+            input_names = [x.debugName() for x in model.graph.inputs()]
+        if not output_names:
+            output_names = [y.debugName() for y in model.graph.outputs()]
+    valid_names = set((input_names or []) + (output_names or []))
+    for key, value in dynamic_axes.items():
+        if key not in valid_names:
+            warnings.warn(
+                f"Provided key {key} for dynamic axes is not a valid "
+                "input/output name",
+                stacklevel=2,
+            )
+        if not isinstance(value, list):
+            continue
+        warnings.warn(
+            "No names were found for specified dynamic axes of provided "
+            f"input. Automatically generated names will be applied to each "
+            f"dynamic axes of input {key}",
+            stacklevel=2,
+        )
+        named = {}
+        for index, axis in enumerate(value):
+            if not isinstance(axis, int):
+                raise T2NErrorInvalidArgument(
+                    "The type of axis index is expected to be an integer"
+                )
+            if axis in named:
+                warnings.warn(
+                    f"Duplicate dynamic axis index {axis} was provided for "
+                    f"input {key}.",
+                    stacklevel=2,
+                )
+            else:
+                named[axis] = f"{key}_dynamic_axes_{index + 1}"
+        dynamic_axes[key] = named
 
 
 class TractNNEF(InferenceTarget):
@@ -857,7 +905,7 @@ def build_io(
     if isinstance(test_input, torch.Tensor):
         test_input = (test_input,)
     with (
-        select_model_mode_for_export(model, TrainingMode.EVAL),
+        eval_mode(model),
         torch.no_grad(),
         torch.inference_mode(),
     ):
