@@ -22,7 +22,9 @@ Each model is exported twice, with and without the output check
 
 - ``export_s``: wall time of the export call;
 - ``export_rss_mb``: how much the export raised the process's peak RSS
-  above what the built model already held;
+  above its RSS once the model is built. On Linux the peak is reset
+  before the export; elsewhere it is measured from the peak of the build,
+  which can hide memory the build used and freed;
 - ``artifact_mb``: size of the published archive;
 - ``check_rss_mb``: peak RSS of tract's own process during the output
   check, which runs apart from the export's.
@@ -35,9 +37,12 @@ check are secondary, since tract's own run dominates them.
 """
 
 import argparse
+import gc
 import json
+import math
 import os
 import platform
+import re
 import resource
 import statistics
 import subprocess
@@ -81,6 +86,29 @@ def _peak_rss_mb(who=resource.RUSAGE_SELF) -> float:
     peak = resource.getrusage(who).ru_maxrss
     # bytes on macOS, kibibytes on Linux
     return peak / (1 << 20) if sys.platform == "darwin" else peak / 1024
+
+
+def _status_mb(key: str) -> float:
+    with open("/proc/self/status", encoding="ascii") as status:
+        for line in status:
+            if line.startswith(f"{key}:"):
+                return int(line.split()[1]) / 1024  # kB
+    raise OSError(f"no {key} in /proc/self/status")
+
+
+def _rss_probe():
+    """Start measuring how much RSS grows; return the reading function."""
+    gc.collect()
+    try:
+        # Linux: writing 5 resets the peak RSS (VmHWM) to the current RSS,
+        # so memory that building the model used and freed hides nothing.
+        with open("/proc/self/clear_refs", "w", encoding="ascii") as refs:
+            refs.write("5")
+        start = _status_mb("VmRSS")
+        return lambda: max(_status_mb("VmHWM") - start, 0.0)
+    except OSError:
+        before = _peak_rss_mb()
+        return lambda: max(_peak_rss_mb() - before, 0.0)
 
 
 def _build(name):
@@ -131,7 +159,7 @@ def measure_once(name: str, check_io: bool) -> dict:
     model = model.eval()
     target = TractNNEF.latest()
     target.check_io = check_io
-    before = _peak_rss_mb()
+    export_rss = _rss_probe()
     with tempfile.TemporaryDirectory() as tmp:
         start = time.perf_counter()
         path = export_model_to_nnef(
@@ -141,7 +169,7 @@ def measure_once(name: str, check_io: bool) -> dict:
         size = path.stat().st_size
     return {
         "export_s": elapsed,
-        "export_rss_mb": max(_peak_rss_mb() - before, 0.0),
+        "export_rss_mb": export_rss(),
         "artifact_mb": size / (1 << 20),
         # tract runs the output check as a child process of this one.
         "check_rss_mb": _peak_rss_mb(resource.RUSAGE_CHILDREN)
@@ -202,9 +230,11 @@ def _environment() -> dict:
 
 
 def run(sides: dict, models, repeat: int) -> dict:
-    """Measure every model on every side, alternating the order of sides.
+    """Measure every model ``repeat`` times on every side.
 
-    ``sides`` maps a side name to the checkout it measures.
+    ``sides`` maps a side name to the checkout it measures. The order of
+    sides alternates: A B B A, then B A A B, so drift over the run weighs
+    on both sides alike.
     """
     names = list(sides)
     runs = {
@@ -214,12 +244,13 @@ def run(sides: dict, models, repeat: int) -> dict:
         for check_io in (False, True)
     }
     failed = {}
-    for index in range(max(1, repeat // len(names))):
-        # A B B A, then B A A B: drift weighs on both sides alike.
+    for index in range(math.ceil(repeat / 2)):
         order = names if index % 2 == 0 else names[::-1]
+        # Each round runs every side twice, the last one once if odd.
+        sequence = (*order, *order[::-1]) if 2 * index + 2 <= repeat else order
         for model in models:
             for check_io in (False, True):
-                for side in (*order, *order[::-1]):
+                for side in sequence:
                     key = (side, model, check_io)
                     if key in failed:
                         continue
@@ -247,7 +278,7 @@ def run(sides: dict, models, repeat: int) -> dict:
     return {
         "environment": _environment(),
         "commits": {side: _commit(path) for side, path in sides.items()},
-        "repeat": len(next(iter(runs.values()), [])),
+        "repeat": repeat,
         "results": results,
         "failed": [
             {"side": side, "model": model, "check_io": check_io, "reason": why}
@@ -332,6 +363,32 @@ def _table(rows, icon) -> list:
     return lines
 
 
+def broken(report: dict) -> list:
+    """Runs that fail on the PR side only: the PR broke them."""
+    reference_failed = {
+        (f["model"], f["check_io"])
+        for f in report["failed"]
+        if f["side"] != "pr"
+    }
+    return [
+        f
+        for f in report["failed"]
+        if f["side"] == "pr"
+        and (f["model"], f["check_io"]) not in reference_failed
+    ]
+
+
+def _broken_table(failures) -> list:
+    lines = ["| Δ | run | model | main → PR |", "|---|---|---|---|"]
+    for fail in failures:
+        run_name = "export with output check" if fail["check_io"] else "export"
+        lines.append(
+            f"| 🔴 **fails** | {run_name} | `{fail['model']}` "
+            f"| runs → fails: {fail['reason']} |"
+        )
+    return lines
+
+
 def _head(regressions, improvements, secondary) -> str:
     if regressions:
         head = f"🔴 **Bench vs main: {len(regressions)} regression(s)**"
@@ -356,10 +413,9 @@ def _failed_table(failed) -> list:
         "|---|---|---|---|",
     ]
     for fail in failed:
-        reason = fail["reason"].replace("|", "\\|")
         lines.append(
             f"| {fail['side']} | `{fail['model']}` "
-            f"| {'yes' if fail['check_io'] else 'no'} | {reason} |"
+            f"| {'yes' if fail['check_io'] else 'no'} | {fail['reason']} |"
         )
     return [*lines, ""]
 
@@ -394,28 +450,31 @@ def render_comment(report: dict, rows, run_url=None) -> str:
     regressions = pick(True, "regression")
     improvements = pick(True, "improvement")
     secondary = pick(False, "regression")
+    failures = broken(report)
     commits = report["commits"]
     environment = report["environment"]
     reference = (
         f"_Reference: main at `{commits.get('main')}`, PR at "
         f"`{commits.get('pr')}`, run alternately in the same job, "
-        f"{report['repeat']} runs each · torch {environment['torch']}, "
-        f"{environment['machine']}"
+        f"{report['repeat']} runs each · torch "
+        f"{environment.get('torch', '?')}, {environment.get('machine', '?')}"
     )
     if run_url:
         reference += f" · full report → [run]({run_url})"
     lines = [
         MARKER,
-        _head(regressions, improvements, secondary),
+        _head([*failures, *regressions], improvements, secondary),
         "",
         reference + "_",
         "",
         "**Export**: time, peak RSS and archive size",
         "",
     ]
+    if failures:
+        lines += [*_broken_table(failures), ""]
     if regressions:
         lines += [*_table(regressions, "🔴"), ""]
-    else:
+    elif not failures:
         lines += ["_no regression_", ""]
     if improvements:
         lines += ["**Improvements**", "", *_table(improvements, "🟢"), ""]
@@ -443,6 +502,72 @@ def render_comment(report: dict, rows, run_url=None) -> str:
     return "\n".join(lines)
 
 
+def _plain(text, limit: int) -> str:
+    """Keep only characters that cannot form markdown, HTML or mentions."""
+    return re.sub(r"[^A-Za-z0-9 .,:;=+()/_'-]", " ", str(text))[:limit]
+
+
+def _numbers(values) -> list:
+    numbers = [float(value) for value in list(values)[:100]]
+    if not numbers or not all(math.isfinite(n) for n in numbers):
+        raise ValueError("not a list of finite numbers")
+    return numbers
+
+
+def trusted(report: dict) -> dict:
+    """Rebuild a report from its numbers and known names only.
+
+    The report may come from a PR's code, so none of its text reaches the
+    comment as is: models and sides must be known names, commits hex, and
+    other text is stripped of anything markdown or HTML could use.
+    """
+
+    def known(entry):
+        return (
+            entry.get("side") in ("main", "pr")
+            and entry.get("model") in MODELS
+            and isinstance(entry.get("check_io"), bool)
+        )
+
+    results = []
+    for result in report.get("results", []):
+        try:
+            if known(result):
+                results.append(
+                    {
+                        **{k: result[k] for k in ("side", "model", "check_io")},
+                        **{m: _numbers(result[m]) for m in METRICS},
+                    }
+                )
+        except (KeyError, TypeError, ValueError):
+            continue
+    commits = {
+        side: commit
+        for side, commit in report.get("commits", {}).items()
+        if side in ("main", "pr")
+        and isinstance(commit, str)
+        and re.fullmatch("[0-9a-f]{4,40}", commit)
+    }
+    environment = report.get("environment", {})
+    return {
+        "environment": {
+            key: _plain(environment.get(key, "?"), 40)
+            for key in ("torch", "python", "machine")
+        },
+        "commits": commits,
+        "repeat": int(report.get("repeat", 0)),
+        "results": results,
+        "failed": [
+            {
+                **{k: fail[k] for k in ("side", "model", "check_io")},
+                "reason": _plain(fail.get("reason", ""), 200),
+            }
+            for fail in report.get("failed", [])
+            if known(fail)
+        ],
+    }
+
+
 def _print_single(report: dict):
     print(f"{'model':<14} {'check':<6}{'export':>10}  {'peak RSS':>10}")
     for result in report["results"]:
@@ -461,7 +586,9 @@ def main(argv=None):
     )
     parser.add_argument("--models", default=",".join(MODELS))
     parser.add_argument(
-        "--repeat", type=int, help="runs per side (default 6, or 3 alone)"
+        "--repeat",
+        type=int,
+        help="runs per side (default 6 against a checkout, 3 alone)",
     )
     parser.add_argument(
         "--against", type=Path, help="checkout to compare with, usually main"
@@ -471,6 +598,11 @@ def main(argv=None):
         "--comment", type=Path, help="write the comparison as markdown"
     )
     parser.add_argument("--run-url", help="link the comment to a CI run")
+    parser.add_argument(
+        "--render",
+        type=Path,
+        help="only render --comment from a JSON report, measuring nothing",
+    )
     parser.add_argument("--single", help=argparse.SUPPRESS)
     parser.add_argument("--source", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
@@ -480,6 +612,13 @@ def main(argv=None):
         help=argparse.SUPPRESS,
     )
     args = parser.parse_args(argv)
+    if args.render:
+        report = trusted(json.loads(args.render.read_text()))
+        comment = render_comment(report, compare(report), args.run_url)
+        if args.comment:
+            args.comment.write_text(comment)
+        print(comment)
+        return
     if args.single:
         # Measure the checkout asked for, not an installed torch_to_nnef.
         sys.path.insert(0, str(args.source or ROOT))
@@ -494,14 +633,15 @@ def main(argv=None):
     sides = {"pr": ROOT}
     if args.against:
         sides = {"main": args.against.resolve(), "pr": ROOT}
-    # Each round runs every side twice (A B B A).
     repeat = args.repeat or (6 if args.against else 3)
-    report = run(sides, models, repeat * len(sides) // 2 or 1)
+    report = run(sides, models, repeat)
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + "\n")
     if not args.against:
         _print_single(report)
         return
+    # The comment shows the same, sanitized report bench-comment.yml posts.
+    report = trusted(report)
     rows = compare(report)
     comment = render_comment(report, rows, args.run_url)
     if args.comment:

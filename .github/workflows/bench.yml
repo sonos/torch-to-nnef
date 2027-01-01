@@ -4,7 +4,8 @@ name: Bench
 # both checkouts alternately on one runner and renders a comparison with
 # regressions first. Informational only: it never fails the PR. The
 # comment is posted by bench-comment.yml, because a `pull_request` run from
-# a fork gets a read-only token.
+# a fork gets a read-only token; it renders the comment again from
+# report.json.
 on:
   pull_request:
     paths:

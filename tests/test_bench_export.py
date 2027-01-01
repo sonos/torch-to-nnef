@@ -112,7 +112,7 @@ def test_comment_puts_primary_regressions_first():
         _result("main", check_io=True, check_rss_mb=[100.0] * 4),
         _result("pr", check_io=True, check_rss_mb=[200.0] * 4),
         failed=[
-            {"side": "pr", "model": "x", "check_io": True, "reason": "boom"}
+            {"side": "main", "model": "x", "check_io": True, "reason": "boom"}
         ],
     )
     rows = bench.compare(report)
@@ -167,3 +167,115 @@ def test_benchmark_compares_two_checkouts(tmp_path):
         assert min(result["artifact_mb"]) > 60
         assert (min(result["check_rss_mb"]) > 0) is result["check_io"]
     assert comment.read_text().startswith(bench.MARKER)
+
+
+def _fake_child(bench, monkeypatch, fails=()):
+    calls = []
+
+    def child(source, model, check_io):
+        side = "main" if source == Path("/main") else "pr"
+        calls.append(side)
+        if (side, model, check_io) in fails:
+            raise RuntimeError("export raised")
+        return {
+            "export_s": 1.0,
+            "export_rss_mb": 100.0,
+            "artifact_mb": 10.0,
+            "check_rss_mb": 50.0 if check_io else 0.0,
+        }
+
+    monkeypatch.setattr(bench, "_run_child", child)
+    monkeypatch.setattr(bench, "_environment", lambda: {"torch": "2.x"})
+    monkeypatch.setattr(bench, "_commit", lambda source: "abc1234")
+    return calls
+
+
+@pytest.mark.parametrize("repeat", [1, 2, 3, 5, 6])
+@pytest.mark.parametrize("against", [False, True])
+def test_each_side_runs_as_often_as_asked(monkeypatch, repeat, against):
+    bench = _load()
+    _fake_child(bench, monkeypatch)
+    sides = (
+        {"main": Path("/main"), "pr": Path("/pr")}
+        if against
+        else {"pr": Path("/pr")}
+    )
+    report = bench.run(sides, ["cnn"], repeat)
+    assert report["repeat"] == repeat
+    for result in report["results"]:
+        assert len(result["export_s"]) == repeat
+
+
+def test_an_export_the_pr_breaks_is_a_regression(monkeypatch):
+    bench = _load()
+    _fake_child(bench, monkeypatch, fails={("pr", "transformer", False)})
+    report = bench.run(
+        {"main": Path("/main"), "pr": Path("/pr")}, ["cnn", "transformer"], 2
+    )
+    report = bench.trusted(report)
+    comment = bench.render_comment(report, bench.compare(report))
+    head = comment.splitlines()[1]
+    assert head.startswith("🔴 **Bench vs main: 1 regression(s)**")
+    assert "| 🔴 **fails** | export | `transformer` |" in comment
+
+
+def test_a_run_failing_on_both_sides_is_not_the_prs_doing(monkeypatch):
+    bench = _load()
+    _fake_child(
+        bench,
+        monkeypatch,
+        fails={("pr", "cnn", True), ("main", "cnn", True)},
+    )
+    report = bench.run({"main": Path("/main"), "pr": Path("/pr")}, ["cnn"], 2)
+    comment = bench.render_comment(report, bench.compare(report))
+    assert "🔴" not in comment.splitlines()[1]
+    assert "**Failed to run**" in comment
+
+
+def test_rendered_comment_keeps_only_numbers_and_known_names(tmp_path):
+    # The report comes from the PR's code: its text must not reach the
+    # comment as markdown, HTML or mentions.
+    bench = _load()
+    report = _report(
+        _result("main"),
+        _result("pr"),
+        failed=[
+            {
+                "side": "pr",
+                "model": "cnn",
+                "check_io": False,
+                "reason": "@sonos/everyone <img src=x> [click](https://x)",
+            },
+            {"side": "pr", "model": "@evil", "check_io": False, "reason": "x"},
+        ],
+    )
+    report["results"].append(_result("pr", model="@evil"))
+    report["results"][-1]["model"] = "[evil](https://x)"
+    report["commits"]["pr"] = "`@sonos/everyone`"
+    report["environment"]["torch"] = "<script>"
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    comment = tmp_path / "comment.md"
+    bench.main(["--render", str(path), "--comment", str(comment)])
+    text = comment.read_text()
+    assert text.startswith(bench.MARKER)
+    for unsafe in ("@", "<img", "<script", "](", "evil"):
+        assert unsafe not in text
+
+
+@pytest.mark.skipif(
+    not Path("/proc/self/clear_refs").exists(),
+    reason="the peak RSS can only be reset on Linux",
+)
+def test_export_memory_counts_from_current_rss():
+    # Memory used and freed before the export must not hide what the
+    # export itself allocates.
+    import torch  # pylint: disable=import-outside-toplevel
+
+    bench = _load()
+    freed = torch.ones(50_000_000)  # 200 MB
+    del freed
+    read = bench._rss_probe()
+    kept = torch.ones(25_000_000)  # 100 MB
+    assert read() > 80
+    del kept

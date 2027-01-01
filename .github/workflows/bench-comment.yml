@@ -5,10 +5,12 @@ name: Bench comment
 # uploads the comment as an artifact and this workflow, which runs in the
 # base repository's context, posts it.
 #
-# Security: no PR code is checked out or run here. The artifact only
-# carries a markdown body and a PR number, and the number is trusted only
-# when that PR's head is the commit the bench ran on, so a fork can name
-# its own PR but cannot redirect the comment at another one.
+# Security: no PR code is checked out or run here. The artifact comes from
+# the PR's code, so its markdown is not posted: the comment is rendered
+# again from the report's numbers with the default branch's copy of the
+# script, which keeps only known model names, hex commits and plain text.
+# The PR number is trusted only when that PR's head is the commit the bench
+# ran on, so a fork can name its own PR but not redirect the comment.
 on:  # zizmor: ignore[dangerous-triggers]
   workflow_run:
     workflows: ["Bench"]
@@ -24,22 +26,38 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bench-comment
-          path: bench-comment
+          path: ${{ runner.temp }}/bench
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      # Measures nothing and imports no torch: it only turns numbers into
+      # the comment.
+      - name: Render the comment from the report's numbers
+        env:
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          python3 scripts/bench_export.py \
+            --render "$RUNNER_TEMP/bench/report.json" \
+            --comment "$RUNNER_TEMP/pr-comment.md" \
+            --run-url "$RUN_URL" > /dev/null
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const fs = require('fs');
+            const path = require('path');
+            const temp = process.env.RUNNER_TEMP;
             const marker = '<!-- t2n-bench-vs-main -->';
-            const body = fs.readFileSync('bench-comment/pr-comment.md', 'utf8');
+            const body = fs.readFileSync(path.join(temp, 'pr-comment.md'), 'utf8');
             const issue_number = parseInt(
-              fs.readFileSync('bench-comment/pr-number', 'utf8').trim(), 10);
+              fs.readFileSync(path.join(temp, 'bench', 'pr-number'), 'utf8').trim(), 10);
             if (!Number.isInteger(issue_number) || !body.startsWith(marker)) {
-              core.info('no valid comment in the artifact; nothing to post');
+              core.info('no valid comment rendered; nothing to post');
               return;
             }
             const { owner, repo } = context.repo;
