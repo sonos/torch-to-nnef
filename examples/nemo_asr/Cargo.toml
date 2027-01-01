@@ -6,7 +6,7 @@ members = ["./src/nemo_asr/", "./src/nemo_asr_ffi", "src/nemo_asr_ffi"]
 [workspace.dependencies]
 anyhow = "1.0"
 env_logger = "0.11"
-itertools = "0.15"
+itertools = "0.16"
 log = "0.4"
 libc = "0.2"
 ffi-convert = "0.8"

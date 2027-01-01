@@ -42,6 +42,105 @@ def find_fake_mode(*containers):
     return None
 
 
+# Operations that may write an operand in place, by name: in-place methods
+# end with one underscore (`add_`, `copy_`, `index_put_`), augmented
+# assignment and item assignment are dunders.
+_WRITING_DUNDERS = frozenset(
+    {
+        "__setitem__",
+        "__iadd__",
+        "__isub__",
+        "__imul__",
+        "__imatmul__",
+        "__itruediv__",
+        "__ifloordiv__",
+        "__imod__",
+        "__ipow__",
+        "__iand__",
+        "__ior__",
+        "__ixor__",
+        "__ilshift__",
+        "__irshift__",
+    }
+)
+# Normalizations that update their running statistics in place.
+_STATS_UPDATING = frozenset(
+    {
+        "batch_norm",
+        "instance_norm",
+        "native_batch_norm",
+        "_native_batch_norm_legit",
+    }
+)
+
+
+# Lookups that renormalize the rows they read in place when given `max_norm`.
+_RENORMALIZING = frozenset({"embedding", "embedding_bag"})
+
+
+def _may_write(func, kwargs) -> bool:
+    """Tell whether an operation may write to one of its operands."""
+    # An operator from `torch.ops` says so in its schema, custom ones too.
+    if getattr(getattr(func, "_schema", None), "is_mutable", False):
+        return True
+    # An overload is named after its operator and overload: `add_.Tensor`.
+    name = getattr(func, "__name__", "").split(".", maxsplit=1)[0]
+    if name.endswith("_") and not name.endswith("__"):
+        return True
+    if name in _WRITING_DUNDERS or name in _STATS_UPDATING:
+        return True
+    if name in _RENORMALIZING and kwargs.get("max_norm") is not None:
+        return True
+    return kwargs.get("out") is not None or bool(kwargs.get("inplace"))
+
+
+def _storage_ptr(tensor):
+    """Address of a tensor's memory, or None when it has none."""
+    try:
+        if hasattr(tensor, "untyped_storage"):
+            ptr = tensor.untyped_storage().data_ptr()
+        else:  # torch < 2.0
+            ptr = tensor.storage().data_ptr()
+    except (RuntimeError, NotImplementedError, AttributeError, TypeError):
+        # Fake, meta and some subclass tensors have no addressable storage.
+        return None
+    # Empty storages all report address 0.
+    return ptr or None
+
+
+def _aliases(ret, shared, cls):
+    """Plain tensors in a result that view a wrapped tensor's memory."""
+    if isinstance(ret, torch.Tensor):
+        if not isinstance(ret, cls) and _storage_ptr(ret) in shared:
+            return [ret]
+        return []
+    if type(ret) in (tuple, list):
+        return [alias for item in ret for alias in _aliases(item, shared, cls)]
+    return []
+
+
+def _storage_nbytes(tensor) -> int:
+    if hasattr(tensor, "untyped_storage"):
+        return tensor.untyped_storage().nbytes()
+    return tensor.storage().nbytes()  # torch < 2.0
+
+
+def _is_expanded(tensor) -> bool:
+    """Tell whether a view spans more elements than its memory holds."""
+    return tensor.numel() * tensor.element_size() > _storage_nbytes(tensor)
+
+
+def _copy_aliases(ret, shared, cls):
+    """Copy plain results that view a wrapped tensor's memory."""
+    if isinstance(ret, torch.Tensor):
+        if not isinstance(ret, cls) and _storage_ptr(ret) in shared:
+            return ret.clone()
+        return ret
+    if type(ret) in (tuple, list):
+        return type(ret)(_copy_aliases(item, shared, cls) for item in ret)
+    return ret
+
+
 class NamedTensor(torch.Tensor):
     """Tensor enriched with name attribute."""
 
@@ -152,13 +251,25 @@ class NamedTensor(torch.Tensor):
                     f"in {getattr(func, '__name__', type(func).__name__)}"
                 )
 
+            # A NamedTensor shares the memory of the model's tensor, so only
+            # an operation that may write to it gets a clone: reads run on
+            # the shared memory and copy nothing. An inference tensor is
+            # still cloned outside inference mode, where autograd cannot
+            # use it.
+            writes = _may_write(func, kwargs)
+            inference_outside = not torch.is_inference_mode_enabled()
+
             def _prepare(value):
                 if not isinstance(value, cls):
                     return value
-                cloned = value.clone()
+                if writes or (inference_outside and value.is_inference()):
+                    value = value.clone()
                 if fake_mode is not None:
-                    return cloned.as_subclass(torch.Tensor)
-                return cloned
+                    return value.as_subclass(torch.Tensor)
+                return value
+
+            def _prepare_copy(value):
+                return value.clone() if isinstance(value, cls) else value
 
             new_args = [_prepare(a) for a in args]
             new_kwargs = {k: _prepare(v) for k, v in kwargs.items()}
@@ -169,6 +280,28 @@ class NamedTensor(torch.Tensor):
                 ret = func(*new_args, **new_kwargs)
             if func in get_default_nowrap_functions():
                 return ret
+            if not writes and fake_mode is None:
+                # A view of the shared memory, such as `weight.t()` or
+                # `cache[:, :n]`, could be written in place later without
+                # passing through here: hand out a copy of the view only.
+                shared = {
+                    _storage_ptr(value)
+                    for value in (*new_args, *new_kwargs.values())
+                    if isinstance(value, cls)
+                }
+                shared.discard(None)
+                aliases = _aliases(ret, shared, cls) if shared else []
+                if any(_is_expanded(alias) for alias in aliases):
+                    # A broadcast view, such as `cls_token.expand(B, -1, -1)`:
+                    # copying it would allocate every repeated row. Run the
+                    # operation again on copies of the operands, which are
+                    # smaller, and keep its layout.
+                    ret = func(
+                        *[_prepare_copy(a) for a in new_args],
+                        **{k: _prepare_copy(v) for k, v in new_kwargs.items()},
+                    )
+                elif aliases:
+                    ret = _copy_aliases(ret, shared, cls)
             # important modification
             # do not propagate this NamedTensor
             result = _convert(ret, torch.Tensor)
@@ -178,6 +311,7 @@ class NamedTensor(torch.Tensor):
             if (
                 new_args
                 and ret is new_args[0]
+                and new_args[0] is not args[0]
                 and isinstance(args[0], cls)
                 and isinstance(result, cls)
             ):

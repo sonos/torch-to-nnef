@@ -544,7 +544,8 @@ def _probe_outputs(
     if not fake_weights:
         # The eager probe is the only forward on plain buffers: copy them
         # on their first write there. Later passes run on NamedTensors,
-        # whose per-op clones keep their writes off the real buffers.
+        # which clone an operand an op writes to, and copy views of it, so
+        # their writes stay off the real buffers.
         with model_state.watch_writes():
             outs = infer_outputs_via_forward(
                 model,
