@@ -82,6 +82,12 @@ updates:
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
+    # vad/FSMN-wasm pins getrandom 0.3 on purpose, next to a getrandom_04
+    # alias: tract pulls both versions and each needs the wasm_js backend.
+    # Moving that pin to 0.4 duplicates the alias and breaks cargo metadata.
+    ignore:
+      - dependency-name: "getrandom"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       examples-cargo:
         patterns: ["*"]
@@ -97,7 +103,6 @@ updates:
       - "/examples/multi_io_py"
       - "/examples/dynamic_axes"
       - "/examples/getting_started_py"
-      - "/examples/vad/silero-jit"
       - "/examples/image_gen"
       - "/examples/yolo"
       - "/examples/imageclass-wasm"
@@ -129,4 +134,25 @@ updates:
         update-types: ["version-update:semver-major"]
     groups:
       examples-python:
+        patterns: ["*"]
+
+  # silero-jit loads silero-vad's TorchScript model with torch.jit.load, which
+  # torch 2.16 no longer has. Its own block, so holding torch there does not
+  # hold back the other examples.
+  - package-ecosystem: "uv"
+    directory: "/examples/vad/silero-jit"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 10
+    labels: ["dependencies", "python", "examples"]
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+    ignore:
+      - dependency-name: "torch"
+        versions: [">=2.16"]
+      - dependency-name: "torchaudio"
+        update-types: ["version-update:semver-major"]
+    groups:
+      examples-python-silero-jit:
         patterns: ["*"]
