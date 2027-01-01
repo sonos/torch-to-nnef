@@ -4,10 +4,10 @@ version = "0.0.0"
 requires-python = ">=3.11"
 dependencies = [
     "torch_to_nnef",
-    "torch==2.13.0",
-    "torchaudio==2.11.0",
-    "huggingface_hub==1.17.0",
-    "pyyaml==6.0.3",
+    "torch==2.16.0",
+    "torchaudio==2.11.1",
+    "huggingface_hub==2.8.0",
+    "pyyaml==6.0.5",
     "numpy==2.4.6",
 ]
 

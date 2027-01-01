@@ -4,9 +4,9 @@ version = "0.0.0"
 requires-python = ">=3.11"
 dependencies = [
     "torch_to_nnef",
-    "torch==2.13.0",
-    "transformers==5.25.0",
-    "sentencepiece==0.2.1",
+    "torch==2.16.0",
+    "transformers==5.27.1",
+    "sentencepiece==0.2.3",
 ]
 
 [tool.uv]
