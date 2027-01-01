@@ -27,9 +27,12 @@ concurrency:
 jobs:
   # Each group of models runs on its own runner, both sides of it on the
   # same one, so the comparison stays fair and the wall time short.
+  # A group that fails or times out must not hide the others: the report
+  # still renders and lists its models as failed.
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -72,6 +75,7 @@ jobs:
 
   report:
     needs: bench
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -89,8 +93,10 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p bench-comment
+          shopt -s nullglob
           python3 scripts/bench_export.py \
             --render "$RUNNER_TEMP"/bench-group/report-*.json \
+            --complete \
             --output bench-comment/report.json \
             --comment bench-comment/pr-comment.md \
             --run-url "$RUN_URL" > /dev/null

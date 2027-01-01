@@ -100,6 +100,8 @@ GROUPS = {
 }
 METRICS = ("export_s", "export_rss_mb", "artifact_mb", "check_rss_mb")
 MARKER = "<!-- t2n-bench-vs-main -->"
+# A hung export is recorded as failed rather than stalling its whole group.
+EXPORT_TIMEOUT_S = 600
 
 # A change flags when |delta| >= max(floor, K * noise) and it is larger
 # than MIN_ABS, noise being the relative median absolute deviation of the
@@ -219,25 +221,34 @@ def _run_child(source: Path, name: str, check_io: bool) -> dict:
         )
     )
     env["HF_HUB_OFFLINE"] = "1"
-    result = subprocess.run(
-        [
-            sys.executable,
-            __file__,
-            "--single",
-            name,
-            "--source",
-            str(source),
-            "--check-io" if check_io else "--no-check-io",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                __file__,
+                "--single",
+                name,
+                "--source",
+                str(source),
+                "--check-io" if check_io else "--no-check-io",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            timeout=EXPORT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            f"no result after {EXPORT_TIMEOUT_S} s, stopped"
+        ) from error
     if result.returncode != 0:
         lines = result.stderr.strip().splitlines() or ["no output"]
         raise RuntimeError(lines[-1][:300])
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    try:
+        return json.loads(result.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as error:
+        raise RuntimeError("exited without a measurement") from error
 
 
 def _commit(source: Path):
@@ -611,11 +622,34 @@ def trusted(report: dict) -> dict:
     }
 
 
-def merge(reports) -> dict:
-    """Join the reports of model groups measured on separate runners."""
-    merged = dict(reports[0])
+def merge(reports, complete: bool = False) -> dict:
+    """Join the reports of model groups measured on separate runners.
+
+    With ``complete``, a model no report covers, because its group's runner
+    failed or timed out, is listed as failed on both sides rather than
+    silently left out.
+    """
+    merged = {
+        "environment": {},
+        "commits": {},
+        "repeat": 0,
+        **(reports[0] if reports else {}),
+    }
     merged["results"] = [r for report in reports for r in report["results"]]
     merged["failed"] = [f for report in reports for f in report["failed"]]
+    if complete:
+        covered = {e["model"] for e in merged["results"] + merged["failed"]}
+        merged["failed"] += [
+            {
+                "side": side,
+                "model": model,
+                "check_io": False,
+                "reason": "no report: the runner of its group failed",
+            }
+            for model in MODELS
+            if model not in covered
+            for side in ("main", "pr")
+        ]
     return merged
 
 
@@ -655,9 +689,14 @@ def main(argv=None):
     parser.add_argument(
         "--render",
         type=Path,
-        nargs="+",
+        nargs="*",
         help="only render --comment from JSON reports, merged, measuring"
         " nothing; --output writes the merged report",
+    )
+    parser.add_argument(
+        "--complete",
+        action="store_true",
+        help="with --render, list models that no report covers as failed",
     )
     parser.add_argument("--single", help=argparse.SUPPRESS)
     parser.add_argument("--source", type=Path, help=argparse.SUPPRESS)
@@ -668,9 +707,12 @@ def main(argv=None):
         help=argparse.SUPPRESS,
     )
     args = parser.parse_args(argv)
-    if args.render:
+    if args.render is not None:
         report = trusted(
-            merge([json.loads(path.read_text()) for path in args.render])
+            merge(
+                [json.loads(path.read_text()) for path in args.render],
+                complete=args.complete,
+            )
         )
         if args.output:
             args.output.write_text(json.dumps(report, indent=2) + "\n")

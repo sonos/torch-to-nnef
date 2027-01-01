@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,15 @@ def test_every_benchmark_model_builds(name):
 
     with torch.no_grad():
         case.model.eval()(*case.args)
+    if name == "gemma3_270m_q40":
+        from torch_to_nnef.tensor.quant import QTensor  # noqa: PLC0415
+
+        # Every matrix quantized, the tied embedding and lm_head included.
+        assert not [
+            p
+            for p in case.model.parameters()
+            if p.dim() >= 2 and not isinstance(p, QTensor)
+        ]
 
 
 @pytest.mark.parametrize(
@@ -333,3 +343,48 @@ def test_export_memory_counts_from_current_rss():
     kept = torch.ones(25_000_000)  # 100 MB
     assert read() > 80
     del kept
+
+
+def test_group_reports_render_missing_groups_as_failed(tmp_path):
+    bench = _load()
+    results = [{**_result(side), "model": "cnn"} for side in ("main", "pr")]
+    path = tmp_path / "report-small.json"
+    path.write_text(json.dumps(_report(*results)))
+    merged = tmp_path / "merged.json"
+    bench.main(["--render", str(path), "--complete", "--output", str(merged)])
+    report = json.loads(merged.read_text())
+    missing = {(f["side"], f["model"]) for f in report["failed"]}
+    assert missing == {
+        (side, model)
+        for model in bench.MODELS
+        if model != "cnn"
+        for side in ("main", "pr")
+    }
+    # No group reported at all: every model shows as failed, nothing crashes.
+    bench.main(["--render", "--complete", "--output", str(merged)])
+    assert len(json.loads(merged.read_text())["failed"]) == 2 * len(
+        bench.MODELS
+    )
+
+
+@pytest.mark.parametrize(
+    "outcome, reason",
+    [("hang", "no result after"), ("silent", "without a measurement")],
+)
+def test_a_hung_or_silent_export_is_recorded_as_failed(
+    monkeypatch, outcome, reason
+):
+    bench = _load()
+
+    def fake_run(command, **kwargs):
+        if "--single" not in command:  # git rev-parse
+            return subprocess.CompletedProcess(command, 0, stdout="abc1234")
+        if outcome == "hang":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(bench.subprocess, "run", fake_run)
+    report = bench.run({"pr": _ROOT}, ["cnn"], 1)
+    assert not report["results"]
+    assert [f["model"] for f in report["failed"]] == ["cnn", "cnn"]
+    assert all(reason in f["reason"] for f in report["failed"])

@@ -387,7 +387,7 @@ def _mobilenet_v3() -> Case:
 def _causal_lm(config, quantized=False, experts=False) -> Case:
     """Export a causal LM the way torch_to_nnef_llm does, without a download.
 
-    ``quantized`` turns the linear layers to Q4_0 before the export;
+    ``quantized`` turns the linear and embedding layers to Q4_0 first;
     ``experts`` marks the MoE experts, which the extractor then quantizes.
     """
     # pylint: disable=import-outside-toplevel
@@ -408,7 +408,9 @@ def _causal_lm(config, quantized=False, experts=False) -> Case:
     if experts:
         mark_moe_experts_for_q40(model)
     if quantized:
-        _q40(model)
+        # With the embeddings, as the LLM CLI's min_max_q4_0_with_embeddings:
+        # Linear only would skip a tied lm_head, the largest weight.
+        _q40(model, (nn.Linear, nn.Embedding))
     wrapper = BaseCausal(
         model, handler=handler, with_dyn_cache=handler.with_dyn_cache
     )
