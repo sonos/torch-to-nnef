@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`NamedTensor` no longer copies the weights it reads** (core, #525). Every operation on a `NamedTensor` operand used to clone it first, so the JIT trace and the output check copied each weight they read: peak memory grew by the largest operand set of one op (a 1 GiB weight added 1 GiB) and export time with the total weight size. Reads now run on the shared memory. An operation that writes in place still gets a clone, and a view of a weight (`weight.t()`, `cache[:, :n]`) is returned as a copy of that view, so writes in the trace and the check still never reach the model.
+
 ## [0.28.0] - 2026-12-29
 
 ### Added
