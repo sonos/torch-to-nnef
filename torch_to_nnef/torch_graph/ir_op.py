@@ -30,7 +30,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorTorchUnableToTraceData,
 )
 from torch_to_nnef.op.namespaces import ATEN_STARTID
-from torch_to_nnef.tensor import OpaqueTensorRef
+from torch_to_nnef.tensor import NamedTensor, OpaqueTensorRef
 from torch_to_nnef.torch_graph.ir_data import (
     Data,
     TensorVariable,
@@ -651,6 +651,13 @@ def _build_empty_tensor_from_infer_trace(
 def _tensors_share_storage(left: torch.Tensor, right: torch.Tensor) -> bool:
     """Return True when tensors alias the same underlying storage."""
     if left.device.type == "meta" or right.device.type == "meta":
+        return False
+    if isinstance(left, NamedTensor) or isinstance(right, NamedTensor):
+        # A model tensor the exporter named, or a result returned as one.
+        # Results derived from it stay constants, as they always have: its
+        # storage used to be read through a per-operation copy, so it never
+        # matched. Treating it as shared would leave constant data, such
+        # as an STFT window cast with `.to()`, without a value.
         return False
     try:
         left_storage = (

@@ -5,7 +5,12 @@
 
 ### Added
 
-- **Export benchmark** (`scripts/bench_export.py`, `Bench` workflow). On every PR that touches the exporter, the PR and its base export four fixed models (a CNN, a transformer encoder, a Q4_0 quantized MLP and a 64 MiB linear layer) alternately on the same runner, each export in a fresh process, with and without the output check. A PR comment, updated on each push, lists regressions first, then improvements, for export time, export peak RSS, archive size and tract's peak RSS during the check. A change is flagged only when it beats a floor and three times the metric's own noise across repeats. The comment is informational and never fails the PR.
+- **Export benchmark** (`scripts/bench_export.py`, `Bench` workflow). On every PR that touches the exporter, the PR and its base export four fixed models (a CNN, a transformer encoder, a Q4_0 quantized MLP and a 64 MiB linear layer) alternately on the same runner, each export in a fresh process, with and without the output check. A PR comment, updated on each push, lists regressions first, then improvements, for export time, export peak RSS, archive size and tract's peak RSS during the check. A change is flagged only when it beats a floor and three times the metric's own noise across repeats, and an export that fails on the PR only counts as a regression. The comment is informational and never fails the PR.
+
+### Fixed
+
+- **`NamedTensor` no longer copies the weights it reads** (core, #525). Every operation on a `NamedTensor` operand used to clone it first, so the JIT trace and the output check copied each weight they read: peak memory grew by the largest operand set of one op (a 1 GiB weight added 1 GiB) and export time with the total weight size. Reads now run on the shared memory. An operation that writes in place still gets a clone, and a view of a weight (`weight.t()`, `cache[:, :n]`) is returned as a copy of that view, so writes in the trace and the check still never reach the model.
+- **No dependency on the TorchScript ONNX exporter** (core). torch-to-nnef imported `torch.onnx.TrainingMode`, `torch.onnx.utils.select_model_mode_for_export` and `torch.onnx.utils._validate_dynamic_axes`, which belong to the TorchScript ONNX exporter: on a PyTorch that drops TorchScript, `import torch_to_nnef` would fail before any frontend could be chosen. Local helpers replace them. Exports no longer set ONNX export globals, and the eval mode used during capture and checks now gives each module its own mode back instead of the root's. A new test exports CNN, transformer, LSTM and dynamic-shape models with the default frontend while every TorchScript entry point raises.
 
 ## [0.28.0] - 2026-12-29
 

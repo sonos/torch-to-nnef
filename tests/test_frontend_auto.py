@@ -1,12 +1,17 @@
 """The default 'auto' frontend and TorchScript entry points across torch."""
 
 import logging
+import os
 import re
+import subprocess
+import sys
 import warnings
+from pathlib import Path
 
 import pytest
 import torch
 
+import torch_to_nnef
 from torch_to_nnef import Frontend, TractNNEF, export_model_to_nnef
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
 from torch_to_nnef.frontend import resolve_frontend
@@ -199,3 +204,125 @@ def test_concurrent_jit_calls_restore_warning_filters():
         )
     assert len(traced) == 8
     assert warnings.filters == before
+
+
+# torch.onnx without its TorchScript exporter, as on a torch that drops
+# TorchScript: these helpers belong to that exporter and go with it.
+_WITHOUT_TORCHSCRIPT_ONNX = """
+import sys
+
+import torch
+import torch.onnx
+import torch.onnx.utils
+
+for module, name in (
+    (torch.onnx, "TrainingMode"),
+    (torch.onnx.utils, "select_model_mode_for_export"),
+    (torch.onnx.utils, "_validate_dynamic_axes"),
+):
+    if hasattr(module, name):
+        delattr(module, name)
+
+from torch_to_nnef import TractNNEF, export_model_to_nnef
+
+model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Dropout())
+export_model_to_nnef(
+    model.train(),
+    (torch.randn(2, 4),),
+    sys.argv[1],
+    TractNNEF.latest().with_dynamic_axes({"input_0": {0: "B"}}),
+    input_names=["input_0"],
+)
+assert model.training and model[1].training
+"""
+
+
+def test_export_without_torchscript_onnx_helpers(tmp_path):
+    path = tmp_path / "model.nnef.tgz"
+    root = Path(torch_to_nnef.__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", _WITHOUT_TORCHSCRIPT_ONNX, str(path)],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(root)},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert path.exists()
+
+
+class _Encoder(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.layer = torch.nn.TransformerEncoderLayer(
+            16, 2, 32, batch_first=True
+        )
+
+    def forward(self, x):
+        return self.layer(x)
+
+
+class _Recurrent(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lstm = torch.nn.LSTM(8, 16, batch_first=True)
+
+    def forward(self, x):
+        return self.lstm(x)[0]
+
+
+@pytest.fixture
+def torchscript_tripwire(monkeypatch, no_torchscript):
+    """Fail on any TorchScript entry point, public or private."""
+
+    def tripped(*args, **kwargs):
+        raise AssertionError("TorchScript was called")
+
+    for name in ("_JIT_SCRIPT", "_JIT_FREEZE", "_JIT_LOAD", "_JIT_SAVE"):
+        monkeypatch.setattr(jit_utils, name, None)
+    for owner, names in (
+        (torch.jit, ("trace", "trace_module", "script", "freeze")),
+        (getattr(torch.jit, "_trace", None), ("trace", "trace_module")),
+        (getattr(torch.jit, "_script", None), ("script",)),
+        (getattr(torch.jit, "_freeze", None), ("freeze",)),
+    ):
+        for name in names:
+            if owner is not None and hasattr(owner, name):
+                monkeypatch.setattr(owner, name, tripped)
+
+
+@pytest.mark.skipif(
+    torch_version() < "2.6.0", reason="torch.export frontend requires 2.6"
+)
+@pytest.mark.parametrize(
+    ("model", "inputs", "export_dynamic_shapes"),
+    [
+        (
+            torch.nn.Sequential(
+                torch.nn.Conv2d(3, 8, 3),
+                torch.nn.BatchNorm2d(8),
+                torch.nn.ReLU(),
+            ),
+            (torch.randn(1, 3, 16, 16),),
+            None,
+        ),
+        (_Encoder(), (torch.randn(1, 5, 16),), None),
+        (_Recurrent(), (torch.randn(1, 7, 8),), None),
+        (torch.nn.Linear(4, 3), (torch.randn(2, 4),), "B"),
+    ],
+    ids=["cnn", "transformer_encoder", "lstm", "dynamic_batch"],
+)
+def test_default_export_never_reaches_torchscript(
+    torchscript_tripwire, tmp_path, model, inputs, export_dynamic_shapes
+):
+    if export_dynamic_shapes is not None:
+        export_dynamic_shapes = ({0: torch.export.Dim(export_dynamic_shapes)},)
+    export_path = export_model_to_nnef(
+        model.eval(),
+        inputs,
+        tmp_path / "model.nnef.tgz",
+        TractNNEF.latest(),
+        export_dynamic_shapes=export_dynamic_shapes,
+    )
+    assert export_path.exists()

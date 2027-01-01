@@ -66,6 +66,32 @@ def fullname(o) -> str:
 
 
 @contextlib.contextmanager
+def eval_mode(model):
+    """Run with ``model`` in eval mode, then give each module its own mode.
+
+    ``torch.onnx.utils.select_model_mode_for_export`` did this before. It
+    belongs to the TorchScript ONNX exporter, so it goes with TorchScript;
+    it also sets ONNX export globals and gave every module the root's mode
+    back, losing mixed train/eval modes.
+    """
+    modules = model.modules() if hasattr(model, "modules") else ()
+    # Frozen ScriptModules can have no training attribute.
+    modes = [(module, getattr(module, "training", None)) for module in modules]
+    root_mode = getattr(model, "training", None)
+    if root_mode is not None:
+        model.train(False)
+    try:
+        yield
+    finally:
+        if root_mode is not None:
+            # Through train(), as before: a module may override it.
+            model.train(root_mode)
+        for module, training in modes:
+            if training is not None and module.training != training:
+                module.training = training
+
+
+@contextlib.contextmanager
 def cd(path):
     """Context manager for changing the current working directory."""
     old_path = os.getcwd()
