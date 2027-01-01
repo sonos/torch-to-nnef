@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Export benchmark** (`scripts/bench_export.py`, `Bench` workflow). On every PR that touches the exporter, the PR and its base export fifteen models with random weights, each group of models on its own runner with both sides alternating on it, each export in a fresh process: small synthetic graphs (a CNN, transformer encoders, one 48 layers deep and one with a dynamic sequence axis, an LSTM, a streaming LSTM that takes and returns its state, a Q4_0 MLP and a 64 MiB linear layer), MobileNetV3-Large, YOLOv8n and Gemma 3 270M (the last two in fp32 and with Q4_0 weights), plus scaled-down layouts of Qwen3-MoE with Q4_0 experts and of Nemotron-H (Mamba-2, MoE and attention). Four of them are also exported with the output check. A PR comment, updated on each push, lists regressions first, then improvements, for export time, export peak RSS, archive size and tract's peak RSS during the check. A change is flagged only when it beats a floor and three times the metric's own noise across repeats, and an export that fails on the PR only counts as a regression. The comment is informational and never fails the PR.
+
 ### Fixed
 
 - **`NamedTensor` no longer copies the weights it reads** (core, #525). Every operation on a `NamedTensor` operand used to clone it first, so the JIT trace and the output check copied each weight they read: peak memory grew by the largest operand set of one op (a 1 GiB weight added 1 GiB) and export time with the total weight size. Reads now run on the shared memory. An operation that writes in place still gets a clone, and a view of a weight (`weight.t()`, `cache[:, :n]`) is returned as a copy of that view, so writes in the trace and the check still never reach the model.
