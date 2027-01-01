@@ -2,8 +2,12 @@
 
 import importlib.util
 import json
+import os
 import re
+import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -376,15 +380,41 @@ def test_a_hung_or_silent_export_is_recorded_as_failed(
 ):
     bench = _load()
 
-    def fake_run(command, **kwargs):
-        if "--single" not in command:  # git rev-parse
-            return subprocess.CompletedProcess(command, 0, stdout="abc1234")
+    def fake_run(command, env):
         if outcome == "hang":
-            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            raise subprocess.TimeoutExpired(command, bench.EXPORT_TIMEOUT_S)
+        return 0, "", ""
 
-    monkeypatch.setattr(bench.subprocess, "run", fake_run)
+    monkeypatch.setattr(bench, "_run_bounded", fake_run)
     report = bench.run({"pr": _ROOT}, ["cnn"], 1)
     assert not report["results"]
     assert [f["model"] for f in report["failed"]] == ["cnn", "cnn"]
     assert all(reason in f["reason"] for f in report["failed"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_a_timeout_also_kills_what_the_export_started(tmp_path):
+    bench = _load()
+    pid_file = tmp_path / "grandchild.pid"
+    # The child starts a long process, as the output check starts tract.
+    script = (
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n"
+    )
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        bench._run_bounded([sys.executable, "-c", script], None, timeout=3)
+    # Left alive, it would also hold the output pipes, so the call waits.
+    assert time.monotonic() - start < 30
+    grandchild = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(grandchild, signal.SIGKILL)
+    pytest.fail("the process the export started outlived the timeout")

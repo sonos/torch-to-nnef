@@ -50,6 +50,7 @@ import os
 import platform
 import re
 import resource
+import signal
 import statistics
 import subprocess
 import sys
@@ -206,6 +207,30 @@ def measure_once(name: str, check_io: bool) -> dict:
     }
 
 
+def _run_bounded(command, env, timeout=EXPORT_TIMEOUT_S):
+    """Run ``command``; past ``timeout``, kill it with what it started.
+
+    The child runs in a session of its own, so the tract process the
+    output check starts is killed with it, rather than left running and
+    slowing every later measurement.
+    """
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            raise
+    return process.returncode, stdout, stderr
+
+
 def _run_child(source: Path, name: str, check_io: bool) -> dict:
     """Measure one export of ``source``'s torch_to_nnef in a new process."""
     env = dict(os.environ)
@@ -221,32 +246,26 @@ def _run_child(source: Path, name: str, check_io: bool) -> dict:
         )
     )
     env["HF_HUB_OFFLINE"] = "1"
+    command = [
+        sys.executable,
+        __file__,
+        "--single",
+        name,
+        "--source",
+        str(source),
+        "--check-io" if check_io else "--no-check-io",
+    ]
     try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                __file__,
-                "--single",
-                name,
-                "--source",
-                str(source),
-                "--check-io" if check_io else "--no-check-io",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-            timeout=EXPORT_TIMEOUT_S,
-        )
+        returncode, stdout, stderr = _run_bounded(command, env)
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(
             f"no result after {EXPORT_TIMEOUT_S} s, stopped"
         ) from error
-    if result.returncode != 0:
-        lines = result.stderr.strip().splitlines() or ["no output"]
+    if returncode != 0:
+        lines = stderr.strip().splitlines() or ["no output"]
         raise RuntimeError(lines[-1][:300])
     try:
-        return json.loads(result.stdout.strip().splitlines()[-1])
+        return json.loads(stdout.strip().splitlines()[-1])
     except (IndexError, ValueError) as error:
         raise RuntimeError("exited without a measurement") from error
 
