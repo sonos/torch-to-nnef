@@ -1,0 +1,70 @@
+name: Bench comment
+
+# Posts the comparison rendered by bench.yml on its PR. A `pull_request`
+# run from a fork has a read-only token and cannot comment, so bench.yml
+# uploads the comment as an artifact and this workflow, which runs in the
+# base repository's context, posts it.
+#
+# Security: no PR code is checked out or run here. The artifact only
+# carries a markdown body and a PR number, and the number is trusted only
+# when that PR's head is the commit the bench ran on, so a fork can name
+# its own PR but cannot redirect the comment at another one.
+on:  # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows: ["Bench"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read         # download the artifact from the bench run
+  pull-requests: write  # post the comment
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bench-comment
+          path: bench-comment
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- t2n-bench-vs-main -->';
+            const body = fs.readFileSync('bench-comment/pr-comment.md', 'utf8');
+            const issue_number = parseInt(
+              fs.readFileSync('bench-comment/pr-number', 'utf8').trim(), 10);
+            if (!Number.isInteger(issue_number) || !body.startsWith(marker)) {
+              core.info('no valid comment in the artifact; nothing to post');
+              return;
+            }
+            const { owner, repo } = context.repo;
+            const { data: pr } = await github.rest.pulls.get({
+              owner, repo, pull_number: issue_number,
+            });
+            const sha = context.payload.workflow_run.head_sha;
+            if (pr.head.sha !== sha) {
+              // A stale run (the PR moved on, a newer run will post) or a
+              // forged target: post nothing either way.
+              core.info(`PR #${issue_number} head ${pr.head.sha} != ${sha}; not posting`);
+              return;
+            }
+            // One comment per PR, updated on every push.
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number,
+            });
+            const previous = comments.find(
+              (c) => c.user.type === 'Bot' && c.body.startsWith(marker));
+            if (previous) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: previous.id, body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number, body,
+              });
+            }

@@ -1,0 +1,64 @@
+name: Bench
+
+# Export benchmark of a PR against its base: scripts/bench_export.py runs
+# both checkouts alternately on one runner and renders a comparison with
+# regressions first. Informational only: it never fails the PR. The
+# comment is posted by bench-comment.yml, because a `pull_request` run from
+# a fork gets a read-only token.
+on:
+  pull_request:
+    paths:
+      - "torch_to_nnef/**"
+      - "scripts/bench_export.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/bench.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      # Both sides run in the PR's environment: the bench measures
+      # torch_to_nnef's code, not a change of dependencies.
+      - name: Install
+        run: uv sync --frozen --no-dev
+      - name: Check out the base next to the PR
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: git worktree add --detach ../base "$BASE_SHA"
+      - name: Bench against the base
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p bench-comment
+          uv run --frozen --no-dev python scripts/bench_export.py \
+            --against ../base \
+            --output bench-comment/report.json \
+            --comment bench-comment/pr-comment.md \
+            --run-url "$RUN_URL" > /dev/null
+          cat bench-comment/pr-comment.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Name the PR to comment on
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: echo "$PR_NUMBER" > bench-comment/pr-number
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-comment
+          path: bench-comment

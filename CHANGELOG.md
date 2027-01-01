@@ -5,7 +5,7 @@
 
 ### Added
 
-- **Export benchmark** (`scripts/bench_export.py`). Exports four fixed models built from a seed (a CNN, a transformer encoder, a Q4_0 quantized MLP and a 64 MiB linear layer), each in a fresh process and with and without the output check, and records median export time, the export's peak RSS increase and artifact size to JSON. `--compare` shows each metric as a ratio to an earlier run, so a change in export cost shows before it ships.
+- **Export benchmark** (`scripts/bench_export.py`, `Bench` workflow). On every PR that touches the exporter, the PR and its base export four fixed models (a CNN, a transformer encoder, a Q4_0 quantized MLP and a 64 MiB linear layer) alternately on the same runner, each export in a fresh process, with and without the output check. A PR comment, updated on each push, lists regressions first, then improvements, for export time, export peak RSS, archive size and tract's peak RSS during the check. A change is flagged only when it beats a floor and three times the metric's own noise across repeats. The comment is informational and never fails the PR.
 
 ## [0.28.0] - 2026-12-29
 
