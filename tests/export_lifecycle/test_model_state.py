@@ -22,7 +22,7 @@ from torch_to_nnef import (
 from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
-from torch_to_nnef.tensor import model_state
+from torch_to_nnef.tensor import model_state, named
 from torch_to_nnef.tensor.named import NamedTensor
 from torch_to_nnef.torch_graph import jit_utils
 from torch_to_nnef.utils import torch_version
@@ -960,10 +960,8 @@ def test_expanded_weight_stays_a_view_of_a_small_copy():
     real = torch.ones(1, 4)
     expanded = NamedTensor(real, nnef_name="c").expand(1000, 4)
     assert expanded.stride() == (0, 1)
-    assert (
-        expanded.untyped_storage().nbytes() == real.untyped_storage().nbytes()
-    )
-    assert expanded.untyped_storage().data_ptr() != real.data_ptr()
+    assert named._storage_nbytes(expanded) == named._storage_nbytes(real)
+    assert named._storage_ptr(expanded) != named._storage_ptr(real)
 
 
 def test_without_write_tracking_on_write_restores_nothing(
