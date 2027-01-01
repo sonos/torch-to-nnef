@@ -916,6 +916,8 @@ def test_buffer_cast_to_its_own_dtype_stays_constant_data(tmp_path):
         lambda n: F.batch_norm(
             torch.randn(4, 3), n, torch.ones(3), training=True
         ),
+        lambda n: torch.ops.aten.add_.Tensor(n, torch.ones(3)),
+        lambda n: torch.ops.aten.add.out(n, 1, out=n),
     ],
     ids=[
         "inplace",
@@ -927,6 +929,8 @@ def test_buffer_cast_to_its_own_dtype_stays_constant_data(tmp_path):
         "transposed_view",
         "unbind_view",
         "running_stats",
+        "op_overload",
+        "op_overload_out",
     ],
 )
 def test_named_tensor_writes_never_reach_the_wrapped_tensor(write):
@@ -935,6 +939,31 @@ def test_named_tensor_writes_never_reach_the_wrapped_tensor(write):
     real = torch.zeros(3)
     write(NamedTensor(real, nnef_name="w"))
     assert torch.equal(real, torch.zeros(3))
+
+
+@pytest.mark.parametrize("bag", [False, True])
+def test_embedding_max_norm_leaves_the_wrapped_weight(bag):
+    # `max_norm` renormalizes the looked-up rows of the weight in place.
+    real = torch.full((4, 3), 5.0)
+    weight = NamedTensor(real, nnef_name="e")
+    indices = torch.tensor([[0, 1]])
+    if bag:
+        F.embedding_bag(indices, weight, max_norm=1.0)
+    else:
+        F.embedding(indices, weight, max_norm=1.0)
+    assert torch.equal(real, torch.full((4, 3), 5.0))
+
+
+def test_expanded_weight_stays_a_view_of_a_small_copy():
+    # `cls_token.expand(B, -1, -1)`: copying the expanded result would
+    # allocate B rows. Only the small source is copied.
+    real = torch.ones(1, 4)
+    expanded = NamedTensor(real, nnef_name="c").expand(1000, 4)
+    assert expanded.stride() == (0, 1)
+    assert (
+        expanded.untyped_storage().nbytes() == real.untyped_storage().nbytes()
+    )
+    assert expanded.untyped_storage().data_ptr() != real.data_ptr()
 
 
 def test_without_write_tracking_on_write_restores_nothing(

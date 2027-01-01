@@ -74,12 +74,22 @@ _STATS_UPDATING = frozenset(
 )
 
 
+# Lookups that renormalize the rows they read in place when given `max_norm`.
+_RENORMALIZING = frozenset({"embedding", "embedding_bag"})
+
+
 def _may_write(func, kwargs) -> bool:
     """Tell whether an operation may write to one of its operands."""
-    name = getattr(func, "__name__", "")
+    # An operator from `torch.ops` says so in its schema, custom ones too.
+    if getattr(getattr(func, "_schema", None), "is_mutable", False):
+        return True
+    # An overload is named after its operator and overload: `add_.Tensor`.
+    name = getattr(func, "__name__", "").split(".", maxsplit=1)[0]
     if name.endswith("_") and not name.endswith("__"):
         return True
     if name in _WRITING_DUNDERS or name in _STATS_UPDATING:
+        return True
+    if name in _RENORMALIZING and kwargs.get("max_norm") is not None:
         return True
     return kwargs.get("out") is not None or bool(kwargs.get("inplace"))
 
@@ -96,6 +106,28 @@ def _storage_ptr(tensor):
         return None
     # Empty storages all report address 0.
     return ptr or None
+
+
+def _aliases(ret, shared, cls):
+    """Plain tensors in a result that view a wrapped tensor's memory."""
+    if isinstance(ret, torch.Tensor):
+        if not isinstance(ret, cls) and _storage_ptr(ret) in shared:
+            return [ret]
+        return []
+    if type(ret) in (tuple, list):
+        return [alias for item in ret for alias in _aliases(item, shared, cls)]
+    return []
+
+
+def _storage_nbytes(tensor) -> int:
+    if hasattr(tensor, "untyped_storage"):
+        return tensor.untyped_storage().nbytes()
+    return tensor.storage().nbytes()  # torch < 2.0
+
+
+def _is_expanded(tensor) -> bool:
+    """Tell whether a view spans more elements than its memory holds."""
+    return tensor.numel() * tensor.element_size() > _storage_nbytes(tensor)
 
 
 def _copy_aliases(ret, shared, cls):
@@ -236,6 +268,9 @@ class NamedTensor(torch.Tensor):
                     return value.as_subclass(torch.Tensor)
                 return value
 
+            def _prepare_copy(value):
+                return value.clone() if isinstance(value, cls) else value
+
             new_args = [_prepare(a) for a in args]
             new_kwargs = {k: _prepare(v) for k, v in kwargs.items()}
             if fake_mode is not None:
@@ -255,7 +290,17 @@ class NamedTensor(torch.Tensor):
                     if isinstance(value, cls)
                 }
                 shared.discard(None)
-                if shared:
+                aliases = _aliases(ret, shared, cls) if shared else []
+                if any(_is_expanded(alias) for alias in aliases):
+                    # A broadcast view, such as `cls_token.expand(B, -1, -1)`:
+                    # copying it would allocate every repeated row. Run the
+                    # operation again on copies of the operands, which are
+                    # smaller, and keep its layout.
+                    ret = func(
+                        *[_prepare_copy(a) for a in new_args],
+                        **{k: _prepare_copy(v) for k, v in new_kwargs.items()},
+                    )
+                elif aliases:
                     ret = _copy_aliases(ret, shared, cls)
             # important modification
             # do not propagate this NamedTensor
