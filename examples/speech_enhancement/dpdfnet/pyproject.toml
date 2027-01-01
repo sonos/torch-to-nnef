@@ -5,7 +5,7 @@ requires-python = ">=3.11"
 dependencies = [
     "torch_to_nnef",
     "einops==0.8.2",
-    "soundfile==0.13.1",
+    "soundfile==0.14.0",
 ]
 
 [tool.uv]
