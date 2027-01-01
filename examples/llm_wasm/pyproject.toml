@@ -5,8 +5,8 @@ requires-python = ">=3.11"
 dependencies = [
     "torch_to_nnef[llm-tract]",
     "rich==15.0.0",
-    "transformers==5.14.1",
-    "torch==2.13.0",
+    "transformers==5.27.1",
+    "torch==2.16.0",
 ]
 
 [tool.uv]
