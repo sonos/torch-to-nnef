@@ -78,6 +78,35 @@ def _lstm() -> Case:
     )
 
 
+class _StreamingLSTM(nn.Module):
+    """One chunk of a stream: the state comes in and goes out."""
+
+    def __init__(self):
+        super().__init__()
+        self.lstm = nn.LSTM(128, 256, num_layers=2, batch_first=True)
+
+    def forward(self, x, h_0, c_0):
+        features, (h_n, c_n) = self.lstm(x, (h_0, c_0))
+        return features, h_n, c_n
+
+
+def _streaming_lstm() -> Case:
+    names = ["chunk", "h_0", "c_0"]
+    return Case(
+        _StreamingLSTM(),
+        (
+            torch.randn(1, 10, 128),
+            torch.randn(2, 1, 256),
+            torch.randn(2, 1, 256),
+        ),
+        options={
+            "input_names": names,
+            "output_names": ["features", "h_n", "c_n"],
+        },
+        dynamic_axes={"chunk": {1: "S"}},
+    )
+
+
 def _quantized_mlp() -> Case:
     model = nn.Sequential(*(nn.Linear(1024, 1024) for _ in range(4)))
     return Case(_q40(model), (torch.randn(1, 1024),), tolerance="very")
@@ -490,6 +519,7 @@ BUILDERS: T.Dict[str, T.Callable[[], Case]] = {
     "deep_transformer": _deep_transformer,
     "dynamic_transformer": _dynamic_transformer,
     "lstm": _lstm,
+    "streaming_lstm": _streaming_lstm,
     "quantized_mlp": _quantized_mlp,
     "large_linear": _large_linear,
     "mobilenet_v3": _mobilenet_v3,
