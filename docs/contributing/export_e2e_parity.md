@@ -246,6 +246,7 @@ Unexpected success detects closed gaps. Newer PyTorch has no blanket exemption.
 | proptest / proptest_export | Same primitive registry plus generated streaming/dynamic replay, separate frontends |
 | proptest_frontend_parity | Paired newer-PyTorch statistics, spectral and known export-gain cases |
 | zoo_export_py313 | Minimum-version export zoo, dynamic/audio tests and existing native quantization suite |
+| zoo_export_py314 | The same suite on PyTorch 2.11, not blocking while its dynamic-shape capture failures remain open |
 | audio_export_py314 | Paired newer-PyTorch ISTFT/Filterbank replay |
 | nemo_export_frontend | Matching Torch/torchaudio 2.11, NeMo 2.7.3, both reduced Parakeet frontend replays |
 | Core / locked jobs | Fixed frontend, contract, recurrent, quantized-model and streaming regressions |

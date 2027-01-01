@@ -301,9 +301,12 @@ unchanged. Export failures are not automatically skipped or marked expected.
 
 CI runs the additional `zoo_export_py313` job alongside the existing JIT zoo
 jobs, using the same dependency pins as `zoo_py313`. It runs through failures
-and uploads `e2e-export-results.xml` as `e2e-export-results-3.13`. The
-`audio_export_py314` job runs the `audio_replay` cases with both frontends on
-PyTorch 2.11 and uploads `e2e-export-results-3.14`. See the
+and uploads `e2e-export-results.xml` as `e2e-export-results-zoo_export_py313`.
+`zoo_export_py314` runs the same suite on PyTorch 2.11, with the pins of
+`zoo_py314`; it does not block a PR until its known capture failures are
+fixed. The `audio_export_py314` job runs the `audio_replay` cases with both
+frontends on PyTorch 2.11. Each uploads its results under its own job name.
+See the
 [parity report](export_e2e_parity.md) for the qualified audio contracts.
 
 The model-zoo cases compare the capture example end to end. Dynamic replay
