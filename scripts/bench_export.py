@@ -324,7 +324,7 @@ def _table(rows, icon) -> list:
     for row in rows:
         lines.append(
             f"| {icon} **{row['delta']:+.1%}** "
-            f"| {LABELS[row['metric']]}<br><sub>{_mode(row)}</sub> "
+            f"| {LABELS[row['metric']]} "
             f"| `{row['model']}` "
             f"| {_fmt(row['metric'], row['before'])} → "
             f"{_fmt(row['metric'], row['after'])} |"
