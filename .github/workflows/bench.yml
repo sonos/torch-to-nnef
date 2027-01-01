@@ -39,10 +39,15 @@ jobs:
       # torch_to_nnef's code, not a change of dependencies.
       - name: Install
         run: uv sync --frozen --no-dev
+      # A pull_request run checks out the merge commit of the PR into main;
+      # its first parent is the main it was built on. base.sha can be older,
+      # which would count main's newer commits as the PR's.
       - name: Check out the base next to the PR
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: git worktree add --detach ../base "$BASE_SHA"
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          if [ "$PULL_REQUEST" = true ]; then base=HEAD^1; else base=HEAD; fi
+          git worktree add --detach ../base "$base"
       - name: Bench against the base
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

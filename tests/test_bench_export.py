@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -246,6 +247,12 @@ def test_rendered_comment_keeps_only_numbers_and_known_names(tmp_path):
                 "check_io": False,
                 "reason": "@sonos/everyone <img src=x> [click](https://x)",
             },
+            {
+                "side": "pr",
+                "model": "transformer",
+                "check_io": False,
+                "reason": "https://phish.example/login www.phish.example",
+            },
             {"side": "pr", "model": "@evil", "check_io": False, "reason": "x"},
         ],
     )
@@ -253,6 +260,7 @@ def test_rendered_comment_keeps_only_numbers_and_known_names(tmp_path):
     report["results"][-1]["model"] = "[evil](https://x)"
     report["commits"]["pr"] = "`@sonos/everyone`"
     report["environment"]["torch"] = "<script>"
+    report["environment"]["machine"] = "www.phish.example"
     path = tmp_path / "report.json"
     path.write_text(json.dumps(report))
     comment = tmp_path / "comment.md"
@@ -261,6 +269,10 @@ def test_rendered_comment_keeps_only_numbers_and_known_names(tmp_path):
     assert text.startswith(bench.MARKER)
     for unsafe in ("@", "<img", "<script", "](", "evil"):
         assert unsafe not in text
+    # GitHub links URLs in plain text, never inside code spans.
+    outside_code = re.sub(r"`[^`]*`", "", text)
+    assert "phish" in text
+    assert "phish" not in outside_code
 
 
 @pytest.mark.skipif(

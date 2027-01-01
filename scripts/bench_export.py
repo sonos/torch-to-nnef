@@ -384,7 +384,7 @@ def _broken_table(failures) -> list:
         run_name = "export with output check" if fail["check_io"] else "export"
         lines.append(
             f"| 🔴 **fails** | {run_name} | `{fail['model']}` "
-            f"| runs → fails: {fail['reason']} |"
+            f"| runs → fails: {_code(fail['reason'])} |"
         )
     return lines
 
@@ -415,7 +415,8 @@ def _failed_table(failed) -> list:
     for fail in failed:
         lines.append(
             f"| {fail['side']} | `{fail['model']}` "
-            f"| {'yes' if fail['check_io'] else 'no'} | {fail['reason']} |"
+            f"| {'yes' if fail['check_io'] else 'no'} "
+            f"| {_code(fail['reason'])} |"
         )
     return [*lines, ""]
 
@@ -457,7 +458,8 @@ def render_comment(report: dict, rows, run_url=None) -> str:
         f"_Reference: main at `{commits.get('main')}`, PR at "
         f"`{commits.get('pr')}`, run alternately in the same job, "
         f"{report['repeat']} runs each · torch "
-        f"{environment.get('torch', '?')}, {environment.get('machine', '?')}"
+        f"{_code(environment.get('torch', ''))}, "
+        f"{_code(environment.get('machine', ''))}"
     )
     if run_url:
         reference += f" · full report → [run]({run_url})"
@@ -500,6 +502,12 @@ def render_comment(report: dict, rows, run_url=None) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _code(text) -> str:
+    """Show text as a code span, where GitHub links no URL."""
+    # `_plain` leaves no backtick that could end the span early.
+    return f"`{str(text).replace('`', ' ').strip() or '?'}`"
 
 
 def _plain(text, limit: int) -> str:
