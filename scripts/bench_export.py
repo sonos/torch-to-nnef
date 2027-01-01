@@ -489,7 +489,7 @@ def render_comment(report: dict, rows, run_url=None) -> str:
     environment = report["environment"]
     reference = (
         f"_Reference: main at `{commits.get('main')}`, PR at "
-        f"`{commits.get('pr')}`, run alternately in the same job, "
+        f"`{commits.get('pr')}`, both run alternately on each runner, "
         f"{report['repeat']} runs each · torch "
         f"{_code(environment.get('torch', ''))}, "
         f"{_code(environment.get('machine', ''))}"
