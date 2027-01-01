@@ -46,11 +46,30 @@ def _status(rows, metric, check_io=False):
     return row["status"]
 
 
-def test_every_benchmark_model_builds():
-    bench = _load()
-    for name in bench.MODELS:
-        model, inputs = bench._build(name)
-        model.eval()(inputs)
+def _models():
+    spec = importlib.util.spec_from_file_location(
+        "bench_models", _ROOT / "scripts" / "bench_models.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_model_list_needs_no_torch_and_matches_the_builders():
+    assert set(_load().MODELS) == set(_models().BUILDERS)
+
+
+@pytest.mark.parametrize("name", _load().MODELS)
+def test_every_benchmark_model_builds(name):
+    models = _models()
+    if name in models.NEEDS_LLM:
+        pytest.importorskip("transformers")
+        pytest.importorskip("torch_to_nnef_llm")
+    case = models.build(name)
+    import torch  # noqa: PLC0415
+
+    with torch.no_grad():
+        case.model.eval()(*case.args)
 
 
 @pytest.mark.parametrize(
@@ -144,7 +163,7 @@ def test_benchmark_compares_two_checkouts(tmp_path):
     bench.main(
         [
             "--models",
-            "large_linear",
+            "cnn",
             "--repeat",
             "2",
             "--against",
@@ -165,7 +184,7 @@ def test_benchmark_compares_two_checkouts(tmp_path):
     }
     for result in report["results"]:
         assert len(result["export_s"]) == 2
-        assert min(result["artifact_mb"]) > 60
+        assert min(result["artifact_mb"]) > 2
         assert (min(result["check_rss_mb"]) > 0) is result["check_io"]
     assert comment.read_text().startswith(bench.MARKER)
 

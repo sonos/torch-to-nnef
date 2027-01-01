@@ -2,7 +2,7 @@
 
 Usage:
     python scripts/bench_export.py --against ../main-checkout
-        [--models cnn,transformer] [--repeat 5]
+        [--models cnn,yolov8n] [--repeat 5]
         [--output report.json] [--comment comment.md]
     python scripts/bench_export.py [--models ...] [--repeat 3]
 
@@ -12,13 +12,16 @@ alternating order (main, PR, PR, main, then the reverse), so a machine that
 slows down during the run weighs on both sides alike. Without it, only this
 checkout is measured.
 
-Each model is built from a fixed seed with random weights, so nothing is
-downloaded and both sides export the same graphs. Every measurement runs in
+Each model, in scripts/bench_models.py, is built from a fixed seed with
+random weights, so nothing is downloaded and both sides export the same
+graphs. Besides small synthetic graphs, they include YOLOv8n and Gemma 3
+270M at full size, in fp32 and with Q4_0 weights. Every measurement runs in
 a fresh Python process: peak RSS only grows within a process, so one
 model's peak would hide the next one's.
 
-Each model is exported twice, with and without the output check
-(``check_io``), so the cost of verification shows on its own. Measured:
+Each model is exported without the output check (``check_io``), and the
+models in ``CHECKED`` once more with it, so the cost of verification shows
+on its own. Measured:
 
 - ``export_s``: wall time of the export call;
 - ``export_rss_mb``: how much the export raised the process's peak RSS
@@ -52,7 +55,24 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MODELS = ("cnn", "transformer", "quantized_mlp", "large_linear")
+# Kept in step with bench_models.BUILDERS, which needs torch: this list
+# does not, so bench-comment.yml can check a report without installing it.
+MODELS = (
+    "cnn",
+    "transformer",
+    "deep_transformer",
+    "dynamic_transformer",
+    "lstm",
+    "quantized_mlp",
+    "large_linear",
+    "yolov8n",
+    "yolov8n_q40",
+    "gemma3_270m",
+    "gemma3_270m_q40",
+)
+# The output check runs tract, whose own time and memory dominate the row:
+# a few models are enough to follow its cost.
+CHECKED = frozenset({"cnn", "transformer", "quantized_mlp", "yolov8n"})
 METRICS = ("export_s", "export_rss_mb", "artifact_mb", "check_rss_mb")
 MARKER = "<!-- t2n-bench-vs-main -->"
 
@@ -111,59 +131,40 @@ def _rss_probe():
         return lambda: max(_peak_rss_mb() - before, 0.0)
 
 
-def _build(name):
-    # pylint: disable=import-outside-toplevel
-    import torch
-    from torch import nn
-
-    torch.manual_seed(0)
-    if name == "cnn":
-        layers = []
-        channels = 3
-        for width in (32, 64, 64, 128, 128, 256):
-            layers += [
-                nn.Conv2d(channels, width, 3, padding=1),
-                nn.BatchNorm2d(width),
-                nn.ReLU(),
-                nn.MaxPool2d(2),
-            ]
-            channels = width
-        return nn.Sequential(*layers), torch.randn(1, 3, 128, 128)
-    if name == "transformer":
-        layer = nn.TransformerEncoderLayer(256, 4, 1024, batch_first=True)
-        return nn.TransformerEncoder(layer, 4), torch.randn(1, 64, 256)
-    if name == "quantized_mlp":
-        from torch_to_nnef.tensor.quant import (
-            fp_to_tract_q4_0_with_min_max_calibration,
-        )
-
-        model = nn.Sequential(*(nn.Linear(1024, 1024) for _ in range(4)))
-        for linear in model:
-            linear.weight = nn.Parameter(
-                fp_to_tract_q4_0_with_min_max_calibration(linear.weight.data),
-                requires_grad=False,
-            )
-        return model, torch.randn(1, 1024)
-    if name == "large_linear":
-        # 64 MiB of fp32: an export that copies its weights shows here.
-        return nn.Linear(4096, 4096), torch.randn(1, 4096)
-    raise ValueError(f"unknown model {name!r}: choose from {MODELS}")
+def _modes(model: str) -> tuple:
+    return (False, True) if model in CHECKED else (False,)
 
 
 def measure_once(name: str, check_io: bool) -> dict:
     """Export one model in this process and return its measurements."""
-    # pylint: disable-next=import-outside-toplevel
-    from torch_to_nnef import TractNNEF, export_model_to_nnef
+    # pylint: disable=import-outside-toplevel
+    import torch
 
-    model, inputs = _build(name)
-    model = model.eval()
+    from torch_to_nnef import TractNNEF, export_model_to_nnef
+    from torch_to_nnef.inference_target.tract import TractCheckTolerance
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from bench_models import build
+
+    case = build(name)
+    model = case.model.eval()
     target = TractNNEF.latest()
+    if case.dynamic_axes:
+        target = target.with_dynamic_axes(case.dynamic_axes)
+    if case.tolerance:
+        target = target.with_check_io_tolerance(
+            TractCheckTolerance(case.tolerance)
+        )
     target.check_io = check_io
     export_rss = _rss_probe()
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, torch.no_grad():
         start = time.perf_counter()
         path = export_model_to_nnef(
-            model, (inputs,), Path(tmp) / f"{name}.nnef.tgz", target
+            model,
+            case.args,
+            Path(tmp) / f"{name}.nnef.tgz",
+            target,
+            **case.options,
         )
         elapsed = time.perf_counter() - start
         size = path.stat().st_size
@@ -181,9 +182,18 @@ def measure_once(name: str, check_io: bool) -> dict:
 def _run_child(source: Path, name: str, check_io: bool) -> dict:
     """Measure one export of ``source``'s torch_to_nnef in a new process."""
     env = dict(os.environ)
+    # Each side's own torch_to_nnef_llm too, which the LLM models use.
     env["PYTHONPATH"] = os.pathsep.join(
-        filter(None, [str(source), env.get("PYTHONPATH")])
+        filter(
+            None,
+            [
+                str(source),
+                str(source / "packages" / "llm"),
+                env.get("PYTHONPATH"),
+            ],
+        )
     )
+    env["HF_HUB_OFFLINE"] = "1"
     result = subprocess.run(
         [
             sys.executable,
@@ -241,7 +251,7 @@ def run(sides: dict, models, repeat: int) -> dict:
         (side, model, check_io): []
         for side in names
         for model in models
-        for check_io in (False, True)
+        for check_io in _modes(model)
     }
     failed = {}
     for index in range(math.ceil(repeat / 2)):
@@ -249,7 +259,7 @@ def run(sides: dict, models, repeat: int) -> dict:
         # Each round runs every side twice, the last one once if odd.
         sequence = (*order, *order[::-1]) if 2 * index + 2 <= repeat else order
         for model in models:
-            for check_io in (False, True):
+            for check_io in _modes(model):
                 for side in sequence:
                     key = (side, model, check_io)
                     if key in failed:

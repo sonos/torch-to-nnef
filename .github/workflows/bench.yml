@@ -11,6 +11,7 @@ on:
     paths:
       - "torch_to_nnef/**"
       - "scripts/bench_export.py"
+      - "scripts/bench_models.py"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/bench.yml"
@@ -26,7 +27,7 @@ concurrency:
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,8 +38,9 @@ jobs:
           python-version: "3.13"
       # Both sides run in the PR's environment: the bench measures
       # torch_to_nnef's code, not a change of dependencies.
+      # The llm extra brings transformers, to build Gemma with random weights.
       - name: Install
-        run: uv sync --frozen --no-dev
+        run: uv sync --frozen --no-dev --extra llm
       # A pull_request run checks out the merge commit of the PR into main;
       # its first parent is the main it was built on. base.sha can be older,
       # which would count main's newer commits as the PR's.

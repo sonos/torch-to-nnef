@@ -5,7 +5,7 @@
 
 ### Added
 
-- **Export benchmark** (`scripts/bench_export.py`, `Bench` workflow). On every PR that touches the exporter, the PR and its base export four fixed models (a CNN, a transformer encoder, a Q4_0 quantized MLP and a 64 MiB linear layer) alternately on the same runner, each export in a fresh process, with and without the output check. A PR comment, updated on each push, lists regressions first, then improvements, for export time, export peak RSS, archive size and tract's peak RSS during the check. A change is flagged only when it beats a floor and three times the metric's own noise across repeats, and an export that fails on the PR only counts as a regression. The comment is informational and never fails the PR.
+- **Export benchmark** (`scripts/bench_export.py`, `Bench` workflow). On every PR that touches the exporter, the PR and its base export eleven models with random weights alternately on the same runner, each export in a fresh process: small synthetic graphs (a CNN, transformer encoders, one 48 layers deep and one with a dynamic sequence axis, an LSTM, a Q4_0 MLP and a 64 MiB linear layer), YOLOv8n and Gemma 3 270M, the last two in fp32 and with Q4_0 weights. Four of them are also exported with the output check. A PR comment, updated on each push, lists regressions first, then improvements, for export time, export peak RSS, archive size and tract's peak RSS during the check. A change is flagged only when it beats a floor and three times the metric's own noise across repeats, and an export that fails on the PR only counts as a regression. The comment is informational and never fails the PR.
 
 ### Fixed
 
