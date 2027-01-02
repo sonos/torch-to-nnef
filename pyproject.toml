@@ -453,6 +453,34 @@ commands = [
     ],
 ]
 
+# The torch.export whole-model run on the newest PyTorch the zoo installs:
+# torchaudio has no release past 2.11. The 2.6 run above stays the baseline.
+# CI does not block on it while issue #558 keeps 10 capture cases failing.
+[tool.tox.env.zoo_export_py314]
+basepython = ["python3.14"]
+deps = [
+    "torch==2.11.*",
+    "torchvision==0.26.*",
+    # torchaudio 2.11.1 (PyPI) needs torch 2.11.1 symbols, not yet published:
+    # undefined symbol torch_exception_get_what_without_backtrace on 2.11.0
+    "torchaudio==2.11.0",
+    "librosa==0.11.0",
+]
+commands = [
+    [
+        "pytest",
+        "-m",
+        "not ci_skip",
+        "--e2e-frontend=torch_export",
+        "--junitxml=e2e-export-results.xml",
+        "tests/test_model_zoo.py",
+        "tests/test_dynamic_axes.py",
+        "tests/test_fft.py",
+        "tests/test_mod.py",
+        "tests/test_quantized.py",
+    ],
+]
+
 [tool.tox.env.zoo_py314]
 basepython = ["python3.14"]
 deps = [
