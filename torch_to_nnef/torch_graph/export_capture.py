@@ -63,7 +63,7 @@ def capture_program(model, args, shapes, module_paths=()):
     return _capture(model, args, shapes, ())
 
 
-def _size_oblivious():
+def size_oblivious_capture():
     """Return a context that stops capture specializing sizes 0 and 1.
 
     PyTorch 2.6 has no such switch; later releases treat an example size
@@ -77,6 +77,34 @@ def _size_oblivious():
     return _config.patch(backed_size_oblivious=True)
 
 
+def specializes_request(program, shapes):
+    """Whether capture returned a requested named dimension as static."""
+    if shapes is None:
+        return False
+    placeholders = [n for n in program.graph.nodes if n.op == "placeholder"]
+    user_inputs = [
+        node
+        for node, spec in zip(
+            placeholders, program.graph_signature.input_specs, strict=True
+        )
+        if spec.kind.name == "USER_INPUT"
+    ]
+    for node, spec in zip(user_inputs, shapes[0], strict=False):
+        if spec is None:
+            continue
+        for axis, request in (
+            spec.items() if isinstance(spec, dict) else enumerate(spec)
+        ):
+            # AUTO, STATIC and other inference hints have no name and may
+            # specialize.
+            if not hasattr(request, "__name__"):
+                continue
+            dim = node.meta["val"].shape[axis]
+            if not isinstance(dim, torch.SymInt) or dim.node.expr.is_Integer:
+                return True
+    return False
+
+
 def _capture(model, args, shapes, module_paths):
     # pylint: disable-next=import-outside-toplevel
     from torch._dynamo.exc import UserError, UserErrorType
@@ -86,59 +114,73 @@ def _capture(model, args, shapes, module_paths):
         GuardOnDataDependentSymNode,
     )
 
-    def export(strict, context=None):
-        with context or nullcontext():
-            return torch.export.export(
-                model,
-                tuple(args),
-                strict=strict,
-                dynamic_shapes=shapes,
-                preserve_module_call_signature=module_paths,
-            )
+    def attempt(strict, context=None):
+        """Return the captured program, or the retryable capture error."""
+        try:
+            with context or nullcontext():
+                return torch.export.export(
+                    model,
+                    tuple(args),
+                    strict=strict,
+                    dynamic_shapes=shapes,
+                    preserve_module_call_signature=module_paths,
+                )
+        except (UserError, GuardOnDataDependentSymNode) as exc:
+            if (
+                isinstance(exc, UserError)
+                and exc.error_type != UserErrorType.CONSTRAINT_VIOLATION
+            ):
+                raise
+            return exc
 
-    def retryable(exc):
-        return not (
-            isinstance(exc, UserError)
-            and exc.error_type != UserErrorType.CONSTRAINT_VIOLATION
-        )
+    program = attempt(strict=False)
+    first = program if isinstance(program, Exception) else None
+    if first is not None:
+        # Non-strict capture can guard incidental slice contiguity metadata
+        # or require a Python integer for a tensor-derived size. Dynamo can
+        # represent these without specializing the example. Keep the
+        # original contract; never narrow it or suppress either tracer's
+        # guards.
+        LOGGER.info("Retrying torch.export with strict capture")
+        program = attempt(strict=True)
+    if not isinstance(program, Exception) and not specializes_request(
+        program, shapes
+    ):
+        return program
+    candidate = _size_oblivious_retry(attempt, shapes)
+    if candidate is not None:
+        return candidate
+    if not isinstance(program, Exception):
+        # The shape contract reports the specialized axis.
+        return program
+    # Report the ordinary capture failure: its suggested fixes describe the
+    # bounds a caller can request with export_dynamic_shapes.
+    raise first
 
-    try:
-        return export(strict=False)
-    except (UserError, GuardOnDataDependentSymNode) as exc:
-        if not retryable(exc):
-            raise
-        first = exc
-    # Non-strict capture can guard incidental slice contiguity metadata
-    # or require a Python integer for a tensor-derived size. Dynamo can
-    # represent these without specializing the example. Keep the original
-    # contract; never narrow it or suppress either tracer's guards.
-    LOGGER.info("Retrying torch.export with strict capture")
-    try:
-        return export(strict=True)
-    except (UserError, GuardOnDataDependentSymNode) as exc:
-        if not retryable(exc):
-            raise
-    # An example size of one specializes a requested dynamic dimension,
-    # and guards that compare it with one can exclude valid sizes. Size-
-    # oblivious capture only widens what is proven, so the contract stays
-    # the one requested; the shape contract still rejects any narrowing.
-    if shapes is None or _size_oblivious() is None:
-        raise first
+
+def _size_oblivious_retry(attempt, shapes):
+    """Capture a size-one example as a dynamic size, when PyTorch can.
+
+    An example size of one specializes a requested dynamic dimension, or
+    guards comparing it with one exclude valid sizes: PyTorch rejects the
+    request or, in later releases, returns the axis static. Size-oblivious
+    capture only widens what is proven, so the contract stays the one
+    requested; the shape contract still rejects any narrowing.
+    """
+    if shapes is None or size_oblivious_capture() is None:
+        return None
     for strict in (False, True):
         LOGGER.info(
             "Retrying torch.export with size-oblivious %s capture",
             "strict" if strict else "non-strict",
         )
-        try:
-            program = export(strict, _size_oblivious())
-        except (UserError, GuardOnDataDependentSymNode) as exc:
-            if not retryable(exc):
-                raise
+        program = attempt(strict, size_oblivious_capture())
+        if isinstance(program, Exception) or specializes_request(
+            program, shapes
+        ):
             continue
         # Instead of rejecting a size guard, size-oblivious capture can keep
         # it as a runtime assertion. The shape contract rejects those.
         program.graph_module.meta[SIZE_OBLIVIOUS] = True
         return program
-    # Report the ordinary capture failure: its suggested fixes describe the
-    # bounds a caller can request with export_dynamic_shapes.
-    raise first
+    return None
