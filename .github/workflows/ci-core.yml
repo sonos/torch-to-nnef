@@ -99,10 +99,7 @@ jobs:
 
       # create-matrix-action keeps the quotes around each tox-env, so compare
       # and name with fromJSON(matrix.tox-env), the bare env name.
-      # zoo_export_py314 reports without blocking until its known torch.export
-      # capture failures on PyTorch 2.11 are fixed: see issue #558.
       - name: test with tox
-        continue-on-error: ${{ fromJSON(matrix.tox-env) == 'zoo_export_py314' }}
         env:
           T2N_PROPTEST_SHARD: ${{ matrix.shard }}
         run: tox run -e ${{ matrix.tox-env }}

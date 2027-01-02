@@ -156,13 +156,19 @@ class DynamicComposition(torch.nn.Module):
 def test_dynamic_composition_replay(
     tmp_path, frontend, target, boundary, kind, minimum, guard, request
 ):
+    error = None
     if boundary and frontend == Frontend.TORCH_EXPORT:
         error, match = (
             T2NErrorNotImplemented,
             "(?s)Constraints violated.*" + guard,
         )
-    else:
-        error = None
+        # Later PyTorch captures a size of one as a dynamic size: the split
+        # boundary then replays, while the slice boundary is kept only as a
+        # runtime assertion that the contract rejects as narrowing.
+        if torch_version() >= "2.7.0" and kind == "split_transform_concat":
+            error = None
+        elif torch_version() >= "2.7.0" and kind == "slice_reshape_reduce":
+            match = "narrowed requested shape contract.* S >= 2"
     if error is not None:
         request.node.add_marker(
             pytest.mark.xfail(

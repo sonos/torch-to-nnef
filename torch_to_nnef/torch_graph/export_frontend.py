@@ -18,6 +18,7 @@ from torch_to_nnef.exceptions import (
 from torch_to_nnef.op.namespaces import ATEN_STARTID, T2N_EXPORT_STARTID
 from torch_to_nnef.tensor import OpaqueTensorRef
 from torch_to_nnef.torch_graph.export_capture import (
+    SIZE_OBLIVIOUS,
     SkipFullSlices,
     capture_program,
 )
@@ -589,6 +590,7 @@ def capture_export_ir(
             program = capture_program(
                 wrapper, capture_args, capture_shapes, tuple(modules)
             )
+            size_oblivious = bool(program.graph_module.meta.get(SIZE_OBLIVIOUS))
     except Exception as exc:
         raise T2NErrorNotImplemented(
             f"torch_export capture failed (no JIT fallback): {exc}"
@@ -626,7 +628,12 @@ def capture_export_ir(
         else (capture_shapes[0] if capture_shapes is not None else None)
     )
     contract = ExportShapeContract(
-        program, args, input_names, requested_axes, requested_shapes
+        program,
+        args,
+        input_names,
+        requested_axes,
+        requested_shapes,
+        size_oblivious=size_oblivious,
     )
     # Symbolic dimensions lower to tract_symbol/tract_assert extensions.
     # Checked after capture: AUTO requests that specialize remain portable.

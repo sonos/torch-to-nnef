@@ -455,7 +455,6 @@ commands = [
 
 # The torch.export whole-model run on the newest PyTorch the zoo installs:
 # torchaudio has no release past 2.11. The 2.6 run above stays the baseline.
-# CI does not block on it while issue #558 keeps 10 capture cases failing.
 [tool.tox.env.zoo_export_py314]
 basepython = ["python3.14"]
 deps = [

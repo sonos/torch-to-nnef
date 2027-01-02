@@ -162,12 +162,74 @@ def _requested_names(requested_axes, requested_shapes):
     return {name for name in names if _IDENTIFIER.fullmatch(name)}
 
 
+def _implied_by_ranges(expression, ranges):
+    """Prove a shape relation from symbol ranges alone.
+
+    Interval bounds lose that both sides of S // 2 <= S hold the same S.
+    With one floor division by k, writing S = k * q + r with 0 <= r < k and
+    comparing the difference with zero keeps that correlation. A relation
+    left unproven is treated as narrowing.
+    """
+    # pylint: disable=import-outside-toplevel
+    import sympy
+    from torch.utils._sympy.functions import FloorDiv
+    from torch.utils._sympy.value_ranges import ValueRanges, bound_sympy
+
+    def proven(relation, domain):
+        return bound_sympy(relation, domain).lower is sympy.true
+
+    if proven(expression, ranges):
+        return True
+    if not getattr(expression, "is_Relational", False):
+        return False
+    divisions = {division.args for division in expression.atoms(FloorDiv)}
+    if len(divisions) != 1:
+        return False
+    ((symbol, divisor),) = divisions
+    if not (
+        symbol.is_Symbol
+        and symbol in ranges
+        and divisor.is_Integer
+        and int(divisor) > 0
+    ):
+        return False
+    quotient = sympy.Dummy("quotient", integer=True)
+    remainder = sympy.Dummy("remainder", integer=True)
+    difference = (expression.lhs - expression.rhs).subs(
+        FloorDiv(symbol, divisor), quotient
+    )
+    difference = sympy.expand(
+        difference.subs(symbol, divisor * quotient + remainder)
+    )
+    bounds = ranges[symbol]
+    upper = bounds.upper
+    domain = {
+        **{other: value for other, value in ranges.items() if other != symbol},
+        quotient: ValueRanges(
+            bounds.lower // divisor,
+            upper // divisor if upper.is_Integer else upper,
+        ),
+        remainder: ValueRanges(0, int(divisor) - 1),
+    }
+    return proven(expression.func(difference, 0), domain)
+
+
 class ExportShapeContract:
     """Preserve input expressions, shared symbols and shape constraints."""
 
+    size_oblivious = False
+
     def __init__(
-        self, program, args, names, requested_axes, requested_shapes=None
+        self,
+        program,
+        args,
+        names,
+        requested_axes,
+        requested_shapes=None,
+        *,
+        size_oblivious=False,
     ):
+        self.size_oblivious = size_oblivious
         self.symbols = {}
         self._reserved = _requested_names(requested_axes, requested_shapes)
         self.values = {}
@@ -404,6 +466,8 @@ class ExportShapeContract:
             raise T2NErrorNotImplemented(
                 f"Cannot validate data-dependent assertion: {expression}"
             )
+        if self.size_oblivious:
+            self._reject_narrowing_assertion(expression)
         self.conditions.append(expression_ast(expression, self.symbols))
         # Floor division has exact integer semantics in the host evaluator;
         # Tract dimension algebra must not reinterpret it as a fraction.
@@ -428,6 +492,27 @@ class ExportShapeContract:
             )
         else:
             self.assertions.append(expression_text(expression, self.symbols))
+
+    def _reject_narrowing_assertion(self, expression):
+        """Reject an input size assertion the captured ranges do not imply.
+
+        Size-oblivious capture keeps a size guard it cannot prove as a
+        runtime assertion instead of rejecting the request, which would
+        silently exclude requested sizes from the contract.
+        """
+        if not _implied_by_ranges(expression, self.range_constraints):
+            import sympy  # pylint: disable=import-outside-toplevel
+
+            named = expression.xreplace(
+                {
+                    symbol: sympy.Symbol(name)
+                    for symbol, name in self.symbols.items()
+                }
+            )
+            raise T2NErrorNotImplemented(
+                "Capture narrowed requested shape contract with runtime "
+                f"assertion {named}"
+            )
 
     def manifest(self):
         return {

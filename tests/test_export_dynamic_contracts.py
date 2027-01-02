@@ -275,6 +275,29 @@ def test_floor_division_host_condition(length, expected):
     assert _evaluate(encoded, {"S": length}) is expected
 
 
+def test_size_relations_proven_from_ranges():
+    # Size-oblivious capture can emit these relations as runtime assertions.
+    # Only those every requested size satisfies may enter the contract.
+    import sympy
+    from torch.utils._sympy.functions import FloorDiv
+    from torch.utils._sympy.numbers import int_oo
+    from torch.utils._sympy.value_ranges import ValueRanges
+
+    from torch_to_nnef.torch_graph.export_shapes import _implied_by_ranges
+
+    s = sympy.Symbol("s", integer=True, nonnegative=True)
+    unbounded = {s: ValueRanges(0, int_oo)}
+    for relation in (FloorDiv(s, 2) <= s, s - FloorDiv(s, 3) >= 0, s >= 0):
+        assert _implied_by_ranges(relation, unbounded)
+    for relation in (
+        s >= 2,
+        FloorDiv(s, 2) >= 1,
+        sympy.Eq(2 * FloorDiv(s, 2), s),
+    ):
+        assert not _implied_by_ranges(relation, unbounded)
+    assert _implied_by_ranges(FloorDiv(s, 2) >= 1, {s: ValueRanges(2, 8)})
+
+
 def test_dynamic_axes_range_cannot_silently_narrow(tmp_path, monkeypatch):
     # PyTorch rejects narrowing of a plain named Dim itself today. Validate
     # target.dynamic_axes requests like explicit Dims regardless.
@@ -303,6 +326,32 @@ def test_dynamic_axes_range_cannot_silently_narrow(tmp_path, monkeypatch):
             output_names=["output_0"],
             frontend=Frontend.TORCH_EXPORT,
         )
+
+
+@pytest.mark.skipif(
+    torch_version() < "2.7.0", reason="PyTorch 2.6 specializes size one"
+)
+@pytest.mark.parametrize(
+    "case,lengths",
+    [
+        ("first_half", (4, 0, 1, 2, 3, 5, 9)),
+        ("second_half", (4, 0, 1, 2, 3, 5, 9)),
+        ("last_three", (1, 0, 2, 3, 4, 9)),
+        ("prefix", (1, 0, 2, 999, 1000, 1001, 1200)),
+        ("repeat", (1, 0, 2, 3, 9)),
+    ],
+)
+def test_dynamic_axes_keep_their_full_range(tmp_path, case, lengths):
+    # target.dynamic_axes requests state no range: capture must not narrow
+    # it, even from an example of length one, and every length replays.
+    path = run_cases(
+        tmp_path,
+        ContractModel(case),
+        [_sample(case, n) for n in lengths],
+        axes={"input_0": {1: "S"}},
+    )
+    for length in (0, 1, 2, 5000):
+        validate_export_inputs(path, _sample(case, length))
 
 
 class HostOperatorContract(torch.nn.Module):
