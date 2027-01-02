@@ -15,6 +15,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.torch_graph.export_capture import size_oblivious_capture
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -275,6 +276,32 @@ def test_floor_division_host_condition(length, expected):
     assert _evaluate(encoded, {"S": length}) is expected
 
 
+def test_size_relations_proven_from_ranges():
+    # Size-oblivious capture can emit these relations as runtime assertions.
+    # Only those every requested size satisfies may enter the contract.
+    import sympy
+    from torch.utils._sympy.functions import FloorDiv
+    from torch.utils._sympy.numbers import int_oo
+    from torch.utils._sympy.value_ranges import ValueRanges
+
+    from torch_to_nnef.torch_graph.export_shapes import _implied_by_ranges
+
+    # Export sizes are positive symbols even when their range includes 0,
+    # so a relation excluding only 0 folds to true before this check.
+    s = sympy.Symbol("s", integer=True, positive=True)
+    assert s - 1 >= 0
+    unbounded = {s: ValueRanges(0, int_oo)}
+    for relation in (FloorDiv(s, 2) <= s, s - FloorDiv(s, 3) >= 0, s >= 0):
+        assert _implied_by_ranges(relation, unbounded)
+    for relation in (
+        s >= 2,
+        FloorDiv(s, 2) >= 1,
+        sympy.Eq(2 * FloorDiv(s, 2), s),
+    ):
+        assert not _implied_by_ranges(relation, unbounded)
+    assert _implied_by_ranges(FloorDiv(s, 2) >= 1, {s: ValueRanges(2, 8)})
+
+
 def test_dynamic_axes_range_cannot_silently_narrow(tmp_path, monkeypatch):
     # PyTorch rejects narrowing of a plain named Dim itself today. Validate
     # target.dynamic_axes requests like explicit Dims regardless.
@@ -302,6 +329,62 @@ def test_dynamic_axes_range_cannot_silently_narrow(tmp_path, monkeypatch):
             input_names=["input_0"],
             output_names=["output_0"],
             frontend=Frontend.TORCH_EXPORT,
+        )
+
+
+@pytest.mark.skipif(
+    size_oblivious_capture() is None,
+    reason="PyTorch without size-oblivious capture specializes size one",
+)
+@pytest.mark.parametrize(
+    "case,lengths",
+    [
+        ("first_half", (4, 0, 1, 2, 3, 5, 9)),
+        ("second_half", (4, 0, 1, 2, 3, 5, 9)),
+        ("last_three", (1, 0, 2, 3, 4, 9)),
+        ("prefix", (1, 0, 2, 999, 1000, 1001, 1200)),
+        ("repeat", (1, 0, 2, 3, 9)),
+    ],
+)
+def test_dynamic_axes_keep_their_full_range(tmp_path, case, lengths):
+    # target.dynamic_axes requests state no range: capture must not narrow
+    # it, even from an example of length one, and every length replays.
+    path = run_cases(
+        tmp_path,
+        ContractModel(case),
+        [_sample(case, n) for n in lengths],
+        axes={"input_0": {1: "S"}},
+    )
+    for length in (0, 1, 2, 5000):
+        validate_export_inputs(path, _sample(case, length))
+
+
+class SizeObliviousContract(torch.nn.Module):
+    def __init__(self, case):
+        super().__init__()
+        self.case = case
+
+    def forward(self, x, y):
+        if self.case == "squeeze_axis":
+            return torch.squeeze(x, 1) * 2
+        if self.case == "squeeze_all":
+            return x.squeeze() * 2
+        return x + y
+
+
+@pytest.mark.parametrize("case", ["squeeze_axis", "squeeze_all", "broadcast"])
+def test_size_one_capture_keeps_the_first_error(tmp_path, case):
+    # Size-oblivious capture assumes an axis of size one is not one: it
+    # keeps squeezed axes and rejects broadcasting. Those retries must
+    # leave the ordinary capture error and its suggested fix.
+    with pytest.raises(
+        T2NErrorNotImplemented, match=r"(?s)Constraints violated.*S = 1"
+    ):
+        run_cases(
+            tmp_path,
+            SizeObliviousContract(case),
+            [(torch.randn(2, 1), torch.randn(2, 3))],
+            axes={"input_0": {1: "S"}, "input_1": {1: "T"}},
         )
 
 

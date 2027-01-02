@@ -18,8 +18,12 @@ from torch_to_nnef.exceptions import (
 from torch_to_nnef.op.namespaces import ATEN_STARTID, T2N_EXPORT_STARTID
 from torch_to_nnef.tensor import OpaqueTensorRef
 from torch_to_nnef.torch_graph.export_capture import (
+    SIZE_OBLIVIOUS,
     SkipFullSlices,
     capture_program,
+    example_shape_mismatch,
+    size_oblivious_capture,
+    specializes_request,
 )
 from torch_to_nnef.torch_graph.export_modules import (
     detach_unused_outputs,
@@ -552,18 +556,117 @@ def capture_export_ir(
     capture_shapes = export_shape_spec(
         args, input_names, requested_axes, dynamic_shapes
     )
-    # Lazy import keeps custom-op registration off the legacy JIT path.
+    decompositions = _decompositions()
+    capture = _capture_decomposed(model, args, capture_shapes, decompositions)
+    if capture["size_oblivious"] and specializes_request(
+        capture["program"], capture_shapes
+    ):
+        # Decomposition traces the program again, and later PyTorch then
+        # specializes sizes of one that a size-oblivious capture kept. The
+        # ShapeEnv records that specialization, so capture again and keep
+        # decomposition size-oblivious too. Only on demand: size-oblivious
+        # decomposition in other releases keeps data-dependent assertions
+        # the contract cannot validate.
+        capture = _capture_decomposed(
+            model,
+            args,
+            capture_shapes,
+            decompositions,
+            size_oblivious_decomposition=True,
+        )
+    program = capture["program"]
+    size_oblivious = capture["size_oblivious"]
+    mismatch = example_shape_mismatch(program) if size_oblivious else None
+    if mismatch is not None:
+        raise T2NErrorNotImplemented(
+            f"torch_export size-oblivious decomposition {mismatch}"
+        )
+    stable_modules = capture["stable_modules"]
+    unused = capture["unused"]
+    originals = capture["originals"]
+    named_originals = capture["named_originals"]
+    calls = module_calls(program, stable_modules, unused, inference_target)
+    program.state_dict.update(originals)
+    program.state_dict.update(named_originals)
+    # Validate generated dynamic_axes Dims like explicit requests: PyTorch
+    # currently rejects their narrowing itself, but the contract should not
+    # depend on it.
+    requested_shapes = (
+        dynamic_shapes
+        if dynamic_shapes is not None
+        else (capture_shapes[0] if capture_shapes is not None else None)
+    )
+    contract = ExportShapeContract(
+        program,
+        args,
+        input_names,
+        requested_axes,
+        requested_shapes,
+        size_oblivious=size_oblivious,
+    )
+    # Symbolic dimensions lower to tract_symbol/tract_assert extensions.
+    # Checked after capture: AUTO requests that specialize remain portable.
     # pylint: disable-next=import-outside-toplevel
+    from torch_to_nnef.inference_target import TractNNEF
+
+    if contract.symbols and not isinstance(inference_target, TractNNEF):
+        raise T2NErrorInvalidArgument(
+            "torch_export dynamic dimensions require a TractNNEF target, "
+            f"got {inference_target}"
+        )
+    graph = ExportIRBuilder(
+        program, args, input_names, output_names, contract, calls
+    ).build()
+    # Shape contracts key input axes by their public names. Match the JIT
+    # frontend's protection before renaming intermediate values, otherwise
+    # e.g. input_1 becomes input_2 and its size queries appear static.
+    graph.data_nodes.protect_item_names(input_names)
+    graph.data_nodes.protect_item_names(output_names)
+    apply_nnef_variable_naming_scheme(graph, naming_scheme)
+    return graph
+
+
+def _decompositions():
+    """Functionalize local mutation and decompose only native norm variants.
+
+    Their tuple outputs cannot use the high-level shared norm emitters.
+    Avoid the default table, which expands other high-level operators.
+    """
+    # pylint: disable-next=import-outside-toplevel
+    from torch._decomp import get_decompositions
+
+    native_norms = [
+        torch.ops.aten._native_batch_norm_legit_no_training.default,
+        torch.ops.aten.native_layer_norm.default,
+        torch.ops.aten.native_group_norm.default,
+    ]
+    decompositions = get_decompositions(native_norms)
+    decompositions[torch.ops.aten.native_group_norm.default] = (
+        _native_group_norm
+    )
+    decompositions[
+        torch.ops.aten._native_batch_norm_legit_no_training.default
+    ] = _native_batch_norm_eval
+    return decompositions
+
+
+def _capture_decomposed(
+    model,
+    args,
+    capture_shapes,
+    decompositions,
+    size_oblivious_decomposition=False,
+):
+    """Capture the model, then detach unused outputs and decompose."""
+    # pylint: disable=import-outside-toplevel
+    # Lazy import keeps custom-op registration off the legacy JIT path.
     from torch_to_nnef.torch_graph.export_rnn import PreserveRNN
 
     try:
-        # pylint: disable-next=import-outside-toplevel
         from torch_to_nnef.torch_graph.export_quantization import (
             PreserveNativeQuantization,
             capture_view,
         )
-
-        # pylint: disable-next=import-outside-toplevel
         from torch_to_nnef.torch_graph.export_statistics import (
             PreserveStatistics,
         )
@@ -589,65 +692,26 @@ def capture_export_ir(
             program = capture_program(
                 wrapper, capture_args, capture_shapes, tuple(modules)
             )
+            size_oblivious = bool(program.graph_module.meta.get(SIZE_OBLIVIOUS))
     except Exception as exc:
         raise T2NErrorNotImplemented(
             f"torch_export capture failed (no JIT fallback): {exc}"
         ) from exc
-    # Functionalize local mutation and decompose only native norm variants
-    # whose tuple outputs cannot use the high-level shared norm emitters.
-    # Avoid the default table, which expands other high-level operators.
-
-    # pylint: disable-next=import-outside-toplevel
-    from torch._decomp import get_decompositions
-
-    native_norms = [
-        torch.ops.aten._native_batch_norm_legit_no_training.default,
-        torch.ops.aten.native_layer_norm.default,
-        torch.ops.aten.native_group_norm.default,
-    ]
-    decompositions = get_decompositions(native_norms)
-    decompositions[torch.ops.aten.native_group_norm.default] = (
-        _native_group_norm
-    )
-    decompositions[
-        torch.ops.aten._native_batch_norm_legit_no_training.default
-    ] = _native_batch_norm_eval
     unused = detach_unused_outputs(program, modules)
-    program = program.run_decompositions(decompositions)
-    calls = module_calls(program, stable_modules, unused, inference_target)
-    program.state_dict.update(originals)
-    program.state_dict.update(named_originals)
-    # Validate generated dynamic_axes Dims like explicit requests: PyTorch
-    # currently rejects their narrowing itself, but the contract should not
-    # depend on it.
-    requested_shapes = (
-        dynamic_shapes
-        if dynamic_shapes is not None
-        else (capture_shapes[0] if capture_shapes is not None else None)
-    )
-    contract = ExportShapeContract(
-        program, args, input_names, requested_axes, requested_shapes
-    )
-    # Symbolic dimensions lower to tract_symbol/tract_assert extensions.
-    # Checked after capture: AUTO requests that specialize remain portable.
-    # pylint: disable-next=import-outside-toplevel
-    from torch_to_nnef.inference_target import TractNNEF
-
-    if contract.symbols and not isinstance(inference_target, TractNNEF):
-        raise T2NErrorInvalidArgument(
-            "torch_export dynamic dimensions require a TractNNEF target, "
-            f"got {inference_target}"
-        )
-    graph = ExportIRBuilder(
-        program, args, input_names, output_names, contract, calls
-    ).build()
-    # Shape contracts key input axes by their public names. Match the JIT
-    # frontend's protection before renaming intermediate values, otherwise
-    # e.g. input_1 becomes input_2 and its size queries appear static.
-    graph.data_nodes.protect_item_names(input_names)
-    graph.data_nodes.protect_item_names(output_names)
-    apply_nnef_variable_naming_scheme(graph, naming_scheme)
-    return graph
+    with (
+        size_oblivious_capture()
+        if size_oblivious and size_oblivious_decomposition
+        else None
+    ) or nullcontext():
+        program = program.run_decompositions(decompositions)
+    return {
+        "program": program,
+        "size_oblivious": size_oblivious,
+        "stable_modules": stable_modules,
+        "unused": unused,
+        "originals": originals,
+        "named_originals": named_originals,
+    }
 
 
 def _native_group_norm(x, weight, bias, n, c, spatial, groups, eps):
