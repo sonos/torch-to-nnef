@@ -66,12 +66,15 @@ def capture_program(model, args, shapes, module_paths=()):
 def size_oblivious_capture():
     """Return a context that stops capture specializing sizes 0 and 1.
 
-    PyTorch 2.6 has no such switch; later releases treat an example size
-    of one like any other size of a requested dynamic dimension.
+    PyTorch 2.6 and earlier have no such switch; later releases treat an
+    example size of one like any other size of a requested dynamic
+    dimension.
     """
-    # pylint: disable-next=import-outside-toplevel
-    from torch.fx.experimental import _config
-
+    try:
+        # pylint: disable-next=import-outside-toplevel
+        from torch.fx.experimental import _config
+    except ImportError:
+        return None
     if not hasattr(_config, "backed_size_oblivious"):
         return None
     return _config.patch(backed_size_oblivious=True)
