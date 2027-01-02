@@ -15,6 +15,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorInvalidArgument,
     T2NErrorNotImplemented,
 )
+from torch_to_nnef.torch_graph.export_capture import size_oblivious_capture
 from torch_to_nnef.utils import torch_version
 
 from .test_export_frontend import run_cases
@@ -285,7 +286,10 @@ def test_size_relations_proven_from_ranges():
 
     from torch_to_nnef.torch_graph.export_shapes import _implied_by_ranges
 
-    s = sympy.Symbol("s", integer=True, nonnegative=True)
+    # Export sizes are positive symbols even when their range includes 0,
+    # so a relation excluding only 0 folds to true before this check.
+    s = sympy.Symbol("s", integer=True, positive=True)
+    assert s - 1 >= 0
     unbounded = {s: ValueRanges(0, int_oo)}
     for relation in (FloorDiv(s, 2) <= s, s - FloorDiv(s, 3) >= 0, s >= 0):
         assert _implied_by_ranges(relation, unbounded)
@@ -329,7 +333,8 @@ def test_dynamic_axes_range_cannot_silently_narrow(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(
-    torch_version() < "2.7.0", reason="PyTorch 2.6 specializes size one"
+    size_oblivious_capture() is None,
+    reason="PyTorch without size-oblivious capture specializes size one",
 )
 @pytest.mark.parametrize(
     "case,lengths",
@@ -352,6 +357,35 @@ def test_dynamic_axes_keep_their_full_range(tmp_path, case, lengths):
     )
     for length in (0, 1, 2, 5000):
         validate_export_inputs(path, _sample(case, length))
+
+
+class SizeObliviousContract(torch.nn.Module):
+    def __init__(self, case):
+        super().__init__()
+        self.case = case
+
+    def forward(self, x, y):
+        if self.case == "squeeze_axis":
+            return torch.squeeze(x, 1) * 2
+        if self.case == "squeeze_all":
+            return x.squeeze() * 2
+        return x + y
+
+
+@pytest.mark.parametrize("case", ["squeeze_axis", "squeeze_all", "broadcast"])
+def test_size_one_capture_keeps_the_first_error(tmp_path, case):
+    # Size-oblivious capture assumes an axis of size one is not one: it
+    # keeps squeezed axes and rejects broadcasting. Those retries must
+    # leave the ordinary capture error and its suggested fix.
+    with pytest.raises(
+        T2NErrorNotImplemented, match=r"(?s)Constraints violated.*S = 1"
+    ):
+        run_cases(
+            tmp_path,
+            SizeObliviousContract(case),
+            [(torch.randn(2, 1), torch.randn(2, 3))],
+            axes={"input_0": {1: "S"}, "input_1": {1: "T"}},
+        )
 
 
 class HostOperatorContract(torch.nn.Module):

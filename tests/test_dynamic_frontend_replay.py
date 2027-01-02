@@ -9,6 +9,7 @@ from torch_to_nnef.exceptions import (
     T2NErrorNotImplemented,
 )
 from torch_to_nnef.frontend import CAPTURE_FRONTENDS
+from torch_to_nnef.torch_graph.export_capture import size_oblivious_capture
 from torch_to_nnef.utils import torch_version
 
 from .proptest.dynamic_replay import check_replay
@@ -166,9 +167,10 @@ def test_dynamic_composition_replay(
         # boundary then replays. Depending on the release, the slice boundary
         # is still rejected or kept as a runtime assertion that the contract
         # rejects as narrowing.
-        if torch_version() >= "2.7.0" and kind == "split_transform_concat":
+        size_oblivious = size_oblivious_capture() is not None
+        if size_oblivious and kind == "split_transform_concat":
             error = None
-        elif torch_version() >= "2.7.0" and kind == "slice_reshape_reduce":
+        elif size_oblivious and kind == "slice_reshape_reduce":
             match = (
                 f"(?s)Constraints violated.*{guard}"
                 "|narrowed requested shape contract.* S >= 2"

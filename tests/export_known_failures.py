@@ -12,6 +12,7 @@ import re
 import pytest
 
 from torch_to_nnef.exceptions import T2NErrorNotImplemented
+from torch_to_nnef.torch_graph.export_capture import size_oblivious_capture
 from torch_to_nnef.utils import torch_version
 
 CAPTURE_FAILURES = {
@@ -140,7 +141,7 @@ INVALID_REQUESTS = {
 def mark_known_export_failures(items):
     if torch_version() < "2.6.0":
         return
-    if torch_version() < "2.7.0":
+    if size_oblivious_capture() is None:
         failures = CAPTURE_FAILURES
         reason = "PyTorch 2.6 capture limitation; see export_e2e_parity.md"
     else:

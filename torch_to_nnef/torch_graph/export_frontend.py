@@ -21,6 +21,7 @@ from torch_to_nnef.torch_graph.export_capture import (
     SIZE_OBLIVIOUS,
     SkipFullSlices,
     capture_program,
+    example_shape_mismatch,
     size_oblivious_capture,
     specializes_request,
 )
@@ -563,7 +564,9 @@ def capture_export_ir(
         # Decomposition traces the program again, and later PyTorch then
         # specializes sizes of one that a size-oblivious capture kept. The
         # ShapeEnv records that specialization, so capture again and keep
-        # decomposition size-oblivious too.
+        # decomposition size-oblivious too. Only on demand: size-oblivious
+        # decomposition in other releases keeps data-dependent assertions
+        # the contract cannot validate.
         capture = _capture_decomposed(
             model,
             args,
@@ -573,6 +576,11 @@ def capture_export_ir(
         )
     program = capture["program"]
     size_oblivious = capture["size_oblivious"]
+    mismatch = example_shape_mismatch(program) if size_oblivious else None
+    if mismatch is not None:
+        raise T2NErrorNotImplemented(
+            f"torch_export size-oblivious decomposition {mismatch}"
+        )
     stable_modules = capture["stable_modules"]
     unused = capture["unused"]
     originals = capture["originals"]

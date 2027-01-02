@@ -15,7 +15,7 @@ See the [frontend guide](../tutos/14_export_frontend.md) for API usage and
 | --- | --- | --- |
 | Operators | Both frontends share primitive generators and numerical comparisons; separate CI jobs | Common unsupported specs and dynamic skips are not parity claims |
 | Whole models | Installed CNN, transformer and audio zoo; selected multi-size replay | Optional models and arbitrary compositions remain unmeasured |
-| Dynamic dimensions | Named, shared and affine-derived dimensions; explicit AUTO inference; saved host contracts; size-one examples on PyTorch 2.7+ | Requests covering sizes the model cannot take; singleton capture on 2.6 |
+| Dynamic dimensions | Named, shared and affine-derived dimensions; explicit AUTO inference; saved host contracts; size-one examples where PyTorch has size-oblivious mode (2.11+ in CI) | Requests covering sizes the model cannot take; singleton capture on 2.6 |
 | Composition | Split/transform/concat, slice/reshape/reduction and shared split/reshape/expand replay | Division-based lengths use runtime integer arithmetic; not all compositions are covered |
 | Dense recurrent models | RNN/ReLU, RNN/tanh, GRU, LSTM and projected LSTM with changing time/batch, states, layouts, directions and layers | Packed sequences, training dropout and native recurrent pulsing are outside qualification |
 | Packed/offloaded weights | Tested Q4 linear, Q8 embedding, constant quantized transposed convolution, mixed float/quantized models and offloaded linear | Storage preservation does not imply packed compute or every format |
@@ -48,15 +48,20 @@ Assertions on the extent of a slice bounded by a data-derived value, such as
 
 Input/buffer mutation requires explicit state inputs and outputs. Capture first
 tries non-strict mode and retries strict mode for selected constraint/data-guard
-failures with the original contract. On PyTorch 2.7 and later, if both fail
-and dynamic dimensions were requested, capture retries in PyTorch's
-size-oblivious mode, in non-strict then strict mode. It captures an example
-size of one as a dynamic size and keeps guards comparing a size with one
-inside the requested range. That mode can keep a size guard as a runtime
-assertion instead of rejecting it: an input size assertion the captured
-ranges do not imply fails the export as a narrowed contract. When every
-attempt fails, the error is the one from the first, whose suggested fixes
-describe bounds to request. No retry silently narrows the request.
+failures with the original contract. On PyTorch releases with a
+size-oblivious mode (2.6 has none; CI covers 2.11, 2.14 and 2.16), if both
+fail and dynamic dimensions were requested, capture retries in that mode, in
+non-strict then strict mode. It captures an example size of one as a dynamic
+size and keeps guards comparing a size with one inside the requested range.
+That mode assumes a size is neither 0 nor 1 without recording it, so a
+retried graph is replayed on the example sizes and dropped if any shape
+disagrees, as a `squeeze` of the size-one axis does. It can also keep a size
+guard as a runtime assertion instead of rejecting it: an input size assertion
+the captured ranges do not imply fails the export as a narrowed contract.
+Export sizes are positive symbols, so an assertion that only excludes 0 is
+folded away before this check. When every attempt fails, the error is the
+one from the first, whose suggested fixes describe bounds to request. Apart
+from size 0, no retry silently narrows the request.
 Named dimension roots survive into NNEF, including derived dimensions; NeMo
 assertions refer to those same names.
 
@@ -65,7 +70,7 @@ assertions refer to those same names.
 The original PyTorch 2.6 matrix below preserves callers' original requests.
 Its 20 export failures are 10 configurations across two Tract targets, not
 20 missing operators. Replay tests add eight audio capture failures on 2.6.
-On PyTorch 2.7 and later, size-oblivious capture closes the half-slice and
+Where PyTorch has size-oblivious mode, it closes the half-slice and
 length-one slice/repeat rows with their original requests. The unfold,
 expand, ISTFT and Filterbank requests remain: they cover sizes the model
 cannot take, and PyTorch 2.11 suggests the bounds (unfold S>=3 and S>=4 on
@@ -74,8 +79,8 @@ since it branches on that batch).
 
 | Original request | Classification | Qualified alternative |
 | --- | --- | --- |
-| Half slices with a broad named range | PyTorch 2.6 rejects floor-division relations | Explicit even/odd derived domains; explicit AUTO replay includes both parities; the original request on 2.7+ |
-| Slice/repeat captured at length one | PyTorch 2.6 capture specializes the unit axis | A non-unit example and explicit bounds, with runtime singleton replay where supported; the original request on 2.7+ |
+| Half slices with a broad named range | PyTorch 2.6 rejects floor-division relations | Explicit even/odd derived domains; explicit AUTO replay includes both parities; the original request with size-oblivious mode |
+| Slice/repeat captured at length one | PyTorch 2.6 capture specializes the unit axis | A non-unit example and explicit bounds, with runtime singleton replay where supported; the original request with size-oblivious mode |
 | Prefix slice crossing its clamp boundary | Version-dependent capture guard; AUTO can narrow the domain | Separate bounded domains; the boundary at 1000 passes on 2.11 but is excluded on 2.6 |
 | Unbounded unfold with window three | Request includes invalid eager lengths below three | Exclude invalid lengths; the single-window boundary remains version-dependent |
 | Expand S to 2*S | General dynamic request is invalid in eager PyTorch | Only lengths zero and one are valid; not general dynamic support |
